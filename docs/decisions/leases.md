@@ -1,0 +1,31 @@
+# Leases are records of the log whose expiry is kept in memory, and an instance with `-memory` keeps Leases and Events apart
+
+Decided 2026-12-07.
+Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -memory` the scratch.
+
+## Decision
+
+- **A grant and a revocation are records of the log.**
+  A lease's expiry deletes its keys in one revision, as a transaction of the log with its events, in the order etcd sorts them.
+- **When a lease ends is kept in memory only**, as in etcd.
+  A start gives every lease its full time again: the writer before it ended at least a lock's validity ago and nobody kept time meanwhile, so a lease may end late but never early.
+- **`kitva run -memory` is a scratch**: the same binary with no bucket, no lock and an empty state at every start.
+  It holds what `kube-apiserver` writes in volume and can lose: with `--etcd-servers-overrides=/events#<scratch>,coordination.k8s.io/leases#<scratch>`, a cluster's Events and Leases stay out of the log.
+
+## Why
+
+- **`kube-apiserver` only grants leases**, one lease shared by many objects with a similar TTL, never `LeaseKeepAlive` and never `LeaseRevoke` ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and only for objects with a TTL, which today are Events.
+- **Events and `coordination.k8s.io` Leases are most of an idle cluster's writes.**
+  In the lab a cluster at rest wrote about 6 revisions a minute with its Leases and Events in a scratch and about 78 with them in the log.
+- **etcd guarantees** that a key attached to a lease is deleted when the lease ends and that a lease never ends early ([API guarantees](https://github.com/etcd-io/website/blob/main/content/en/docs/v3.6/learning/api_guarantees.md)); a start that gives every lease its full time again keeps the second.
+
+## Consequences
+
+- A scratch that restarts loses its Leases and Events.
+  For Events that is harmless; what it does to a cluster's own leader elections is not measured.
+- A lease granted before a start may live up to a lock's validity longer than its TTL says.
+
+## Code
+
+- `internal/server/lease.go` — the lease calls; `internal/mvcc/mvcc.go` — `GrantLease`, `RevokeLease`, `DropLease`; `cmd/kitva/main.go` — `-memory`.
+- `internal/server/server_test.go` — `TestALeaseTakesItsKeysWithIt`; `internal/server/differential_test.go` — leases among the random operations.
