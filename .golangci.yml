@@ -1,0 +1,74 @@
+version: "2"
+
+# protogetter is not enabled: every message read here is non-nil, a request off the wire or a response of etcd's client.
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - durationcheck
+    - errchkjson
+    - errorlint
+    - exhaustive
+    - fatcontext
+    - gocritic
+    - gosec
+    - misspell
+    - modernize
+    - nilerr
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - perfsprint
+    - revive
+    - sloglint
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - wastedassign
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+      ignore-types:
+        - ^google\.golang\.org/grpc/codes\.Code$
+    gocritic:
+      enabled-tags: [diagnostic, performance]
+      disabled-checks: [hugeParam, rangeValCopy]
+    gosec:
+      excludes: [G101, G104, G115, G117, G304, G404]
+    modernize:
+      disable: [embedlit]
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: indent-error-flow
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: unreachable-code
+    sloglint:
+      context: scope
+  exclusions:
+    generated: lax
+    # An unchecked Close, Flush or print is the idiom: nothing can be done about its error.
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, errchkjson, fatcontext, gosec, noctx, perfsprint]
+
+formatters:
+  enable:
+    - gci
+    - gofmt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - localmodule

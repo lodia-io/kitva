@@ -1,0 +1,429 @@
+// Package server answers etcd's v3 API from memory and makes every write durable through a ledger before it
+// acknowledges it.
+package server
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/ledger"
+	"go.kitva.io/kitva/internal/mvcc"
+)
+
+const (
+	clusterID = 0x10d1a
+	memberID  = 0x57012e
+	// Version is the etcd release whose API this speaks; kube-apiserver reads it to decide what it may ask.
+	Version = "3.7.0"
+
+	maxBatch      = 512
+	maxBatchBytes = 8 << 20
+)
+
+var (
+	errSuperseded = status.Error(codes.Unavailable, "kitva: another writer has taken the log")
+	errStopped    = status.Error(codes.Unavailable, "kitva: stopped")
+)
+
+type Config struct {
+	// Ledger is nil for a server that keeps nothing.
+	Ledger *ledger.Ledger
+	Log    *slog.Logger
+	// QuotaBytes, when not zero, is how many bytes of keys and values may live before a put is refused.
+	QuotaBytes int64
+	// A checkpoint is written once the log after the last one has this many segments, or this many bytes and no
+	// fewer than the state has.
+	CheckpointSegments, CheckpointBytes int
+}
+
+type entry struct {
+	rev    int64
+	events []*mvccpb.Event
+}
+
+type Server struct {
+	Config
+	pb.UnimplementedMaintenanceServer
+	pb.UnimplementedClusterServer
+
+	// mu guards everything below it. Readers see the state as of visible; versions past it are writes the
+	// bucket does not hold yet.
+	mu      sync.RWMutex
+	kv      *mvcc.Store
+	visible int64
+	history []entry
+	streams map[*stream]struct{}
+	expiry  map[int64]time.Time
+
+	proposals     chan *proposal
+	stopped       chan struct{}
+	checkpointNow chan chan<- error
+	dead          atomic.Bool
+	checkpointing atomic.Bool
+	Checkpoints   atomic.Int64
+}
+
+type proposal struct {
+	size int
+	// eval runs under mu and returns what goes to the log, and the events of the revision it made, if any.
+	eval   func() ([]*kitvapb.Record, []*mvccpb.Event, error)
+	rev    int64
+	events []*mvccpb.Event
+	err    error
+	done   chan struct{}
+}
+
+func New(cfg Config) *Server {
+	kv := mvcc.New()
+	return &Server{
+		Config:        cfg,
+		kv:            kv,
+		visible:       kv.Rev(),
+		streams:       map[*stream]struct{}{},
+		expiry:        map[int64]time.Time{},
+		proposals:     make(chan *proposal, maxBatch),
+		stopped:       make(chan struct{}),
+		checkpointNow: make(chan chan<- error),
+	}
+}
+
+func (s *Server) Register(g *grpc.Server) {
+	pb.RegisterKVServer(g, &kvServer{Server: s})
+	pb.RegisterWatchServer(g, &watchServer{Server: s})
+	pb.RegisterLeaseServer(g, &leaseServer{Server: s})
+	pb.RegisterMaintenanceServer(g, s)
+	pb.RegisterClusterServer(g, s)
+}
+
+// Restore implements ledger.State.
+func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.kv = mvcc.New()
+	for _, l := range header.Leases {
+		_ = s.kv.GrantLease(l.Id, l.Ttl)
+	}
+	for _, kv := range kvs {
+		s.kv.Restore(kv)
+	}
+	s.kv.Restored(header.Revision)
+	s.visible, s.history = header.Revision, nil
+}
+
+// Replay implements ledger.State.
+func (s *Server) Replay(segment *kitvapb.Segment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range segment.Records {
+		switch k := r.Kind.(type) {
+		case *kitvapb.Record_Txn:
+			s.kv.Apply(k.Txn.Revision, k.Txn.Events)
+			s.history = append(s.history, entry{k.Txn.Revision, k.Txn.Events})
+		case *kitvapb.Record_LeaseGrant:
+			_ = s.kv.GrantLease(k.LeaseGrant.Id, k.LeaseGrant.Ttl)
+		case *kitvapb.Record_LeaseRevoke:
+			s.kv.DropLease(k.LeaseRevoke.Id)
+		}
+	}
+	s.visible = s.kv.Rev()
+}
+
+func (s *Server) header() *pb.ResponseHeader {
+	h := &pb.ResponseHeader{ClusterId: clusterID, MemberId: memberID, Revision: s.visible}
+	if s.Ledger != nil {
+		h.RaftTerm = s.Ledger.Term()
+	}
+	return h
+}
+
+// serving refuses a request this server may not answer: it has been replaced, or its lock has run out.
+func (s *Server) serving() error {
+	if s.dead.Load() {
+		return errSuperseded
+	}
+	select {
+	case <-s.stopped:
+		return errStopped
+	default:
+	}
+	if s.Ledger != nil && !s.Ledger.Valid() {
+		return rpctypes.ErrGRPCNoLeader
+	}
+	return nil
+}
+
+// Leads says whether this server may answer requests now.
+func (s *Server) Leads() bool { return s.serving() == nil }
+
+func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
+	if err := s.serving(); err != nil {
+		return err
+	}
+	p := &proposal{size: size, eval: eval, done: make(chan struct{})}
+	select {
+	case s.proposals <- p:
+	case <-s.stopped:
+		return errStopped
+	case <-ctx.Done():
+		return status.FromContextError(ctx.Err()).Err()
+	}
+	select {
+	case <-p.done:
+		return p.err
+	case <-s.stopped:
+		// Run closes stopped only after its last batch was answered, so this proposal was never evaluated.
+		select {
+		case <-p.done:
+			return p.err
+		default:
+			return errStopped
+		}
+	}
+}
+
+// Run commits proposals until ctx ends or the ledger is lost. Leases start a full time to live from now: the
+// writer before this one ended at least a lock's validity ago, and nobody kept time meanwhile.
+func (s *Server) Run(ctx context.Context) error {
+	defer close(s.stopped)
+	s.mu.Lock()
+	for _, l := range s.kv.Leases() {
+		s.expiry[l.ID] = time.Now().Add(time.Duration(l.TTL) * time.Second)
+	}
+	s.mu.Unlock()
+	var lost <-chan struct{}
+	if s.Ledger != nil {
+		lost = s.Ledger.Lost()
+	}
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	s.checkpoint(ctx, nil)
+	for {
+		var batch []*proposal
+		select {
+		case <-ctx.Done():
+			return nil
+		case done := <-s.checkpointNow:
+			s.checkpoint(ctx, done)
+			continue
+		case <-lost:
+			s.fail(nil)
+			return ledger.ErrFenced
+		case <-tick.C:
+			batch = s.expired()
+			if len(batch) == 0 {
+				continue
+			}
+		case p := <-s.proposals:
+			batch = []*proposal{p}
+		}
+		size := batch[0].size
+	fill:
+		for len(batch) < maxBatch && size < maxBatchBytes {
+			select {
+			case p := <-s.proposals:
+				batch = append(batch, p)
+				size += p.size
+			default:
+				break fill
+			}
+		}
+		if err := s.commit(ctx, batch); err != nil {
+			s.fail(batch)
+			return err
+		}
+		s.checkpoint(ctx, nil)
+	}
+}
+
+func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+	var records []*kitvapb.Record
+	s.mu.Lock()
+	for _, p := range batch {
+		var recs []*kitvapb.Record
+		recs, p.events, p.err = p.eval()
+		p.rev = s.kv.Rev()
+		records = append(records, recs...)
+	}
+	last := s.kv.Rev()
+	s.mu.Unlock()
+	if len(records) > 0 && s.Ledger != nil {
+		if err := s.Ledger.Append(ctx, records); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.visible = last
+	for _, p := range batch {
+		if len(p.events) > 0 {
+			e := entry{p.rev, p.events}
+			s.history = append(s.history, e)
+			for st := range s.streams {
+				st.deliver(e, last)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, p := range batch {
+		close(p.done)
+	}
+	return nil
+}
+
+// fail ends a server that lost its ledger: nothing it evaluated and did not write may be answered or read.
+func (s *Server) fail(batch []*proposal) {
+	s.dead.Store(true)
+	for _, p := range batch {
+		p.err = errSuperseded
+		close(p.done)
+	}
+}
+
+func txnRecord(rev int64, events []*mvccpb.Event) *kitvapb.Record {
+	bare := make([]*mvccpb.Event, len(events))
+	for i, ev := range events {
+		bare[i] = &mvccpb.Event{Type: ev.Type, Kv: ev.Kv}
+	}
+	return &kitvapb.Record{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: rev, Events: bare}}}
+}
+
+func (s *Server) revoke(id int64) func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	return func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		events, err := s.kv.RevokeLease(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		delete(s.expiry, id)
+		var records []*kitvapb.Record
+		if len(events) > 0 {
+			records = append(records, txnRecord(s.kv.Rev(), events))
+		}
+		return append(records, &kitvapb.Record{Kind: &kitvapb.Record_LeaseRevoke{LeaseRevoke: &kitvapb.LeaseRevoke{Id: id}}}), events, nil
+	}
+}
+
+func (s *Server) expired() []*proposal {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var batch []*proposal
+	now := time.Now()
+	for id, at := range s.expiry {
+		if now.After(at) {
+			delete(s.expiry, id)
+			batch = append(batch, &proposal{eval: s.revoke(id), done: make(chan struct{})})
+		}
+	}
+	return batch
+}
+
+// Checkpoint writes a checkpoint now; it returns once the bucket holds it.
+func (s *Server) Checkpoint(ctx context.Context) error {
+	if s.Ledger == nil {
+		return errors.New("kitva: nothing is kept, so there is nothing to checkpoint")
+	}
+	done := make(chan error, 1)
+	select {
+	case s.checkpointNow <- done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given. The
+// committer calls it between two batches, where the state and the log's end agree; the upload runs beside it.
+func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
+	if s.Ledger == nil {
+		return
+	}
+	n, b := s.Ledger.SinceCheckpoint()
+	if done == nil && n < s.CheckpointSegments {
+		// A checkpoint costs as much as the state is large: the log must have grown as much to be worth one.
+		s.mu.RLock()
+		live := s.kv.LiveBytes()
+		s.mu.RUnlock()
+		if int64(b) < max(int64(s.CheckpointBytes), live) {
+			return
+		}
+	}
+	if !s.checkpointing.CompareAndSwap(false, true) {
+		if done != nil {
+			done <- errors.New("kitva: a checkpoint is being written")
+		}
+		return
+	}
+	s.mu.RLock()
+	header := &kitvapb.CheckpointHeader{Revision: s.visible}
+	for _, l := range s.kv.Leases() {
+		header.Leases = append(header.Leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
+	}
+	kvs := s.kv.Snapshot(s.visible)
+	s.mu.RUnlock()
+	at := s.Ledger.Loaded()
+	go func() {
+		defer s.checkpointing.Store(false)
+		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
+		if err != nil {
+			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
+		} else {
+			s.Checkpoints.Add(1)
+		}
+		if done != nil {
+			done <- err
+		}
+	}()
+}
+
+// Stats is what the metrics page shows.
+func (s *Server) Stats() (rev int64, keys int, live int64, leases int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.visible, s.kv.Keys(), s.kv.LiveBytes(), len(s.kv.Leases())
+}
+
+func (s *Server) Status(context.Context, *pb.StatusRequest) (*pb.StatusResponse, error) {
+	if err := s.serving(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := &pb.StatusResponse{Header: s.header(), Version: Version, DbSize: s.kv.LiveBytes(), DbSizeInUse: s.kv.LiveBytes(), Leader: memberID}
+	if s.Ledger != nil {
+		out.RaftIndex, out.RaftAppliedIndex, out.RaftTerm = s.Ledger.Loaded(), s.Ledger.Loaded(), s.Ledger.Term()
+	}
+	return out, nil
+}
+
+func (s *Server) Alarm(context.Context, *pb.AlarmRequest) (*pb.AlarmResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &pb.AlarmResponse{Header: s.header()}, nil
+}
+
+func (s *Server) Defragment(context.Context, *pb.DefragmentRequest) (*pb.DefragmentResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &pb.DefragmentResponse{Header: s.header()}, nil
+}
+
+func (s *Server) MemberList(context.Context, *pb.MemberListRequest) (*pb.MemberListResponse, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &pb.MemberListResponse{Header: s.header(), Members: []*pb.Member{{ID: memberID, Name: "kitva"}}}, nil
+}

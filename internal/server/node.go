@@ -1,0 +1,115 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/keepalive"
+
+	"go.kitva.io/kitva/internal/ledger"
+)
+
+// Node is one Kitva process from its start to its end: it loads the bucket, waits for the lock, serves, and lets go.
+type Node struct {
+	*Server
+	serving  atomic.Bool
+	kill     chan struct{}
+	killOnce sync.Once
+}
+
+func NewNode(cfg Config) *Node {
+	return &Node{Server: New(cfg), kill: make(chan struct{})}
+}
+
+// Serving says whether the node has taken the log and answers requests.
+func (n *Node) Serving() bool { return n.serving.Load() && n.Leads() }
+
+// Kill ends the node as a crash would: nothing is released, and what it was writing is left as it is.
+func (n *Node) Kill() { n.killOnce.Do(func() { close(n.kill) }) }
+
+// Serve runs the node on lis until ctx ends, which is a stop in order, until Kill, or until it is replaced.
+func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
+	defer lis.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	killed := make(chan struct{})
+	go func() {
+		select {
+		case <-n.kill:
+			close(killed)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	wasKilled := func() bool {
+		select {
+		case <-killed:
+			return true
+		default:
+			return false
+		}
+	}
+
+	started := time.Now()
+	if led := n.Ledger; led != nil {
+		if err := led.Load(ctx, n.Server); err != nil {
+			return err
+		}
+		follow := func() {
+			if err := led.Load(ctx, n.Server); err != nil && ctx.Err() == nil {
+				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
+			}
+		}
+		if err := led.Acquire(ctx, follow); err != nil {
+			return err
+		}
+		if err := led.Begin(ctx, n.Server); err != nil {
+			if wasKilled() {
+				led.Abandon()
+			} else if !errors.Is(err, ledger.ErrFenced) {
+				led.Release(context.WithoutCancel(ctx))
+			}
+			return err
+		}
+		rev, keys, _, _ := n.Stats()
+		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
+	}
+
+	g := grpc.NewServer(
+		grpc.MaxRecvMsgSize(16<<20),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
+	)
+	n.Register(g)
+	go func() { _ = g.Serve(lis) }()
+	n.serving.Store(true)
+
+	err := n.Run(ctx)
+	n.serving.Store(false)
+	switch {
+	case wasKilled():
+		g.Stop()
+		if n.Ledger != nil {
+			n.Ledger.Abandon()
+		}
+		return errors.New("killed")
+	case err == nil:
+		quiet := make(chan struct{})
+		go func() { g.GracefulStop(); close(quiet) }()
+		select {
+		case <-quiet:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	g.Stop()
+	if n.Ledger != nil && !errors.Is(err, ledger.ErrFenced) {
+		release, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		n.Ledger.Release(release)
+	}
+	return err
+}

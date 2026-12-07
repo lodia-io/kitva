@@ -1,0 +1,7 @@
+version: v2
+plugins:
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: .
+    opt:
+      - module=go.kitva.io/kitva
+      - Metcd/api/mvccpb/kv.proto=go.etcd.io/etcd/api/v3/mvccpb

@@ -1,0 +1,230 @@
+package server
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.etcd.io/etcd/server/v3/embed"
+	"google.golang.org/grpc/status"
+)
+
+func freeURL(t *testing.T) url.URL {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lis.Close()
+	return url.URL{Scheme: "http", Host: lis.Addr().String()}
+}
+
+func startEtcd(t *testing.T) *clientv3.Client {
+	t.Helper()
+	cfg := embed.NewConfig()
+	cfg.Dir = t.TempDir()
+	cfg.LogLevel = "error"
+	client, peer := freeURL(t), freeURL(t)
+	cfg.ListenClientUrls, cfg.AdvertiseClientUrls = []url.URL{client}, []url.URL{client}
+	cfg.ListenPeerUrls, cfg.AdvertisePeerUrls = []url.URL{peer}, []url.URL{peer}
+	cfg.InitialCluster = cfg.Name + "=" + peer.String()
+	e, err := embed.StartEtcd(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	select {
+	case <-e.Server.ReadyNotify():
+	case <-time.After(20 * time.Second):
+		t.Fatal("etcd does not start")
+	}
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{client.Host}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func kvs(in []*mvccpb.KeyValue) string {
+	out := ""
+	for _, kv := range in {
+		out += fmt.Sprintf("[%s=%s c%d m%d v%d l%d]", kv.Key, kv.Value, kv.CreateRevision, kv.ModRevision, kv.Version, kv.Lease)
+	}
+	return out
+}
+
+func answer(resp any, err error) string {
+	if err != nil {
+		return "error: " + status.Convert(err).Message()
+	}
+	switch r := resp.(type) {
+	case *clientv3.GetResponse:
+		return fmt.Sprintf("rev %d count %d more %v %s", r.Header.Revision, r.Count, r.More, kvs(r.Kvs))
+	case *clientv3.PutResponse:
+		prev := ""
+		if r.PrevKv != nil {
+			prev = kvs([]*mvccpb.KeyValue{r.PrevKv})
+		}
+		return fmt.Sprintf("rev %d prev %s", r.Header.Revision, prev)
+	case *clientv3.DeleteResponse:
+		return fmt.Sprintf("rev %d deleted %d %s", r.Header.Revision, r.Deleted, kvs(r.PrevKvs))
+	case *clientv3.TxnResponse:
+		out := fmt.Sprintf("rev %d ok %v", r.Header.Revision, r.Succeeded)
+		for _, op := range r.Responses {
+			switch o := op.Response.(type) {
+			case *pb.ResponseOp_ResponseRange:
+				out += fmt.Sprintf(" range(count %d more %v %s)", o.ResponseRange.Count, o.ResponseRange.More, kvs(o.ResponseRange.Kvs))
+			case *pb.ResponseOp_ResponsePut:
+				out += " put"
+			case *pb.ResponseOp_ResponseDeleteRange:
+				out += fmt.Sprintf(" deleted %d", o.ResponseDeleteRange.Deleted)
+			}
+		}
+		return out
+	case *clientv3.CompactResponse:
+		return "compacted"
+	case *pb.LeaseGrantResponse:
+		return fmt.Sprintf("lease %d ttl %d", r.ID, r.TTL)
+	case *clientv3.LeaseRevokeResponse:
+		return fmt.Sprintf("revoked at %d", r.Header.Revision)
+	}
+	return fmt.Sprintf("%T", resp)
+}
+
+func TestTheSameAnswersAsEtcd(t *testing.T) {
+	etcd := startEtcd(t)
+	var kitva *clientv3.Client
+	if endpoint := os.Getenv("KITVA_ENDPOINT"); endpoint != "" {
+		var err error
+		if kitva, err = clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 2 * time.Second}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { kitva.Close() })
+	} else {
+		n := startNode(t, testBucket(t), "t/", nil)
+		n.waitServing(t)
+		kitva = n.client
+	}
+	both := []*clientv3.Client{etcd, kitva}
+	names := []string{"etcd", "kitva"}
+
+	compacted := int64(0)
+	for seed := uint64(1); seed <= 3; seed++ {
+		r := rand.New(rand.NewPCG(seed, 7))
+		prefix := fmt.Sprintf("/s%d/", seed)
+		key := func() string { return fmt.Sprintf("%sk%d", prefix, r.IntN(8)) }
+		rev := int64(0)
+		leases := []clientv3.LeaseID{0}
+		for step := range 600 {
+			var do func(c *clientv3.Client) (any, error)
+			k, v, old := key(), fmt.Sprint(r.IntN(5)), r.Int64N(max(rev, 1))+1
+			lease := leases[r.IntN(len(leases))]
+			var compactAt int64
+			switch pick := r.IntN(100); {
+			case pick < 20:
+				do = func(c *clientv3.Client) (any, error) {
+					return c.Put(short(t), k, v, clientv3.WithPrevKV(), clientv3.WithLease(lease))
+				}
+			case pick < 40:
+				cmp := []clientv3.Cmp{
+					clientv3.Compare(clientv3.ModRevision(k), "=", old),
+					clientv3.Compare(clientv3.ModRevision(k), "=", 0),
+					clientv3.Compare(clientv3.Version(k), ">", r.Int64N(3)),
+					clientv3.Compare(clientv3.CreateRevision(k), "<", old),
+					clientv3.Compare(clientv3.Value(k), "=", v),
+					clientv3.Compare(clientv3.Value(k), "!=", v),
+				}[r.IntN(6)]
+				then := []clientv3.Op{clientv3.OpPut(k, v), clientv3.OpDelete(k), clientv3.OpGet(prefix, clientv3.WithPrefix())}[r.IntN(3)]
+				do = func(c *clientv3.Client) (any, error) {
+					return c.Txn(short(t)).If(cmp).Then(then).Else(clientv3.OpGet(k)).Commit()
+				}
+			case pick < 50:
+				do = func(c *clientv3.Client) (any, error) { return c.Delete(short(t), k, clientv3.WithPrevKV()) }
+			case pick < 53:
+				do = func(c *clientv3.Client) (any, error) {
+					return c.Delete(short(t), prefix+"k1", clientv3.WithRange(prefix+"k4"))
+				}
+			case pick < 70:
+				opts := [][]clientv3.OpOption{
+					{clientv3.WithPrefix()},
+					{clientv3.WithPrefix(), clientv3.WithLimit(3)},
+					{clientv3.WithPrefix(), clientv3.WithCountOnly()},
+					{clientv3.WithPrefix(), clientv3.WithKeysOnly()},
+					{clientv3.WithPrefix(), clientv3.WithRev(old)},
+					{clientv3.WithFromKey(), clientv3.WithLimit(4), clientv3.WithRev(old)},
+				}[r.IntN(6)]
+				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), prefix+"k", opts...) }
+			case pick < 85:
+				at := old * int64(r.IntN(2))
+				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), k, clientv3.WithRev(at)) }
+			case pick < 88:
+				id := clientv3.LeaseID(seed*1000 + uint64(step))
+				leases = append(leases, id)
+				do = func(c *clientv3.Client) (any, error) {
+					return pb.NewLeaseClient(c.ActiveConnection()).LeaseGrant(short(t), &pb.LeaseGrantRequest{ID: int64(id), TTL: 600})
+				}
+			case pick < 91 && len(leases) > 1:
+				i := 1 + r.IntN(len(leases)-1)
+				id := leases[i]
+				leases = append(leases[:i], leases[i+1:]...)
+				do = func(c *clientv3.Client) (any, error) { return c.Revoke(short(t), id) }
+			case pick < 94:
+				compactAt = old
+				do = func(c *clientv3.Client) (any, error) { return c.Compact(short(t), compactAt) }
+			default:
+				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), k) }
+			}
+			want := answer(do(both[0]))
+			got := answer(do(both[1]))
+			if want != got {
+				t.Fatalf("seed %d step %d:\n%s: %s\n%s: %s", seed, step, names[0], want, names[1], got)
+			}
+			if compactAt != 0 && want == "compacted" {
+				compacted = compactAt
+			}
+			head, err := both[0].Get(short(t), prefix+"none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rev = head.Header.Revision
+		}
+
+		var streams [2][]string
+		for i, c := range both {
+			if _, err := c.Put(short(t), prefix+"zz-last", ""); err != nil {
+				t.Fatal(err)
+			}
+			w := c.Watch(short(t), prefix, clientv3.WithPrefix(), clientv3.WithRev(compacted+1), clientv3.WithPrevKV())
+			for done := false; !done; {
+				resp, ok := <-w
+				if !ok || resp.Err() != nil {
+					t.Fatalf("seed %d: %s: the watch ended after %d events: %v", seed, names[i], len(streams[i]), resp.Err())
+				}
+				for _, ev := range resp.Events {
+					prev := "none"
+					if ev.PrevKv != nil {
+						prev = kvs([]*mvccpb.KeyValue{ev.PrevKv})
+					}
+					streams[i] = append(streams[i], fmt.Sprintf("%s %s prev %s", ev.Type, kvs([]*mvccpb.KeyValue{ev.Kv}), prev))
+					done = done || string(ev.Kv.Key) == prefix+"zz-last"
+				}
+			}
+		}
+		if len(streams[0]) != len(streams[1]) {
+			t.Fatalf("seed %d: etcd's watch has %d events, kitva's %d", seed, len(streams[0]), len(streams[1]))
+		}
+		for i := range streams[0] {
+			if streams[0][i] != streams[1][i] {
+				t.Fatalf("seed %d: event %d:\netcd:      %s\nkitva:     %s", seed, i, streams[0][i], streams[1][i])
+			}
+		}
+	}
+}
