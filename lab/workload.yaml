@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: app
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      terminationGracePeriodSeconds: 1
+      dnsPolicy: Default
+      containers:
+        - name: c
+          image: registry.k8s.io/pause:3.10
+          imagePullPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: roll
+  namespace: app
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: roll}
+  template:
+    metadata:
+      labels: {app: roll}
+      annotations: {rev: "1"}
+    spec:
+      terminationGracePeriodSeconds: 1
+      dnsPolicy: Default
+      containers:
+        - name: c
+          image: registry.k8s.io/pause:3.10
+          imagePullPolicy: Never
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: keep
+  namespace: app
+spec:
+  terminationGracePeriodSeconds: 1
+  dnsPolicy: Default
+  containers:
+    - name: c
+      image: registry.k8s.io/pause:3.10
+      imagePullPolicy: Never
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gone
+  namespace: app
+spec:
+  terminationGracePeriodSeconds: 1
+  dnsPolicy: Default
+  containers:
+    - name: c
+      image: registry.k8s.io/pause:3.10
+      imagePullPolicy: Never
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: s1
+  namespace: app
+stringData:
+  v: before
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: c1
+  namespace: app
+data:
+  v: before

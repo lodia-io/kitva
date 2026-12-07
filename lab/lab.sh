@@ -1,0 +1,336 @@
+#!/bin/bash
+# One tenant, up to three sites, one bucket, with Kitva as the store.
+# A site is what a management cluster gives a tenant: a ledger (Kitva, whose only durable form is the bucket),
+# a scratch (Kitva with -memory, or an etcd in memory, for Leases and Events), an API server,
+# a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the bucket and the
+# tenant's name, api.ll, which a door holds. The tenant's node is a real kubelet in a container.
+# It never touches a kube context: kubectl is given .work/admin.kubeconfig, which points at 127.0.0.1:27910.
+#
+# usage: lab.sh init                      keys, certificates, kubeconfigs, the door, the bucket
+#        lab.sh ledger-up <site>          the site's ledger alone, from whatever the bucket holds under PREFIX
+#        lab.sh site-up <site>            scratch, API server, controller manager, scheduler, on the site's ledger
+#        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
+#        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
+#        lab.sh site-kill <site>          the site is gone: every container of it, and with them every byte it held
+#        lab.sh site-stop <site>          a stop on purpose: the API server ends in order, then the ledger
+#        lab.sh silence <site>            the site loses its path to the bucket and to the tenant's clients
+#        lab.sh freeze <site>             the site hangs: its processes stop running, its connections stay open
+#        lab.sh door <site>               api.ll now leads to that site
+#        lab.sh node-up                   the node: a kubelet that knows api.ll, the CA and its own certificate
+#        lab.sh branch <id>               a branch of PREFIX as the bucket holds it now, under PREFIX-<id>
+#        lab.sh s3 <curl arguments>       a signed request to the bucket
+#        lab.sh clean
+#        PREFIX names the tenant's prefix in the bucket (default t1); SPLIT=0 puts Leases and Events into the
+#        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the lock's renewal interval in
+#        seconds (default 2), and the lock is valid for three of them; HELD=1 starts a site without a controller
+#        manager and a scheduler; PEERINFO=1 sends the record the API server keeps of itself every ten seconds to
+#        the scratch as well; S3_BUCKET names a bucket on AWS in S3_REGION (default eu-central-1) in place of
+#        RustFS, reached with the machine's own credentials, and the lab owns every key in it but test/;
+#        DYNAMODB_TABLE beside it keeps the objects in that table instead, the lab's own, and in the bucket only
+#        those too large for an item
+set -euo pipefail
+LAB="$(cd "$(dirname "$0")" && pwd)"
+WORK="$LAB/.work"
+P="$WORK/pki"
+NET=slnet
+K8S=${K8S:-v1.37.0}
+KITVA_IMAGE=${KITVA_IMAGE:-kitva:dev}
+S3_IMAGE=${S3_IMAGE:-rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74}
+ETCD_IMAGE=quay.io/coreos/etcd:${ETCD:-v3.5.27}
+NODE_IMAGE=${NODE_IMAGE:-kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}
+PREFIX=${PREFIX:-t1}
+SPLIT=${SPLIT:-1}
+LWI=${LWI:-2}
+SCRATCH=${SCRATCH:-kitva}
+S3_BUCKET=${S3_BUCKET:-}
+DYNAMODB_TABLE=${DYNAMODB_TABLE:-}
+S3_REGION=${S3_REGION:-eu-central-1}
+BUCKET=${S3_BUCKET:-tenants}
+S3_KEY=lladmin
+S3_SECRET=lladmin12345
+
+# How Kitva's container reaches the bucket: RustFS on the lab's network, or AWS with the machine's role.
+if [ -n "$S3_BUCKET" ]; then
+  S3_ENV="-e AWS_REGION=$S3_REGION -e AWS_DEFAULT_REGION=$S3_REGION"
+  case "$S3_BUCKET" in *--x-s3) S3_ENV="$S3_ENV -e AWS_S3_EXPRESS=true" ;; esac
+  S3_FLAGS="--s3-bucket $BUCKET${DYNAMODB_TABLE:+ --dynamodb-table $DYNAMODB_TABLE}"
+else
+  S3_ENV="-e AWS_ACCESS_KEY_ID=$S3_KEY -e AWS_SECRET_ACCESS_KEY=$S3_SECRET -e AWS_REGION=us-east-1"
+  S3_FLAGS="--s3-endpoint http://sl-bucket:9000 --s3-bucket $BUCKET"
+fi
+
+client_cert() {
+  local name=$1 subj=$2
+  openssl genrsa -out "$P/$name.key" 2048 2>/dev/null
+  openssl req -new -key "$P/$name.key" -subj "$subj" -out "$P/$name.csr"
+  openssl x509 -req -in "$P/$name.csr" -CA "$P/ca.crt" -CAkey "$P/ca.key" -CAcreateserial -days 3650 \
+    -extfile "$P/client.ext" -out "$P/$name.crt" 2>/dev/null
+}
+
+kubeconfig() {
+  local file=$1 server=$2 name=$3
+  cat > "$file" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: ll
+    cluster:
+      server: $server
+      tls-server-name: api.ll
+      certificate-authority-data: $(base64 < "$P/ca.crt" | tr -d '\n')
+users:
+  - name: $name
+    user:
+      client-certificate-data: $(base64 < "$P/$name.crt" | tr -d '\n')
+      client-key-data: $(base64 < "$P/$name.key" | tr -d '\n')
+contexts: [{name: ll, context: {cluster: ll, user: $name}}]
+current-context: ll
+EOF
+}
+
+net() { docker network inspect "$1" >/dev/null 2>&1 || docker network create "$1" >/dev/null; }
+
+# A site's ports on 127.0.0.1: 269<n>0 the ledger (or the comparison's etcd), 269<n>1 the ledger's metrics,
+# 269<n>2 the scratch, 269<n>5 the API server past the door; n is 2, 3, 4 for a, b, c.
+port() { case "$1" in a) echo "2792$2" ;; b) echo "2793$2" ;; c) echo "2794$2" ;; esac; }
+
+init() {
+  mkdir -p "$P" "$WORK/bin" "$WORK/ctl" "$WORK/src"
+  net $NET; net $NET-a; net $NET-b; net $NET-c
+  if [ ! -f "$P/ca.crt" ]; then
+    openssl genrsa -out "$P/ca.key" 2048 2>/dev/null
+    openssl req -x509 -new -nodes -key "$P/ca.key" -subj "/CN=sl-ca" -days 3650 -out "$P/ca.crt"
+    cat > "$P/apiserver.cnf" <<EOF
+[req]
+distinguished_name = dn
+req_extensions = v3
+prompt = no
+[dn]
+CN = kube-apiserver
+[v3]
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:api.ll, DNS:kubernetes, DNS:kubernetes.default, DNS:kubernetes.default.svc, DNS:kubernetes.default.svc.cluster.local, DNS:localhost, IP:127.0.0.1, IP:10.96.0.1
+EOF
+    openssl genrsa -out "$P/apiserver.key" 2048 2>/dev/null
+    openssl req -new -key "$P/apiserver.key" -config "$P/apiserver.cnf" -out "$P/apiserver.csr"
+    openssl x509 -req -in "$P/apiserver.csr" -CA "$P/ca.crt" -CAkey "$P/ca.key" -CAcreateserial -days 3650 \
+      -extensions v3 -extfile "$P/apiserver.cnf" -out "$P/apiserver.crt" 2>/dev/null
+    printf 'keyUsage = critical, digitalSignature, keyEncipherment\nextendedKeyUsage = clientAuth\n' > "$P/client.ext"
+    client_cert admin "/O=system:masters/CN=sl-admin"
+    client_cert node "/O=system:nodes/CN=system:node:sl-node"
+    client_cert kcm "/CN=system:kube-controller-manager"
+    client_cert scheduler "/CN=system:kube-scheduler"
+    openssl genrsa -out "$P/sa.key" 2048 2>/dev/null
+    openssl rsa -in "$P/sa.key" -pubout -out "$P/sa.pub" 2>/dev/null
+    cat > "$P/encryption.yaml" <<EOF
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources: ["secrets"]
+    providers:
+      - secretbox:
+          keys:
+            - name: key1
+              secret: $(head -c 32 /dev/urandom | base64)
+      - identity: {}
+EOF
+    kubeconfig "$WORK/admin.kubeconfig" https://127.0.0.1:27910 admin
+    for site in a b c; do
+      kubeconfig "$P/kcm-$site.kubeconfig" "https://sl-$site-apiserver:6443" kcm
+      kubeconfig "$P/scheduler-$site.kubeconfig" "https://sl-$site-apiserver:6443" scheduler
+    done
+    chmod 644 "$P"/*
+  fi
+  if [ ! -x "$WORK/bin/door" ]; then
+    cp "$LAB/door/main.go" "$WORK/src/main.go"
+    (cd "$WORK/src" && { [ -f go.mod ] || go mod init sldoor >/dev/null 2>&1; } \
+      && GOOS=linux GOARCH="$(docker version --format '{{.Server.Arch}}')" CGO_ENABLED=0 go build -o "$WORK/bin/door" .)
+  fi
+  if [ ! -x "$WORK/bin/lltool" ]; then
+    (cd "$LAB/.." && go build -o "$WORK/bin/lltool" ./lab/tool)
+  fi
+  if ! docker inspect sl-door >/dev/null 2>&1; then
+    : > "$WORK/ctl/backend"
+    docker run -d --name sl-door --network $NET --network-alias api.ll -p 127.0.0.1:27910:6443 \
+      -v "$WORK/bin:/tool:ro" -v "$WORK/ctl:/ctl:ro" --entrypoint /tool/door $ETCD_IMAGE >/dev/null
+  fi
+  if [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
+    docker run -d --name sl-bucket --network $NET -p 127.0.0.1:27911:9000 -e RUSTFS_ACCESS_KEY=$S3_KEY -e RUSTFS_SECRET_KEY=$S3_SECRET \
+      -v sl-bucket:/data $S3_IMAGE >/dev/null
+    for n in a b c; do docker network connect $NET-$n sl-bucket; done
+    until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:27911/health)" = 200 ]; do sleep 0.2; done
+    # RustFS answers /health before it can make a bucket.
+    until curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 --user $S3_KEY:$S3_SECRET -X PUT http://127.0.0.1:27911/$BUCKET | grep -qE '200|409'; do sleep 0.3; done
+  fi
+  echo "lab initialised in $WORK"
+}
+
+ledger_up() {
+  local s=$1 prefix=$2
+  docker run -d --name "sl-$s-ledger" --network "$NET-$s" \
+    -p "127.0.0.1:$(port "$s" 0):3379" -p "127.0.0.1:$(port "$s" 1):9090" \
+    $S3_ENV $KITVA_IMAGE run --listen :3379 --admin :9090 $S3_FLAGS \
+    --s3-prefix "$prefix/" --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
+}
+
+control_up() {
+  local s=$1 store=$2 overrides=${3:-}
+  docker run -d --name "sl-$s-apiserver" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 5):6443" -v "$P:/pki:ro" \
+    "registry.k8s.io/kube-apiserver:$K8S" kube-apiserver \
+    --etcd-servers="$store" ${overrides:+--etcd-servers-overrides="$overrides"} --secure-port=6443 \
+    --client-ca-file=/pki/ca.crt --tls-cert-file=/pki/apiserver.crt --tls-private-key-file=/pki/apiserver.key \
+    --service-account-issuer=https://kubernetes.default.svc --service-account-key-file=/pki/sa.pub \
+    --service-account-signing-key-file=/pki/sa.key --authorization-mode=Node,RBAC --enable-admission-plugins=NodeRestriction \
+    --allow-privileged=true --encryption-provider-config=/pki/encryption.yaml --endpoint-reconciler-type=none \
+    --service-cluster-ip-range=10.96.0.0/16 >/dev/null
+  docker network connect $NET "sl-$s-apiserver"
+  if [ "${HELD:-0}" = 1 ]; then return; fi
+  docker run -d --name "sl-$s-kcm" --network "$NET-$s" -v "$P:/pki:ro" "registry.k8s.io/kube-controller-manager:$K8S" \
+    kube-controller-manager --kubeconfig="/pki/kcm-$s.kubeconfig" --service-account-private-key-file=/pki/sa.key \
+    --root-ca-file=/pki/ca.crt --use-service-account-credentials=true \
+    --controllers='*,bootstrap-signer-controller,token-cleaner-controller' >/dev/null
+  docker run -d --name "sl-$s-sched" --network "$NET-$s" -v "$P:/pki:ro" "registry.k8s.io/kube-scheduler:$K8S" \
+    kube-scheduler --kubeconfig="/pki/scheduler-$s.kubeconfig" >/dev/null
+}
+
+scratch_up() {
+  local s=$1
+  if [ "$SCRATCH" = etcd ]; then
+    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" --tmpfs /scratch $ETCD_IMAGE etcd --name scratch \
+      --data-dir /scratch/d --unsafe-no-fsync --listen-client-urls http://0.0.0.0:2379 \
+      --advertise-client-urls "http://sl-$s-scratch:2379" --heartbeat-interval=10 --election-timeout=100 \
+      --quota-backend-bytes=268435456 --auto-compaction-retention=5m >/dev/null
+  else
+    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" \
+      $KITVA_IMAGE run --memory --listen :2379 >/dev/null
+  fi
+}
+
+site_up() {
+  local s=$1
+  if [ "$SPLIT" = 1 ]; then
+    scratch_up "$s"
+    control_up "$s" "http://sl-$s-ledger:3379" "/events#http://sl-$s-scratch:2379,coordination.k8s.io/leases#http://sl-$s-scratch:2379${PEERINFO:+,/apiServerPeerIPInfo#http://sl-$s-scratch:2379}"
+  else
+    control_up "$s" "http://sl-$s-ledger:3379"
+  fi
+}
+
+node_up() {
+  docker run --detach --tty --name sl-node --hostname sl-node --network $NET --privileged \
+    --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cgroupns=private --tmpfs /tmp --tmpfs /run \
+    --volume /var --volume /lib/modules:/lib/modules:ro --init=false "$NODE_IMAGE" >/dev/null
+  until docker exec sl-node test -S /run/containerd/containerd.sock 2>/dev/null; do sleep 0.5; done
+  local ip
+  ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" sl-node)
+  mkdir -p "$WORK/node"
+  cat > "$WORK/node/kubelet.conf" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: ll
+    cluster:
+      server: https://api.ll:6443
+      certificate-authority-data: $(base64 < "$P/ca.crt" | tr -d '\n')
+users:
+  - name: node
+    user:
+      client-certificate: /var/lib/kubelet/pki/kubelet-client.crt
+      client-key: /var/lib/kubelet/pki/kubelet-client.key
+contexts: [{name: ll, context: {cluster: ll, user: node}}]
+current-context: ll
+EOF
+  cat > "$WORK/node/config.yaml" <<EOF
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+authentication:
+  anonymous: {enabled: false}
+  webhook: {enabled: false}
+  x509: {clientCAFile: /etc/kubernetes/pki/ca.crt}
+authorization: {mode: AlwaysAllow}
+cgroupDriver: systemd
+cgroupRoot: /kubelet
+clusterDomain: cluster.local
+clusterDNS: [10.96.0.10]
+failSwapOn: false
+rotateCertificates: false
+serverTLSBootstrap: false
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+imageGCHighThresholdPercent: 100
+evictionHard: {nodefs.available: "0%", nodefs.inodesFree: "0%", imagefs.available: "0%"}
+EOF
+  printf 'KUBELET_KUBEADM_ARGS="--node-ip=%s --hostname-override=sl-node"\n' "$ip" > "$WORK/node/kubeadm-flags.env"
+  cat > "$WORK/node/10-ll.conflist" <<EOF
+{"cniVersion": "0.3.1", "name": "ll", "plugins": [
+  {"type": "ptp", "ipMasq": false, "mtu": 1500,
+   "ipam": {"type": "host-local", "dataDir": "/run/cni-ipam-state", "routes": [{"dst": "0.0.0.0/0"}], "ranges": [[{"subnet": "10.244.1.0/24"}]]}},
+  {"type": "portmap", "capabilities": {"portMappings": true}}]}
+EOF
+  docker exec sl-node mkdir -p /etc/kubernetes/pki /var/lib/kubelet/pki /etc/cni/net.d
+  docker cp "$P/ca.crt" sl-node:/etc/kubernetes/pki/ca.crt
+  docker cp "$P/node.crt" sl-node:/var/lib/kubelet/pki/kubelet-client.crt
+  docker cp "$P/node.key" sl-node:/var/lib/kubelet/pki/kubelet-client.key
+  docker cp "$WORK/node/kubelet.conf" sl-node:/etc/kubernetes/kubelet.conf
+  docker cp "$WORK/node/config.yaml" sl-node:/var/lib/kubelet/config.yaml
+  docker cp "$WORK/node/kubeadm-flags.env" sl-node:/var/lib/kubelet/kubeadm-flags.env
+  docker cp "$WORK/node/10-ll.conflist" sl-node:/etc/cni/net.d/10-ll.conflist
+  docker exec sl-node systemctl restart kubelet
+}
+
+s3() { curl -s --aws-sigv4 aws:amz:us-east-1:s3 --user $S3_KEY:$S3_SECRET "$@"; }
+
+case "${1:-}" in
+  init) init ;;
+  ledger-up) ledger_up "$2" "$PREFIX" ;;
+  site-up) site_up "$2" ;;
+  scratch-restart)
+    docker rm -f "sl-$2-scratch" >/dev/null
+    scratch_up "$2" ;;
+  etcd-site-up)
+    docker run -d --name "sl-$2-etcd" --network "$NET-$2" -p "127.0.0.1:$(port "$2" 0):2379" -v "sl-$2-data:/var/lib/etcd" $ETCD_IMAGE etcd --name "$2" \
+      --data-dir /var/lib/etcd/d --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls "http://sl-$2-etcd:2379" \
+      --heartbeat-interval=10 --election-timeout=100 >/dev/null
+    control_up "$2" "http://sl-$2-etcd:2379" ;;
+  site-kill)
+    docker rm -f -v "sl-$2-apiserver" "sl-$2-ledger" "sl-$2-scratch" "sl-$2-kcm" "sl-$2-sched" "sl-$2-etcd" >/dev/null 2>&1 || true
+    docker volume rm "sl-$2-data" >/dev/null 2>&1 || true ;;
+  site-stop)
+    docker stop -t 2 "sl-$2-apiserver" >/dev/null
+    docker rm -f "sl-$2-sched" "sl-$2-kcm" >/dev/null 2>&1 || true
+    docker stop -t 10 "sl-$2-ledger" >/dev/null ;;
+  silence)
+    docker network disconnect $NET "sl-$2-apiserver" >/dev/null 2>&1 || true
+    if [ -n "$S3_BUCKET" ]; then
+      # Docker's networks are all in 172.16.0.0/12 here: everything past them, S3 and the instance's
+      # metadata among it, is dropped without an answer.
+      sudo iptables -I DOCKER-USER -s "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "sl-$2-ledger")" \
+        ! -d 172.16.0.0/12 -j DROP
+    else
+      docker network disconnect "$NET-$2" sl-bucket >/dev/null 2>&1 || true
+    fi ;;
+  freeze)
+    for c in apiserver ledger scratch kcm sched; do docker pause "sl-$2-$c" >/dev/null 2>&1 || true; done ;;
+  door) printf 'sl-%s-apiserver:6443\n' "$2" > "$WORK/ctl/backend" ;;
+  node-up) node_up ;;
+  branch)
+    docker run --rm --network $NET $S3_ENV $KITVA_IMAGE fork $S3_FLAGS --from "$PREFIX/" --to "$PREFIX-$2/" ;;
+  s3) shift; s3 "$@" ;;
+  clean)
+    docker ps -a --format '{{.Names}}' | grep '^sl-' | xargs -r docker rm -f -v >/dev/null 2>&1 || true
+    docker volume ls --format '{{.Name}}' | grep '^sl-' | xargs -r docker volume rm >/dev/null 2>&1 || true
+    for n in $NET-a $NET-b $NET-c $NET; do docker network rm $n >/dev/null 2>&1 || true; done
+    if [ -n "$S3_BUCKET" ]; then
+      sudo iptables -S DOCKER-USER | sed -n 's/^-A \(.* -j DROP\)$/-D \1/p' | while read -r rule; do sudo iptables $rule; done
+      aws s3 rm "s3://$BUCKET/" --recursive --exclude 'test/*' --only-show-errors --region "$S3_REGION"
+    fi
+    if [ -n "$DYNAMODB_TABLE" ]; then
+      T=(--region "$S3_REGION" --table-name "$DYNAMODB_TABLE")
+      aws dynamodb delete-table "${T[@]}" >/dev/null && aws dynamodb wait table-not-exists "${T[@]}"
+      aws dynamodb create-table "${T[@]}" --billing-mode PAY_PER_REQUEST --tags Key=purpose,Value=kitva-lab \
+        --attribute-definitions AttributeName=d,AttributeType=S AttributeName=n,AttributeType=S \
+        --key-schema AttributeName=d,KeyType=HASH AttributeName=n,KeyType=RANGE >/dev/null
+      aws dynamodb wait table-exists "${T[@]}"
+    fi ;;
+  *) sed -n '2,29p' "$0" >&2; exit 2 ;;
+esac

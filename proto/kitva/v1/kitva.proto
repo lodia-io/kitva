@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package kitva.v1;
+
+import "etcd/api/mvccpb/kv.proto";
+
+option go_package = "go.kitva.io/kitva/internal/kitvapb";
+
+// Segment is one object of the log: everything one group commit wrote.
+message Segment {
+  uint64 term = 1;
+  string writer = 2;
+  repeated Record records = 3;
+}
+
+message Record {
+  oneof kind {
+    Txn txn = 1;
+    LeaseGrant lease_grant = 2;
+    LeaseRevoke lease_revoke = 3;
+    TermStart term_start = 4;
+  }
+}
+
+// Txn holds what one write did. Its events carry no prev_kv: a replay finds it in the state.
+message Txn {
+  int64 revision = 1;
+  repeated mvccpb.Event events = 2;
+}
+
+message LeaseGrant {
+  int64 id = 1;
+  int64 ttl = 2;
+}
+
+message LeaseRevoke {
+  int64 id = 1;
+}
+
+message TermStart {}
+
+// CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
+message CheckpointHeader {
+  int64 revision = 1;
+  uint64 log_index = 2;
+  uint64 term = 3;
+  repeated LeaseGrant leases = 4;
+  int64 keys = 5;
+}
+
+// Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
+// renewal that wrote the same bytes would look like no renewal.
+message Lock {
+  string holder = 1;
+  uint64 term = 2;
+  int64 ttl_ms = 3;
+  bool released = 4;
+  uint64 seq = 5;
+}
+
+// Root is the object a branch's prefix starts with.
+message Root {
+  string parent = 1;
+  uint64 checkpoint = 2;
+  uint64 through = 3;
+}
