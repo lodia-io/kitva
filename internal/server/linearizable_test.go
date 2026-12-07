@@ -48,7 +48,7 @@ var register = porcupine.NondeterministicModel{
 
 func TestLinearizableAcrossTakeovers(t *testing.T) {
 	ttl, renew := testTTL, testRenew
-	testTTL, testRenew = testScale*300*time.Millisecond, testScale*50*time.Millisecond
+	testTTL, testRenew = time.Duration(testScale)*300*time.Millisecond, time.Duration(testScale)*50*time.Millisecond
 	defer func() { testTTL, testRenew = ttl, renew }()
 
 	mem := testBucket(t)
@@ -66,9 +66,7 @@ func TestLinearizableAcrossTakeovers(t *testing.T) {
 	stop := make(chan struct{})
 	var clients sync.WaitGroup
 	for id := range 6 {
-		clients.Add(1)
-		go func() {
-			defer clients.Done()
+		clients.Go(func() {
 			r := rand.New(rand.NewPCG(uint64(id), 1))
 			for {
 				select {
@@ -103,7 +101,7 @@ func TestLinearizableAcrossTakeovers(t *testing.T) {
 				history = append(history, porcupine.Operation{ClientId: id, Input: in, Call: call, Output: out, Return: ret})
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 
 	for round, how := range []string{"kill", "freeze", "stop", "freeze", "kill"} {

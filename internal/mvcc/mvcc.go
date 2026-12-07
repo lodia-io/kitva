@@ -51,12 +51,12 @@ func (s *Store) LiveBytes() int64  { return s.liveBytes }
 func (s *Store) Keys() int         { return s.tree.Len() }
 
 func (it *item) at(rev int64) *mvccpb.KeyValue {
-	for i := len(it.vers) - 1; i >= 0; i-- {
-		if it.vers[i].ModRevision <= rev {
-			if it.vers[i].Version == 0 {
+	for _, v := range slices.Backward(it.vers) {
+		if v.ModRevision <= rev {
+			if v.Version == 0 {
 				return nil
 			}
-			return it.vers[i]
+			return v
 		}
 	}
 	return nil
@@ -389,10 +389,10 @@ func (s *Store) Compact(rev int64) {
 	var empty []*item
 	s.tree.Ascend(func(it *item) bool {
 		keep := 0
-		for i := len(it.vers) - 1; i >= 0; i-- {
-			if it.vers[i].ModRevision <= rev {
+		for i, v := range slices.Backward(it.vers) {
+			if v.ModRevision <= rev {
 				keep = i
-				if it.vers[i].Version == 0 {
+				if v.Version == 0 {
 					keep = i + 1
 				}
 				break

@@ -2,7 +2,7 @@ package bucket
 
 import (
 	"context"
-	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -43,7 +43,7 @@ func (m *Memory) call(op, key string, do func() error) error {
 }
 
 func (m *Memory) store(key string, data []byte) string {
-	sum := md5.Sum(data)
+	sum := sha256.Sum256(data)
 	tag := hex.EncodeToString(sum[:])
 	m.objects[key] = memObject{data: append([]byte(nil), data...), tag: tag}
 	return tag

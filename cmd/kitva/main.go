@@ -121,18 +121,20 @@ func run(log *slog.Logger, args []string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) { metrics(w, node, counted) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if !node.Serving() {
-			http.Error(w, "not the writer", http.StatusServiceUnavailable)
+		if node.Serving() {
+			return
 		}
+		http.Error(w, "not the writer", http.StatusServiceUnavailable)
 	})
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		if err := node.Checkpoint(r.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	})
-	go func() { log.Error("admin", "err", http.ListenAndServe(*admin, mux)) }()
+	adminServer := &http.Server{Addr: *admin, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { log.Error("admin", "err", adminServer.ListenAndServe()) }()
 
-	lis, err := net.Listen("tcp", *listen)
+	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listen)
 	if err != nil {
 		return err
 	}
@@ -168,7 +170,7 @@ func metrics(w http.ResponseWriter, srv *server.Node, b *bucket.Counted) {
 		}
 	}
 	if raw, err := os.ReadFile("/proc/self/status"); err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
+		for line := range strings.SplitSeq(string(raw), "\n") {
 			if f := strings.Fields(line); len(f) == 3 && f[0] == "VmRSS:" {
 				fmt.Fprintf(w, "kitva_resident_kib %s\n", f[1])
 			}

@@ -12,7 +12,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -65,27 +65,25 @@ func main() {
 		_, _ = rand.Read(value)
 		took := make([]time.Duration, n)
 		jobs := make(chan int, n)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			jobs <- i
 		}
 		close(jobs)
 		var wg sync.WaitGroup
 		start := time.Now()
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range workers {
+			wg.Go(func() {
 				for i := range jobs {
 					t := time.Now()
 					_, err := cli.Put(ctx, fmt.Sprintf("%s/%08d", prefix, i%keys), string(value))
 					must(err)
 					took[i] = time.Since(t)
 				}
-			}()
+			})
 		}
 		wg.Wait()
 		total := time.Since(start)
-		sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+		slices.Sort(took)
 		fmt.Printf("{\"n\": %d, \"seconds\": %.3f, \"per_second\": %.0f, \"p50_ms\": %.2f, \"p99_ms\": %.2f, \"max_ms\": %.2f}\n", n, total.Seconds(),
 			float64(n)/total.Seconds(), float64(took[n/2].Microseconds())/1000, float64(took[n*99/100].Microseconds())/1000, float64(took[n-1].Microseconds())/1000)
 	}

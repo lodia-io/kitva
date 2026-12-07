@@ -380,7 +380,7 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 		defer s.checkpointing.Store(false)
 		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
 		if err != nil {
-			s.Log.Warn("checkpoint failed", "err", err)
+			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
 		} else {
 			s.Checkpoints.Add(1)
 		}

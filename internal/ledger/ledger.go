@@ -113,15 +113,15 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 // probe proves that the bucket enforces both conditions: one that ignores them would let two writers in.
 func (l *Ledger) probe(ctx context.Context) error {
 	k := l.Prefix + "probe/" + l.id
-	defer l.Bucket.Delete(context.WithoutCancel(ctx), k)
+	defer func() { _ = l.Bucket.Delete(context.WithoutCancel(ctx), k) }()
 	if _, err := l.Bucket.PutIfAbsent(ctx, k, []byte("1")); err != nil {
 		return fmt.Errorf("ledger: probe: %w", err)
 	}
 	if _, err := l.Bucket.PutIfAbsent(ctx, k, []byte("2")); !errors.Is(err, bucket.ErrPrecondition) {
-		return fmt.Errorf("ledger: the bucket let an existing object be created again (%v)", err)
+		return fmt.Errorf("ledger: the bucket let an existing object be created again (%w)", err)
 	}
 	if _, err := l.Bucket.PutIfMatch(ctx, k, []byte("3"), `"0"`); !errors.Is(err, bucket.ErrPrecondition) {
-		return fmt.Errorf("ledger: the bucket let an object be replaced under a tag it does not have (%v)", err)
+		return fmt.Errorf("ledger: the bucket let an object be replaced under a tag it does not have (%w)", err)
 	}
 	return nil
 }
@@ -148,7 +148,7 @@ func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, er
 		if err == nil || errors.Is(err, bucket.ErrNotFound) {
 			return v, err
 		}
-		l.Log.Warn("the bucket cannot be read", "key", key, "err", err)
+		l.Log.WarnContext(ctx, "the bucket cannot be read", "key", key, "err", err)
 		select {
 		case <-ctx.Done():
 			return v, ctx.Err()
@@ -274,11 +274,10 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		}
 	}
 	state.Restore(header, kvs)
-	data = nil
 	debug.FreeOSMemory()
 	l.loaded.Store(header.LogIndex)
 	l.seen = header.Term
-	l.Log.Info("checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
+	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
 	return nil
 }
 
@@ -306,7 +305,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case errors.Is(err, bucket.ErrNotFound):
 			tag = ""
 		case err != nil:
-			l.Log.Warn("the lock cannot be read", "err", err)
+			l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
 			tag = "?"
 		default:
 			if err := protojson.Unmarshal(data, held); err != nil {
@@ -316,7 +315,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				seen, since = tag, time.Now()
 				if !held.Released && held.Holder != waitingFor {
 					waitingFor = held.Holder
-					l.Log.Info("the lock is held; standing by", "holder", held.Holder, "term", held.Term)
+					l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
 				}
 			}
 		}
@@ -329,11 +328,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.lock, l.lockTag, l.validUntil = mine, newTag, sent.Add(l.TTL-l.margin())
 				l.mu.Unlock()
 				l.term.Store(mine.Term)
-				l.Log.Info("the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
+				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
 				return nil
 			}
 			if !errors.Is(err, bucket.ErrPrecondition) {
-				l.Log.Warn("the lock cannot be written", "err", err)
+				l.Log.WarnContext(ctx, "the lock cannot be written", "err", err)
 			}
 			continue
 		}
@@ -405,7 +404,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			l.mu.Unlock()
 			return nil
 		}
-		l.Log.Warn("a segment cannot be written", "key", k, "err", err)
+		l.Log.WarnContext(ctx, "a segment cannot be written", "key", k, "err", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -449,7 +448,7 @@ func (l *Ledger) renew(ctx context.Context) {
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				l.Log.Warn("the lock cannot be renewed", "err", err)
+				l.Log.WarnContext(ctx, "the lock cannot be renewed", "err", err)
 			}
 			wait = l.Renew / 4
 			continue
@@ -489,10 +488,10 @@ func (l *Ledger) Release(ctx context.Context) {
 	last.Released = true
 	last.Seq++
 	if _, err := l.writeLock(ctx, last, tag); err != nil {
-		l.Log.Warn("the lock was not released", "err", err)
+		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
 		return
 	}
-	l.Log.Info("the lock is released")
+	l.Log.InfoContext(ctx, "the lock is released")
 }
 
 // SinceCheckpoint returns how many segments and bytes of log a start would replay now.
@@ -527,7 +526,7 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 	l.sinceCkptN -= segments
 	l.sinceCkptB -= size
 	l.mu.Unlock()
-	l.Log.Info("checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
+	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
 	buf = bytes.Buffer{}
 	debug.FreeOSMemory()
 	if l.root != nil {
@@ -583,7 +582,7 @@ func (l *Ledger) collect(ctx context.Context) error {
 	if len(drop) == 0 {
 		return nil
 	}
-	l.Log.Info("collecting", "objects", len(drop), "log floor", floor)
+	l.Log.InfoContext(ctx, "collecting", "objects", len(drop), "log floor", floor)
 	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
 	for len(drop) > 0 {
 		n := min(len(drop), 100)

@@ -106,8 +106,7 @@ func (b *Dynamo) put(ctx context.Context, key string, data []byte, cond string, 
 	}
 	out, err := b.client.PutItem(ctx, &dynamodb.PutItemInput{TableName: &b.table, Item: item, ConditionExpression: &cond,
 		ExpressionAttributeValues: values, ReturnValues: types.ReturnValueAllOld})
-	var failed *types.ConditionalCheckFailedException
-	if errors.As(err, &failed) {
+	if _, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
 		if large != "" {
 			_ = b.large.Delete(context.WithoutCancel(ctx), large)
 		}

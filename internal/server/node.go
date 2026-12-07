@@ -62,7 +62,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		}
 		follow := func() {
 			if err := led.Load(ctx, n.Server); err != nil && ctx.Err() == nil {
-				n.Log.Warn("the log cannot be followed", "err", err)
+				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
 		}
 		if err := led.Acquire(ctx, follow); err != nil {
@@ -77,7 +77,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			return err
 		}
 		rev, keys, _, _ := n.Stats()
-		n.Log.Info("writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
+		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
 	}
 
 	g := grpc.NewServer(

@@ -38,10 +38,10 @@ func writers(t *testing.T, b bucket.Bucket, prefix string) map[string]int {
 	return out
 }
 
-func bump(ctx context.Context, c *clientv3.Client, key string, rev int64, value int) (int64, error) {
+func bump(ctx context.Context, c *clientv3.Client, rev int64, value int) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	got, err := c.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision(key), "=", rev)).Then(clientv3.OpPut(key, strconv.Itoa(value))).Commit()
+	got, err := c.Txn(ctx).If(clientv3.Compare(clientv3.ModRevision("/counter"), "=", rev)).Then(clientv3.OpPut("/counter", strconv.Itoa(value))).Commit()
 	if err != nil {
 		return 0, err
 	}
@@ -72,7 +72,7 @@ func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 	var rev int64
 	var err error
 	for i := 1; i <= 30; i++ {
-		if rev, err = bump(t.Context(), a.client, "/counter", rev, i); err != nil {
+		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(testTTL / 10)
@@ -94,7 +94,7 @@ func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 	if n != 30 || at != rev {
 		t.Fatalf("the second node has the counter at %d (revision %d), want 30 (%d)", n, at, rev)
 	}
-	next, err := bump(t.Context(), b.client, "/counter", at, 31)
+	next, err := bump(t.Context(), b.client, at, 31)
 	if err != nil || next != rev+1 {
 		t.Fatalf("the first write after the takeover: revision %d, %v", next, err)
 	}
@@ -104,7 +104,7 @@ func TestAWriterThatWakesAfterATakeoverWritesNothing(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
-	rev, err := bump(t.Context(), a.client, "/counter", 0, 1)
+	rev, err := bump(t.Context(), a.client, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestAWriterThatWakesAfterATakeoverWritesNothing(t *testing.T) {
 	if _, err := a.client.Get(short(t), "/counter"); err == nil {
 		t.Fatal("the first node still answers reads after its lock ran out")
 	}
-	if _, err := bump(t.Context(), b.client, "/counter", rev, 2); err != nil {
+	if _, err := bump(t.Context(), b.client, rev, 2); err != nil {
 		t.Fatal(err)
 	}
 
@@ -150,7 +150,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
-	if _, err := bump(t.Context(), a.client, "/counter", 0, 1); err != nil {
+	if _, err := bump(t.Context(), a.client, 0, 1); err != nil {
 		t.Fatal(err)
 	}
 	a.gate.mu.Lock()
@@ -189,7 +189,7 @@ func TestAStopInOrderHandsOverAtOnce(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
-	rev, err := bump(t.Context(), a.client, "/counter", 0, 1)
+	rev, err := bump(t.Context(), a.client, 0, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestAStopInOrderHandsOverAtOnce(t *testing.T) {
 
 func TestAKillAtEveryBucketCall(t *testing.T) {
 	ttl, renew := testTTL, testRenew
-	testTTL, testRenew = testScale*240*time.Millisecond, testScale*40*time.Millisecond
+	testTTL, testRenew = time.Duration(testScale)*240*time.Millisecond, time.Duration(testScale)*40*time.Millisecond
 	defer func() { testTTL, testRenew = ttl, renew }()
 	small := func(c *Config) { c.CheckpointSegments = 4 }
 
@@ -236,7 +236,7 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 			break
 		}
 		for i := 1; i <= 12 && !dead; i++ {
-			next, err := bump(t.Context(), a.client, "/counter", rev, i)
+			next, err := bump(t.Context(), a.client, rev, i)
 			if err != nil {
 				dead = true
 				break
@@ -248,7 +248,8 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 			return
 		}
 		select {
-		case <-a.done:
+		case err := <-a.done:
+			t.Logf("call %d: the killed node ended with %v", at, err)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("call %d: the killed node does not end", at)
 		}
@@ -264,7 +265,7 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 		}
 		for i := n + 1; i <= n+6; i++ {
 			var err error
-			if now, err = bump(t.Context(), b.client, "/counter", now, i); err != nil {
+			if now, err = bump(t.Context(), b.client, now, i); err != nil {
 				t.Fatalf("call %d: write %d on the next node: %v", at, i, err)
 			}
 		}
@@ -286,7 +287,7 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 	var rev int64
 	var err error
 	for i := 1; i <= 100; i++ {
-		if rev, err = bump(t.Context(), a.client, "/counter", rev, i); err != nil {
+		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
@@ -379,7 +380,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	var rev int64
 	var err error
 	for i := 1; i <= 20; i++ {
-		if rev, err = bump(t.Context(), a.client, "/counter", rev, i); err != nil {
+		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -400,11 +401,11 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if n, at := counter(t, x.client); n != 20 || at != rev {
 		t.Fatalf("the branch has the counter at %d (%d)", n, at)
 	}
-	if _, err := bump(t.Context(), x.client, "/counter", rev, 1000); err != nil {
+	if _, err := bump(t.Context(), x.client, rev, 1000); err != nil {
 		t.Fatal(err)
 	}
 	for i := 21; i <= 60; i++ {
-		if rev, err = bump(t.Context(), a.client, "/counter", rev, i); err != nil {
+		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
 			t.Fatal(err)
 		}
 	}

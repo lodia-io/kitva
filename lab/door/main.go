@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log"
 	"net"
@@ -26,10 +27,10 @@ func serve(client net.Conn) {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if to := backend(); to != "" {
-			if up, err := net.DialTimeout("tcp", to, time.Second); err == nil {
-				defer up.Close()
+			if up, err := (&net.Dialer{Timeout: time.Second}).DialContext(context.Background(), "tcp", to); err == nil {
 				go func() { _, _ = io.Copy(up, client); _ = up.(*net.TCPConn).CloseWrite() }()
 				_, _ = io.Copy(client, up)
+				_ = up.Close()
 				return
 			}
 		}
@@ -38,7 +39,7 @@ func serve(client net.Conn) {
 }
 
 func main() {
-	ln, err := net.Listen("tcp", ":6443")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", ":6443")
 	if err != nil {
 		log.Fatal(err)
 	}

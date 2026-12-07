@@ -42,8 +42,7 @@ func NewS3(ctx context.Context, endpoint, bucket string) (*S3, error) {
 }
 
 func translate(err error) error {
-	var re *smithyhttp.ResponseError
-	if errors.As(err, &re) {
+	if re, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
 		switch re.HTTPStatusCode() {
 		case http.StatusPreconditionFailed:
 			return ErrPrecondition
@@ -51,8 +50,7 @@ func translate(err error) error {
 			return ErrNotFound
 		}
 	}
-	var api smithy.APIError
-	if errors.As(err, &api) {
+	if api, ok := errors.AsType[smithy.APIError](err); ok {
 		switch api.ErrorCode() {
 		case "PreconditionFailed":
 			return ErrPrecondition

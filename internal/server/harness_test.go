@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -22,15 +21,15 @@ import (
 var (
 	testTTL   = 600 * time.Millisecond
 	testRenew = 100 * time.Millisecond
-	testScale = time.Duration(1)
+	testScale = 1
 )
 
 // KITVA_TEST_S3_BUCKET runs the tests on that bucket, each under a prefix of its own, with the lock's times
 // multiplied by KITVA_TEST_SCALE: a bucket a network away answers in tens of milliseconds.
 func init() {
 	if s, err := strconv.Atoi(os.Getenv("KITVA_TEST_SCALE")); err == nil && s > 1 {
-		testScale = time.Duration(s)
-		testTTL, testRenew = testScale*testTTL, testScale*testRenew
+		testScale = s
+		testTTL, testRenew = time.Duration(testScale)*testTTL, time.Duration(testScale)*testRenew
 	}
 }
 
@@ -176,7 +175,7 @@ func testLog() *slog.Logger {
 	if os.Getenv("KITVA_TEST_LOG") != "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, nil))
 	}
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 func startNode(t *testing.T, b bucket.Bucket, prefix string, change func(*Config)) *testNode {
@@ -229,7 +228,10 @@ func (n *testNode) stopInOrder(t *testing.T) {
 	t.Helper()
 	n.stop()
 	select {
-	case <-n.done:
+	case err := <-n.done:
+		if err != nil {
+			t.Fatalf("the node ended with %v", err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the node does not stop")
 	}

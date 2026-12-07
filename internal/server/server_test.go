@@ -161,7 +161,7 @@ func TestAStartFromTheBucketAlone(t *testing.T) {
 	}
 	var last int64
 	for i := range 20 {
-		last = create(t, a.client, fmt.Sprintf("/k/%02d", i), strings.Repeat("v", i), 0)
+		create(t, a.client, fmt.Sprintf("/k/%02d", i), strings.Repeat("v", i), 0)
 	}
 	last = create(t, a.client, "/leased", "v", lease.ID)
 	if _, err := a.client.Delete(short(t), "/k/03"); err != nil {

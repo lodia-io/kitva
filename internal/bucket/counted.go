@@ -2,6 +2,7 @@ package bucket
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,9 +59,7 @@ func (c *Counted) Failed() map[[2]string]int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := map[[2]string]int64{}
-	for k, n := range c.failed {
-		out[k] = n
-	}
+	maps.Copy(out, c.failed)
 	return out
 }
 
