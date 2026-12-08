@@ -1,9 +1,17 @@
 // Package file is a journal in a directory on this machine, which several processes may share: an object is the file
 // at its key below the root, and a log's entry the file <log>log/<index, 20 digits>. It needs a local filesystem
-// with hard links, such as ext4, XFS, btrfs, APFS or tmpfs; not NFS, SMB or FUSE.
+// with hard links, such as ext4, XFS, btrfs or APFS; tmpfs for tests only, since it keeps nothing through a restart;
+// not NFS, SMB or FUSE.
+//
+// Its failure domain: a write that was answered survives the crash of any process and, as far as the filesystem's
+// sync of a file and of a directory holds and the root's own entry is durable, a crash of the kernel and a power
+// loss. Reads do not sync, and a write is seen from its link, rename or removal on, before the sync of its directory:
+// one that another call has seen and its writer has not yet answered survives the crash of a process and may be lost
+// to a crash of the kernel or a power loss.
 package file
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,11 +35,17 @@ const staging = ".tmp"
 // SHA-256 of its content. Names are case-encoded as Go's module cache writes module paths, an upper-case letter as
 // '!' and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a '!', a byte at
 // or above 0x80, a NUL, an empty segment or one that starts with a dot is refused.
+//
+// Before it answers from an absence (not found, an empty list of a missing directory, a delete or a trim that found
+// nothing, a replace refused for a missing key), it checks that the root is still the directory at the path New
+// opened, and answers an error when it is not; a root renamed away goes on answering what its own tree holds.
 type Journal struct {
-	root *os.Root
+	root   *os.Root
+	opened os.FileInfo
 
 	mu sync.Mutex
-	// ready holds the directories this process has made sure of, with each of their parents up to the root synced.
+	// ready holds the directories this journal has made sure of, with each of their parents up to the root synced.
+	// No call removes a directory, so an entry stays true while no one else removes one.
 	ready  map[string]bool
 	broken error
 }
@@ -60,7 +74,22 @@ func New(root string) (*Journal, error) {
 			return nil, err
 		}
 	}
-	return &Journal{root: r, ready: map[string]bool{}}, nil
+	opened, err := r.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	return &Journal{root: r, opened: opened, ready: map[string]bool{}}, nil
+}
+
+func (j *Journal) inPlace() error {
+	fi, err := os.Stat(j.root.Name())
+	if err == nil && !os.SameFile(fi, j.opened) {
+		err = errors.New("another directory is there")
+	}
+	if err != nil {
+		return fmt.Errorf("file: the root %s is no longer the directory the journal opened: %w", j.root.Name(), err)
+	}
+	return nil
 }
 
 func (j *Journal) Close() error { return j.root.Close() }
@@ -115,8 +144,10 @@ func (j *Journal) check() error {
 	return j.broken
 }
 
-// fsync syncs a directory. One that fails fails the journal until the process restarts: the kernel may have dropped
-// the entries it could not write, and a later sync could succeed without them.
+// fsync syncs a directory. One that fails fails every later call of this Journal, until New opens the directory again,
+// which Kitva does only when it starts: the kernel may have dropped the entries it could not write while it still
+// shows them, and a later sync could succeed without them, so this journal answers nothing more that may rest on
+// them. A call already past its check, and every other journal and process on the directory, go on.
 func (j *Journal) fsync(dir *os.File) error {
 	if err := dir.Sync(); err != nil {
 		return j.fail(err)
@@ -128,7 +159,7 @@ func (j *Journal) fail(err error) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.broken == nil {
-		j.broken = fmt.Errorf("file: a directory could not be synced, and the journal fails until the process restarts: %w", err)
+		j.broken = fmt.Errorf("file: a directory could not be synced, and this journal fails every call until it is opened again: %w", err)
 	}
 	return j.broken
 }
@@ -200,11 +231,11 @@ func (j *Journal) stage(data []byte) (string, error) {
 
 // locked runs fn under an exclusive flock on dir, the key's own directory, and never on a file in the root: two
 // roots, /data with the prefix t1/ and /data/t1, reach the same files, and only the directory is the same for both.
-// A dir that does not exist returns missing.
+// A dir that does not exist returns missing, once the root is found in place.
 func (j *Journal) locked(dir string, missing error, fn func(dir *os.File) error) error {
 	f, err := j.root.Open(dir)
 	if errors.Is(err, syscall.ENOENT) {
-		return missing
+		return cmp.Or(j.inPlace(), missing)
 	}
 	if err != nil {
 		return err
@@ -232,7 +263,7 @@ func (j *Journal) read(key string) ([]byte, error) {
 	}
 	data, err := j.root.ReadFile(name)
 	if errors.Is(err, syscall.ENOENT) {
-		return nil, journal.ErrNotFound
+		return nil, cmp.Or(j.inPlace(), journal.ErrNotFound)
 	}
 	return data, err
 }
@@ -288,10 +319,27 @@ func (j *Journal) remove(keys []string) error {
 	for dir, names := range dirs {
 		errs = append(errs, j.locked(dir, nil, func(f *os.File) error {
 			var errs []error
+			missing := false
 			for _, name := range names {
-				if err := j.root.Remove(name); err != nil && !errors.Is(err, syscall.ENOENT) {
+				fi, err := j.root.Lstat(name)
+				switch {
+				case errors.Is(err, syscall.ENOENT):
+					missing = true
+				case err != nil:
 					errs = append(errs, err)
+				case fi.IsDir():
+					// A directory is no object, and Remove would take an empty one.
+					missing = true
+				default:
+					if err := j.root.Remove(name); errors.Is(err, syscall.ENOENT) {
+						missing = true
+					} else if err != nil {
+						errs = append(errs, err)
+					}
 				}
+			}
+			if missing {
+				errs = append(errs, j.inPlace())
 			}
 			return errors.Join(append(errs, j.fsync(f))...)
 		}))
@@ -330,7 +378,7 @@ func (j *Journal) Replace(_ context.Context, key string, data []byte, old string
 		current, err := j.root.ReadFile(name)
 		switch {
 		case errors.Is(err, syscall.ENOENT):
-			return journal.ErrRefused
+			return cmp.Or(j.inPlace(), journal.ErrRefused)
 		case err != nil:
 			return err
 		case tag(current) != old:
@@ -351,7 +399,8 @@ func (j *Journal) Replace(_ context.Context, key string, data []byte, old string
 	return tag(data), nil
 }
 
-// List lists one level, so never a staging file nor a log's entry, which live in directories of their own.
+// List lists one level, so never a staging file, and in a directory Kitva lists never a log's entry; a list of
+// <log>log/ itself returns the entries' names, which no rule forbids.
 func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
 	if err := j.check(); err != nil {
 		return nil, err
@@ -368,7 +417,7 @@ func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
 	}
 	f, err := j.root.Open(name)
 	if errors.Is(err, syscall.ENOENT) {
-		return nil, nil
+		return nil, j.inPlace()
 	}
 	if err != nil {
 		return nil, err

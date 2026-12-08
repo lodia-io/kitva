@@ -382,6 +382,285 @@ func TestADirectoryThatCannotBeSyncedFailsEveryLaterCall(t *testing.T) {
 	}
 }
 
+func TestAGetOrAReadOfAFileThatCannotBeOpenedIsNotKnown(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a file whatever its mode")
+	}
+	root := t.TempDir()
+	j := open(t, root)
+	ctx := t.Context()
+	if _, err := j.Create(ctx, "t1/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(ctx, "t1/", 1, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(root, "t1", "a"), filepath.Join(root, "t1", "log", "00000000000000000001")} {
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := j.Get(ctx, "t1/a"); !unknown(err) {
+		t.Errorf("a get of an object that cannot be opened answered %v", err)
+	}
+	if _, err := j.Read(ctx, "t1/", 1); !unknown(err) {
+		t.Errorf("a read of an entry that cannot be opened answered %v", err)
+	}
+}
+
+func TestAListOfADirectoryThatCannotBeReadIsNotKnown(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens a directory whatever its mode")
+	}
+	root := t.TempDir()
+	j := open(t, root)
+	ctx := t.Context()
+	if _, err := j.Create(ctx, "t1/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	t1 := filepath.Join(root, "t1")
+	if err := os.Chmod(t1, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(t1, 0o700) })
+	if keys, err := j.List(ctx, "t1/"); !unknown(err) {
+		t.Errorf("a list of a directory that cannot be read answered %q, %v", keys, err)
+	}
+}
+
+func TestADeleteOrATrimThatCannotRemoveItsFileReportsIt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a file whatever its directory's mode")
+	}
+	root := t.TempDir()
+	j := open(t, root)
+	ctx := t.Context()
+	if _, err := j.Create(ctx, "t1/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(ctx, "t1/", 1, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(root, "t1"), filepath.Join(root, "t1", "log")} {
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	if err := j.Delete(ctx, "t1/a"); !unknown(err) {
+		t.Errorf("a delete the directory's mode forbids answered %v", err)
+	}
+	if err := j.Trim(ctx, "t1/", 1); !unknown(err) {
+		t.Errorf("a trim the directory's mode forbids answered %v", err)
+	}
+}
+
+func TestACreateOrAReplaceWhoseStagingFileAnotherOpenSweptIsNotKnown(t *testing.T) {
+	root := t.TempDir()
+	j := open(t, root)
+	ctx := t.Context()
+	tag, err := j.Create(ctx, "t1/r", []byte("0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := file.New(root); err != nil {
+				t.Error(err)
+				return
+			}
+			time.Sleep(200 * time.Microsecond)
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	creates, replaces := 0, 0
+	for i := 0; i < 1000 && (creates == 0 || replaces == 0); i++ {
+		if _, err := j.Create(ctx, fmt.Sprintf("t1/k%d", i), []byte("x")); unknown(err) {
+			creates++
+		} else if err != nil {
+			t.Fatalf("a create of a fresh key answered %v", err)
+		}
+		next, err := j.Replace(ctx, "t1/r", []byte(strconv.Itoa(i)), tag)
+		switch {
+		case err == nil:
+			tag = next
+		case unknown(err):
+			replaces++
+		default:
+			t.Fatalf("a replace under the key's own tag answered %v", err)
+		}
+	}
+	if creates == 0 || replaces == 0 {
+		t.Errorf("beside another open, %d creates and %d replaces lost their staging file", creates, replaces)
+	}
+}
+
+func TestADeleteOfAKeyThatNamesADirectoryLeavesItAndACreateBelowItSucceeds(t *testing.T) {
+	root := t.TempDir()
+	j := open(t, root)
+	ctx := t.Context()
+	for _, key := range []string{"t1/empty/a", "t1/full/a"} {
+		if _, err := j.Create(ctx, key, []byte("1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.Delete(ctx, "t1/empty/a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Delete(ctx, "t1/empty", "t1/full"); err != nil {
+		t.Errorf("a delete of two keys that name directories answered %v", err)
+	}
+	for _, dir := range []string{"empty", "full"} {
+		if fi, err := os.Stat(filepath.Join(root, "t1", dir)); err != nil || !fi.IsDir() {
+			t.Errorf("after the delete, t1/%s is %v, %v", dir, fi, err)
+		}
+		if _, err := j.Create(ctx, "t1/"+dir+"/b", []byte("2")); err != nil {
+			t.Errorf("a create in t1/%s after the delete answered %v", dir, err)
+		}
+	}
+}
+
+func TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown(t *testing.T) {
+	for _, copied := range []bool{false, true} {
+		parent := t.TempDir()
+		root := filepath.Join(parent, "root")
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		j := open(t, root)
+		ctx := t.Context()
+		tag, err := j.Create(ctx, "t1/a", []byte("1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := j.Append(ctx, "t1/", 1, []byte("1")); err != nil {
+			t.Fatal(err)
+		}
+		saved := filepath.Join(parent, "saved")
+		if err := os.CopyFS(saved, os.DirFS(root)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatal(err)
+		}
+		if copied {
+			if err := os.Rename(saved, root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		calls := map[string]error{}
+		_, _, calls["get"] = j.Get(ctx, "t1/a")
+		_, calls["create"] = j.Create(ctx, "t1/b", []byte("2"))
+		_, calls["replace"] = j.Replace(ctx, "t1/a", []byte("3"), tag)
+		_, calls["list"] = j.List(ctx, "t1/")
+		calls["delete"] = j.Delete(ctx, "t1/a")
+		calls["append"] = j.Append(ctx, "t1/", 2, []byte("4"))
+		_, calls["read"] = j.Read(ctx, "t1/", 1)
+		calls["trim"] = j.Trim(ctx, "t1/", 1)
+		for call, err := range calls {
+			if !unknown(err) {
+				t.Errorf("a %s through the removed root answered %v, a copy put at its path: %v", call, err, copied)
+			}
+		}
+	}
+}
+
+func TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	j := open(t, root)
+	ctx := t.Context()
+	if _, err := j.Create(ctx, "t1/a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(parent, "moved")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(root, os.DirFS(moved)); err != nil {
+		t.Fatal(err)
+	}
+	k := open(t, root)
+	tag, err := k.Create(ctx, "t1/b", []byte("2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Append(ctx, "t1/", 1, []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Create(ctx, "t2/c", []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]error{}
+	_, _, calls["get"] = j.Get(ctx, "t1/b")
+	_, calls["replace"] = j.Replace(ctx, "t1/b", []byte("3"), tag)
+	_, calls["list"] = j.List(ctx, "t2/")
+	calls["delete"] = j.Delete(ctx, "t1/b")
+	_, calls["read"] = j.Read(ctx, "t1/", 1)
+	calls["trim"] = j.Trim(ctx, "t1/", 1)
+	for call, err := range calls {
+		if !unknown(err) {
+			t.Errorf("a %s through the root renamed away answered %v", call, err)
+		}
+	}
+}
+
+func TestAJournalOpenedThroughARelativePathOrASymlinkAnswersFromAbsences(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.Mkdir(filepath.Join(parent, "root"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("root", filepath.Join(parent, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	for i, at := range []string{"root", "link", filepath.Join(parent, "link")} {
+		j := open(t, at)
+		ctx := t.Context()
+		key := fmt.Sprintf("t%d/a", i)
+		tag, err := j.Create(ctx, key, []byte("1"))
+		if err != nil {
+			t.Fatalf("through %s, a create answered %v", at, err)
+		}
+		if data, got, err := j.Get(ctx, key); err != nil || string(data) != "1" || got != tag {
+			t.Errorf("through %s, a get answered %q, %q, %v", at, data, got, err)
+		}
+		if _, _, err := j.Get(ctx, "t9/a"); !errors.Is(err, journal.ErrNotFound) {
+			t.Errorf("through %s, a get of a missing key answered %v", at, err)
+		}
+		if _, err := j.Read(ctx, "t9/", 1); !errors.Is(err, journal.ErrNotFound) {
+			t.Errorf("through %s, a read of a missing entry answered %v", at, err)
+		}
+		for _, missing := range []string{"t9/a", fmt.Sprintf("t%d/b", i)} {
+			if _, err := j.Replace(ctx, missing, []byte("2"), tag); !errors.Is(err, journal.ErrRefused) {
+				t.Errorf("through %s, a replace of the missing %s answered %v", at, missing, err)
+			}
+			if err := j.Delete(ctx, missing); err != nil {
+				t.Errorf("through %s, a delete of the missing %s answered %v", at, missing, err)
+			}
+		}
+		if keys, err := j.List(ctx, "t9/"); err != nil || len(keys) > 0 {
+			t.Errorf("through %s, a list of a missing directory answered %q, %v", at, keys, err)
+		}
+		if err := j.Trim(ctx, "t9/", 1); err != nil {
+			t.Errorf("through %s, a trim of a missing entry answered %v", at, err)
+		}
+	}
+}
+
 func TestACreateIsSeenWholeOrNotAtAll(t *testing.T) {
 	root := t.TempDir()
 	writer, reader := open(t, root), open(t, root)
