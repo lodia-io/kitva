@@ -1,23 +1,23 @@
 #!/bin/bash
-# One tenant, up to three sites, one bucket, with Kitva as the store.
-# A site is what a management cluster gives a tenant: a ledger (Kitva, whose only durable form is the bucket),
+# One tenant, up to three sites, one journal, with Kitva as the store.
+# A site is what a management cluster gives a tenant: a ledger (Kitva, whose only durable form is the journal),
 # a scratch (Kitva with -memory, or an etcd in memory, for Leases and Events), an API server,
-# a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the bucket and the
+# a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the journal and the
 # tenant's name, api.ll, which a door holds. The tenant's node is a real kubelet in a container.
 # It never touches a kube context: kubectl is given .work/admin.kubeconfig, which points at 127.0.0.1:27910.
 #
 # usage: lab.sh init                      keys, certificates, kubeconfigs, the door, the bucket
-#        lab.sh ledger-up <site>          the site's ledger alone, from whatever the bucket holds under PREFIX
+#        lab.sh ledger-up <site>          the site's ledger alone, from whatever the journal holds under PREFIX
 #        lab.sh site-up <site>            scratch, API server, controller manager, scheduler, on the site's ledger
 #        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
 #        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
 #        lab.sh site-kill <site>          the site is gone: every container of it, and with them every byte it held
 #        lab.sh site-stop <site>          a stop on purpose: the API server ends in order, then the ledger
-#        lab.sh silence <site>            the site loses its path to the bucket and to the tenant's clients
+#        lab.sh silence <site>            the site loses its path to the journal and to the tenant's clients
 #        lab.sh freeze <site>             the site hangs: its processes stop running, its connections stay open
 #        lab.sh door <site>               api.ll now leads to that site
 #        lab.sh node-up                   the node: a kubelet that knows api.ll, the CA and its own certificate
-#        lab.sh branch <id>               a branch of PREFIX as the bucket holds it now, under PREFIX-<id>
+#        lab.sh branch <id>               a branch of PREFIX as the journal holds it now, under PREFIX-<id>
 #        lab.sh s3 <curl arguments>       a signed request to the bucket
 #        lab.sh clean
 #        PREFIX names the tenant's prefix in the journal (default t1); SPLIT=0 puts Leases and Events into the

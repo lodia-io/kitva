@@ -8,19 +8,19 @@ It has no TLS, no followers and no `RangeStream`, a checkpoint is built in memor
 
 ## What it gives
 
-- **A control plane that stops to nothing and starts from the bucket in seconds.**
-  No volume holds anything: a site lost with everything on it is replaced from the bucket alone.
+- **A control plane that stops to nothing and starts from the journal in seconds.**
+  Nothing but the journal holds state: a site lost with everything on it is replaced from the journal alone.
 - **A fork of a cluster's state, served within seconds of being asked for, with nothing copied.**
   A branch is a prefix that names its source, a checkpoint and a segment of it, and reads them in place.
 - **A second writer beside a living one never writes.**
-  The log is a row of segments, each created with `If-None-Match: *` at the next index, so a writer whose next index is taken has been replaced.
-  A takeover is itself a write to the log, and a lock renewed with `If-Match` keeps a second writer from trying and carries the floor that every collection raises before it deletes, so that no answer, acknowledgement or start rests on any value at an index but the first one written there, two branches whose names flatten alike excepted.
+  The log is a row of segments, each appended at the next index, which succeeds only if that index is absent, so a writer whose next index is taken has been replaced.
+  A takeover is itself a write to the log, and a lock replaced under its tag keeps a second writer from trying and carries the floor that every collection raises before it trims, so that no answer, acknowledgement or start rests on any value at an index but the first one written there, two branches whose names flatten alike excepted.
 
 ## What it is not
 
 It is not a faster or cheaper etcd for a busy cluster.
 Kitva holds every key and its history back to the compacted revision in memory, which is right for a state of tens to hundreds of MiB and wrong past a few GiB.
-A write waits for one conditional `PUT` to the bucket, which is slower than a local disk.
+A write waits for one conditional append to the journal, which on S3 is a conditional `PUT` and is slower than a local disk.
 
 Prior art: [etcd](https://etcd.io) and [kine](https://github.com/k3s-io/kine), which serves etcd's API over SQL.
 Why Kitva is built as it is, and where it differs, is in [docs/decisions](docs/decisions/).
@@ -69,7 +69,7 @@ A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or 
 The directory of a `file://` journal must exist, its filesystem must be local and have hard links (ext4, XFS, btrfs, APFS, tmpfs; not NFS, SMB or FUSE), and several processes may share it.
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 
-`kitva run` serves `/metrics` and `/readyz` first, then opens the journal and checks it against the contract, which takes about twenty requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
+`kitva run` serves `/metrics` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
 It exits on a journal that breaks a rule of the contract and on a provider that does not serve `kitva.journal.v1`, which no wait mends.
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.

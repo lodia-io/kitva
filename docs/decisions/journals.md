@@ -1,0 +1,184 @@
+# A journal is objects and logs behind eight calls and twelve rules, named by a URL, and checked by a kit and a probe
+
+Decided 2026-12-08.
+Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, the journals built in and the request counts, `journal/remote` with `proto/kitva/journal/v1/journal.proto` the provider's wire, `journal/journaltest` the kit, and `internal/ledger/probe.go` the probe.
+
+## Decision
+
+- **A journal holds objects and logs.**
+  An object is a whole value under a key: created if absent, replaced under a tag, read with its tag, listed by directory and deleted (`Get`, `Create`, `Replace`, `List`, `Delete`).
+  A log is named by a string and holds entries at indexes from 1: an entry is appended if its index is absent, read and trimmed (`Append`, `Read`, `Trim`), and a log is never listed.
+  Kitva's objects are `<prefix>lock`, `<prefix>root`, `<prefix>checkpoint/<20 digits>`, `<prefix>pins/<name>` and the probe's `<prefix>probe/<id>/objects/…`.
+  Its logs are the one its own prefix names, the probe's `<prefix>probe/<id>/`, and a branch's reads of its source's log up to `through`.
+  A prefix is empty or ends in a slash.
+- **The log is apart from the objects**, so that a journal lays entries out for its store: S3 and the directory keep an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own.
+  Kitva names no object under `<log>log/` for any log it writes.
+- **A call has three outcomes.**
+  Done: it returned nil and has taken effect.
+  A fact the store stated: `ErrRefused`, when the store evaluated the call's condition against committed state and it did not hold, or `ErrNotFound` from `Get` and `Read`, when the store said that the key or index is absent from committed state.
+  Not known: every other error, and the write may still take effect later.
+  The ledger sends a call whose outcome is not known again, settles every refusal by reading, and acts on not found as on a fact.
+- **The twelve rules** are the documentation of `journal.Journal`, in RFC 2119 words.
+  In short, with the reason for the ones nobody would guess:
+  1. Outcomes, as above.
+  2. A journal never reports an answer that is not known as refused or as not found.
+     A 409, a 5xx, a 429, a timeout, a cancelled call, a dropped connection and a 404 that does not name the key, a missing bucket's or a gateway's, are not known, and a journal maps its store's answers by status and code, never by class.
+     The ledger takes not found as a fact, an absent lock as a floor of 0 and an absent root as no branch, so a false one would skip a reader's check or start a branch on an empty log.
+  3. A refusal may be the caller's own write, from an attempt whose answer was lost: the caller settles every refusal by reading.
+  4. `Replace` of a missing key is refused, so that a renewal cannot put back a lock that was deleted.
+  5. `Delete` and `Trim` of something absent succeed and report anything they failed to delete, since a collection moves `collected` past a batch whose trim returned nil, and an index it failed to delete is not visited again.
+  6. A delete reopens its key or index: a later `Create` or `Append` there may succeed, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
+  7. Tags are not empty, are opaque and are passed back byte for byte; other bytes give another tag, and the same bytes may keep it, which is why the lock carries `seq`.
+     The tag a `Create` or a `Replace` returns is one `Replace` accepts until another write lands, as the tag of `Get` is.
+     An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its renewals chain on the tag and some stores take an empty `If-Match` as no condition at all.
+  8. `List(dir)` returns, in any order, the objects directly under `dir`, a prefix that ends in a slash, as reads during the call would find them: an object whose create was answered, or that a read returned, before the call is listed unless a delete of it was sent since, and one whose delete was answered before the call is not listed unless a create of it was sent since.
+     Kitva lists only directories with no deeper levels, so a journal may list one level or all.
+  9. Each key and each index is atomic and linearizable: a read returns one write's bytes, two conditional writes never both succeed against the same state, and a write answered is seen by every later call from any process.
+  10. Every write is durable within the failure domain the journal states, once any call has observed it, answered or returned by a read, since Kitva acts on a refusal it settled by reading.
+      A store that can show a commit before it is durable is outside the contract unless the journal reads only what is durable, and so are asynchronous replication with failover, lifecycle expiry and last-writer-wins replication.
+  11. Objects and entries are apart: an entry is reached only through `Append`, `Read` and `Trim`, never appears in a `List` of a directory Kitva lists, and a log's indexes are independent of other logs'.
+  12. Every call is safe from many goroutines and processes at once.
+- **A journal is named by a URL**, `-journal <url>` of `kitva run`, `-from` and `-to` of `kitva fork`, with Kitva's prefix in it as the parameter `prefix` on every scheme:
+
+| Journal | URL | Parameters besides `prefix` |
+| --- | --- | --- |
+| S3, or an S3-compatible store with conditional writes | `s3://tenants?prefix=t1/` | `endpoint`, `region` |
+| S3 Express One Zone | `s3://<name>--<zone>--x-s3?prefix=t1/` | the same |
+| DynamoDB | `dynamodb://<table>?bucket=<bucket>&prefix=t1/` | `bucket`, required, for what an item cannot hold; `endpoint` for the table; `bucket_endpoint` for the bucket; `region` for both |
+| a directory on this machine | `file:///var/lib/kitva?prefix=t1/` | |
+| memory, for tests | `mem://?prefix=t1/` | |
+| a provider of its own | `unix:///run/kitva/journal.sock?prefix=t1/` | |
+
+  The prefix is empty or ends in a slash, and a prefix that does not is refused.
+  A URL is refused when it would reach the wrong journal: an unknown scheme; a path on `s3://`, `dynamodb://` or `mem://`, which would name a prefix that a reader may drop, so that `s3://tenants/t1/` and `s3://tenants/t2/` share one; a host or an empty path on `file://` and `unix://`, whose path is the directory or the socket; a parameter the scheme does not take; a repeated parameter; a query that cannot be read; a fragment, which can swallow the query; user information; an opaque URL; and `dynamodb://` without `bucket`.
+  An `endpoint` names a store that is not AWS and is reached by path style.
+  S3 Express needs no scheme of its own: the SDK routes a directory bucket by the `--x-s3` suffix of its name.
+  Two URLs name one journal when only their prefixes, or the order of their parameters, differ; `URL.Journal` gives that name, and `kitva fork` compares it.
+- **A provider is dialed and never started.**
+  `kitva run` connects to the socket with `remote.Dial`, calls `Info` and runs the probe.
+  Each try opens the journal again, so each is a new `Dial` and a new `Info`, and the identity is fixed for the process's life once the probe has passed: a setting mended while Kitva waits is taken up.
+  `Dial` caps gRPC's reconnect backoff at a second.
+  A `unix://` URL takes no parameter but `prefix`: a provider's own settings come from its own environment.
+- **The service** `kitva.journal.v1.Journal` has nine calls.
+  `Info` returns the provider's name, its version and the identity of its store.
+  `Get` and `Read` stream their answer, a header first, with the tag and the body's length for `Get` and the length for `Read`, then chunks of at most 1 MiB.
+  `Create`, `Replace` and `Append` are client streams: a header with the store, the key or the log and index, the tag for `Replace` and the body's length, then chunks.
+  `List`, `Delete` and `Trim` are unary.
+  A body whose chunks do not add up to its length, or an `OK` answer with no header, is not known on either side: a provider runs no write whose body is not whole, and Kitva takes no read whose body is not.
+- **The errors on the wire**: `ALREADY_EXISTS` is a refused `Create` or `Append`, `FAILED_PRECONDITION` a refused `Replace` and `NOT_FOUND` a `Get` or `Read` of what is absent; gRPC's transport never sends these three itself, so a lost answer cannot pass for one.
+  `Serve` sends each only for the call it belongs to and only when the journal's error is the sentinel by `errors.Is`, and builds every other status afresh as `UNAVAILABLE`, since gRPC sends the code of a status wrapped anywhere in a handler's error.
+  The client takes each code only from the call it belongs to, and every other status, `UNAVAILABLE` and `DEADLINE_EXCEEDED` among them, as not known.
+- **One store for the process's life.**
+  `Info` gives the identity of the provider's store, the client names it in every request, and a provider whose store is another runs no call, the reads included, and answers `UNAVAILABLE`.
+  So a provider restarted on another store, or a setting changed under it, neither acknowledges a write there nor leaves one behind for a later start to replay; the writer cannot renew its lock and refuses once its window ends, and is served again once the provider is back on its own store.
+  The identity must name everything that decides where the data lives, a database and its table, a bucket and the provider's own prefix, and stay the same across restarts with the same settings; one kept in the data is joined with the settings that select it, since a copy of the data carries it too.
+  `Serve` takes a function that returns a journal and its store's identity together and calls it once per call, so the store it checks is the store it runs on.
+- **`kitva run` waits for its journal.**
+  It serves `/metrics` and `/readyz` first, then opens the journal, probes it and starts the node, and stays unready and tries again while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
+  The pause between tries starts at 100 ms and doubles up to 2 s.
+  It exits on a journal that breaks a rule of the contract (`ledger.ErrBrokenRule`), on a provider that does not serve `kitva.journal.v1` (`remote.ErrUnimplemented`) and, before it serves anything, on a URL that is refused; no wait mends them.
+  `kitva fork` and `kitva journal test` open their journals in three tries.
+- **The memory journal** (`internal/journals/mem`) keeps objects and logs in a map with S3's conditional writes and tags that are SHA-256 digests of the content, so that writing the same bytes again leaves the tag as it was.
+  It lists every level under a directory in a random order, so that every caller's sort is tested.
+  `Before` runs ahead of a call and may fail it, `After` runs once the call has taken effect and may turn its answer into an error, which is a write whose answer was lost; each is shown a `Call`, a value with the operation, the keys or the log and its indexes, and the tag of a replace.
+  `Indexes` returns the indexes a log holds, for tests, since the contract lists no log.
+  Each open of `mem://` is a store of its own.
+- **The S3 journal** (`internal/journals/s3`) keeps an object under its key and an entry as the object `<log>log/<20 digits>`.
+  Its answers are mapped by call and by status and code: a 412 is refused for `Create`, `Replace` and `Append`; a 404 with `NoSuchKey` is not found for `Get` and `Read` and refused for `Replace`; every other answer, a 409 and a 404 without `NoSuchKey` included, is not known ([conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)).
+  So is an answer to a read or a write without an `ETag`, which S3 never gives and which would be an empty tag.
+  `List` lists every level and returns an error at a page that says it is truncated and gives no continuation token.
+  `Delete` and `Trim` send keys in batches of 1,000, go on past a batch that failed, and return each key S3 did not delete and each batch whose answer is not known.
+  The identity needs `s3:ListBucket` on the prefix besides the reads and writes: without it S3 answers a missing key with a 403, which is not known, and a read of the log's next index would never find its end.
+- **The DynamoDB journal** (`internal/journals/dynamodb`) keeps an object as an item whose partition key is its directory and whose sort key is its name, and an entry as an item of its own, the partition key `/<log>log/<20 digits>` and the sort key `-`.
+  `Create` and `Append` are a `PutItem` with `attribute_not_exists`, `Replace` a `PutItem` under the tag, `Read` and `Get` a consistent `GetItem`, `List` a consistent `Query` of one directory.
+  A write's tag is 8 random bytes in hex, so writing the same bytes again changes it.
+  A value over 350 KiB goes to the bucket as an object named `large/<key>/<tag>`, and the item names it; the bucket is the S3 journal's, reached through its `Create`, `Get` and `Delete`, and is required.
+  A `Create` of a body that the bucket refuses is not known, since the table never evaluated the item's condition.
+  `Delete` and `Trim` delete the item with `ALL_OLD` first, which names the body of the very item deleted, then that body, three tries, and go past a failure to return every one: a body whose delete still fails is left, named in the error.
+  `Delete` runs 16 in flight.
+  `Get` and `Read` that find the body gone read the item again: the item gone is not found, another body is a write that replaced it and is read, and the same body again is not known.
+  `Trim` runs four in flight through a client of its own in the SDK's adaptive retry mode, which slows its own sending when the table throttles; every other call goes through a client that sends a throttled request again, ten attempts at most.
+  A `ConditionalCheckFailedException` is refused; a throttle and a dropped answer are not known.
+- **The directory journal** (`internal/journals/file`) keeps an object as the file at its key below a root that must exist, and an entry as the file `<log>log/<20 digits>`.
+  It needs a local filesystem with hard links: ext4, XFS, btrfs, APFS, and tmpfs for tests; not NFS, SMB or FUSE.
+  Several processes may share it, a standby, `kitva fork` and the lab's sites among them.
+  `Create` links a file synced in `<root>/.tmp/` to the key and syncs the directory, and ignores `ENOENT` when it removes its staging name afterwards; `Replace`, `Delete` and `Trim` run under an exclusive `flock` on the key's own directory, never on a file in the root, since `file:///data?prefix=t1/` and `file:///data/t1` reach the same files by two roots and only the directory is the same for both.
+  The tag is the SHA-256 of the content.
+  The first time a process uses a directory it syncs each parent up to the root, whoever made it.
+  Names are case-encoded as the module proxy protocol does ([case-encoded](https://go.dev/ref/mod#goproxy-protocol)), an upper-case letter written as `!` and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a `!`, a byte at or above 0x80, a NUL, an empty segment or a segment that starts with a dot is refused.
+  `.tmp/` is emptied at open, which may take another process's staging file: its `link` or `rename` then fails, which is not known, and its next try stages a new one.
+  A failed `fsync` of a directory fails every later call of that journal value until it is opened again, since the kernel may have dropped entries it still shows.
+  Its failure domain, which rule 10 asks a journal to state: a write that was answered survives the crash of any process and, as far as the filesystem's sync holds, a power loss; a write that another call has seen before the sync of its directory survives a crash of a process and may be lost to a power loss.
+  A key that names a directory names no object: its delete succeeds and leaves the directory, and nothing removes one.
+  Before it answers from an absence it checks that the root is still the directory it opened, and answers not known when it is not.
+- **The kit** (`journal/journaltest`) checks any journal against the rules a client can see.
+  It has 17 checks, each a function that returns what failed: the outcomes of every call, a refusal settled by reading, a replace of a missing key, deletes and trims of what is absent, tags that change, a listing complete past one page and as objects come and go, entries never in a listing, names that differ only in case, an object of 400 KiB, bodies of 8 MiB, calls cancelled midway on all eight calls, each write seen through a second client, and four races: many clients create one key and append one index, with one winner each; eight goroutines each raise a slot of one counter by replace until it ends exact; readers beside replaces see one write's bytes.
+  The histories of the races are checked by porcupine.
+  `journaltest.Run(t, open)` runs each check as a subtest in a provider's own tests; `journaltest.Test(ctx, prefix, open)` returns what each found, for a binary with no `testing.T`.
+  `open` is called twice and gives two clients of one store, and every check that can runs across them.
+  The kit writes only under `<prefix>journaltest/<random>/`, so it never touches a tenant's lock or log.
+  A call whose answer is not known is sent again, four sends with a pause that doubles from 20 ms, the way the probe sends it, and one that stays not known ends its check with `error`, never with a rule, since a 409 under concurrent `If-Match` writes and a throttle are legal answers.
+  It leaves to a provider's own tests rule 10 and rule 2 beyond a cancelled call, which need the store's faults and a crash that no client can cause; a provider tests them with a fake of its store, as the S3 and DynamoDB journals do.
+  It cannot see or remove a cancelled write that lands after its last read, nor what a journal stages outside the kit's directory for a write that is never answered.
+  `kitva journal test -journal <url> [-journal <url>]` runs the kit in the binary against any URL and prints what failed.
+  A second `-journal` of the same prefix names a second provider process on the same store, and the checks that run across two clients then run across the two processes.
+  It refuses `mem://`, which no other process reaches.
+  For each `unix://` URL it also runs `remote.Test`, which sends each of the eight calls with another store's identity and checks that each answers not known and changes nothing.
+- **The probe** (`internal/ledger/probe.go`) runs at every start, on objects under `<prefix>probe/<id>/objects/` and a log named `<prefix>probe/<id>/`, and removes what it wrote on every way out it controls.
+  It creates an object and creates it again, refused; reads it; replaces it under the tag the read answered, then under the tag that replace answered; replaces under the old tag, refused, and under `"0"`, refused; replaces a missing key, refused; reads the object back, which must hold the last bytes accepted, and the missing key, which must be not found.
+  It creates two names that differ only in case and lists both; creates, reads and deletes an object of 400 KiB, which on DynamoDB goes through its bucket; deletes the first object, finds it not found, and deletes it again.
+  It appends an entry and appends at the same index again, refused; reads the first bytes; reads the next index, not found; trims the entry and reads it, not found.
+  That is 25 requests and, to remove what it wrote, a delete and a trim.
+  Every write carries bytes of its own, so a read says whose write it returns.
+  A call whose answer is not known is sent again, four sends at most, and a refusal where success was due is settled by reading, since it may be the probe's own write whose answer was lost.
+  Only an answer that no late write of the probe's own can explain breaks a rule and returns `ledger.ErrBrokenRule`: a write accepted that had to be refused, an empty tag, a tag unchanged by other bytes, a listing that misses a name, a read that returns bytes the probe never wrote, an entry at an index it never appended, and a refusal or not found from a call that cannot answer it.
+  Any other failure ends the try without a verdict, and the next try runs under a new id.
+
+## Why
+
+- **The log apart from the objects** lets a provider lay entries out for its store and lets no caller list a log: `follow` reads by index and a collection trims by index ([the log](the-log-and-the-revision.md), [checkpoints](checkpoints-and-branches.md)).
+  DynamoDB gives each entry a partition key of its own, so no entry shares a partition with the rest of its log.
+- **Refusals are facts only when the store evaluated the condition.**
+  The ledger acts on a refusal after reading, and a store that answered a conflict, a throttle or a timeout as a refusal would make it settle a write that never happened; one that answered not found for a missing bucket would start a branch on an empty log.
+  Hence rule 2, and the by-call mapping of every built-in journal.
+- **The probe proves what could let two writers in or lose an acknowledged write**, at every start: that a create and an append are refused when the key or index exists, that a replace under a tag the object no longer has is refused, that tags change with the bytes, and that what was written is read back.
+  The rest is the kit's, among it that the tag a create answered is one a replace accepts, and the races: the kit runs when a journal is written, not at every start.
+- **The store's identity is a field of every request, not of every answer**, since a provider that answers from another store has already run the call; it is a field of the first message of a stream, in the proto, so that a provider written in another language sees it.
+- **Streams**, because a checkpoint is as large as the state and gRPC's default limit for a message is 4 MiB.
+- **The prefix is a parameter and not a path**, since a path is the directory of `file://` and the socket of `unix://`, and on `s3://` a path that a reader drops puts two tenants in one prefix by a mistake of spelling.
+
+## Rejected
+
+- **A listing of the log to find its end**, as the ledger did before: a standby's every poll listed the log, and S3 Express takes no `StartAfter`, so there it read every term start, which stay for good.
+  `follow` reads the next index alone and reads more, in windows that double up to 64, only once that one is there.
+  `List(dir)` has no `after` and no order, and `ledger.list` sorts what it returns.
+- **A provider that Kitva starts**: Kitva dials the socket and waits for it, so that a provider may start before or after it, and `kitva journal test` may check one that is already running.
+
+## Consequences
+
+- **A fork across journals is refused** by comparing the two URLs without their prefixes, since it is not built.
+- **To add a store, a third party writes a provider.**
+  In Go, it implements `journal.Journal` and serves it with `remote.Serve(ctx, listener, name, version, current)`; in another language, it serves `kitva.journal.v1` from `proto/kitva/journal/v1/journal.proto`.
+  Kitva reaches it at `unix:///<socket>?prefix=<prefix>`.
+  It maps its store's answers by status and code, states its failure domain, makes its identity name everything that decides where the data lives, passes `journaltest.Run` in its own tests, tests rule 2 and rule 10 with a fake of its store, and runs `kitva journal test -journal unix://…` against the process that serves it, with the flag twice for two processes on one store.
+  A journal built into Kitva also needs a case in `journals.Open` and a row in its table of parameters; a provider needs neither.
+- **A start costs 27 requests of the probe**, and more where an answer is not known.
+- **The metrics keep their names**: `journals.Counted` wraps any journal and counts each call by kind, `append`, `read` and `trim` among them, as `kitva_bucket_requests_total`, `kitva_bucket_seconds_bucket` and `kitva_bucket_failed_total`.
+  A `Get` or a `Read` that finds nothing is counted as a request and not as a failure: not found is an answer, and a standby's poll reads an absent index every time.
+- **The provider's name and version are logged once**, when the journal is open; its store's identity is not logged and nothing of it is in `/metrics`.
+- **Rule 10 and rule 2 rest on the journal's own tests**: the kit and the probe cannot cause a store's faults or a crash.
+
+## Code
+
+- `journal/journal.go` — `Journal`, `ErrNotFound`, `ErrRefused`, the twelve rules.
+- `internal/journals/open.go` — `Parse`, `URL`, `URL.Journal`, `Open`; `internal/journals/counted.go` — `Counted`; `internal/journals/mem/mem.go`, `internal/journals/s3/s3.go`, `internal/journals/dynamodb/dynamo.go`, `internal/journals/file/file.go` — the journals built in.
+- `proto/kitva/journal/v1/journal.proto` — the service; `journal/journalpb` — its generated code; `journal/remote/remote.go` — `Dial`, `Client`; `journal/remote/serve.go` — `Serve`; `journal/remote/check.go` — `remote.Test`.
+- `journal/journaltest/kit.go` — `Run`, `Test`, `Listed` and the list of checks; `journal/journaltest/objects.go`, `journal/journaltest/listing.go`, `journal/journaltest/entries.go`, `journal/journaltest/cancel.go`, `journal/journaltest/race.go` — the checks.
+- `internal/ledger/probe.go` — `probe`, `ErrBrokenRule`; `cmd/kitva/main.go` — `run`, `fork`, `journalCommand`, `again`.
+- `internal/journals/open_test.go` — `TestParseTakesEachURLOfTheTable`, `TestParseRefusesWhatWouldReachTheWrongJournal`, `TestTwoURLsNameOneJournalWhenOnlyTheirPrefixOrTheOrderOfTheirParametersDiffer`; `internal/journals/counted_test.go` — `TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures`.
+- `cmd/kitva/main_test.go` — `TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes`, `TestRunWaitsForADirectoryThatDoesNotExistYet`, `TestRunReturnsWhenTheServerOnTheSocketDoesNotServeTheJournal`, `TestRunReturnsABrokenRuleOfAJournalBehindAProvider`, `TestRunRefusesAURLItCannotParseBeforeServingAnything`, `TestForkRefusesAJournalOtherThanTheSourcesAndNamesPass9`, `TestJournalTestPassesOnADirectory`, `TestJournalTestPassesOnTwoProvidersOfOneStore`, `TestJournalTestReportsWhatAProviderThatBreaksARuleFails`, `TestJournalTestRefusesWhatItCannotRun`.
+- `internal/journals/s3/s3_test.go` — `TestEachCallMapsEachAnswerByItsStatusAndCode`, `TestAWriteTheStoreAppliedWhoseAnswerWasDroppedIsNotKnown`, `TestListFailsAtATruncatedPageWithoutAContinuationToken`; `internal/journals/dynamodb/journal_test.go` — `TestAnAnswerNotKnownIsNeitherRefusedNorNotFound`, `TestABodyFoundGoneSendsTheReadBackToItsItem`, `TestBodiesWhoseDeletesFailForGoodAreLeftAndEachNamed`, `TestTrimsGoFourInFlight`.
+- `internal/journals/file/file_test.go` — `TestADeleteOfAKeyThatNamesADirectoryLeavesItAndACreateBelowItSucceeds`, `TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown`, `TestACreateOrAReplaceWhoseStagingFileAnotherOpenSweptIsNotKnown`, `TestACreateIsSeenWholeOrNotAtAll`, `TestAWriterKilledMidWriteLeavesEveryAcknowledgedWriteWholeAndListsNoStagingFile`, `TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact`, `TestADirectoryThatCannotBeSyncedFailsEveryLaterCall`.
+- `journal/remote/remote_test.go` — `TestAJournalsErrorCrossesAsASentinelOnlyFromTheCallThatOwnsIt`, `TestEachCallNamingAnotherStoreIsNotRunAndIsNotKnown`, `TestAReadWhoseBodyIsNotWholeIsNotKnown`, `TestAWriteWhoseBodyIsNotWholeIsNotRun`, `TestAProviderRestartedOnItsOwnStoreIsServedAgainAndOnAnotherIsRefused`, `TestTheKitPassesOverASocketWithTwoClientsOfOneStore`.
+- `journal/journaltest/journaltest_test.go` — `TestEveryCheckHasARow`, `TestEachBrokenJournalFailsItsCheck`, `TestTheKitPassesWholeOnTheMemoryJournalWithTwoClientsOfOneStore`; `internal/journals/mem/mem_test.go` — `TestTheKitPassesOnTheMemoryJournal`; `internal/journals/env_test.go` — `TestTheKitPassesOnTheJournalOfTheEnvironment`.
+- `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
