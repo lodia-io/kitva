@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -110,6 +112,10 @@ func (b *Journal) List(ctx context.Context, dir string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		// The paginator takes such a page for the last one.
+		if aws.ToBool(page.IsTruncated) && aws.ToString(page.NextContinuationToken) == "" {
+			return nil, fmt.Errorf("s3: a page listing %s says it is truncated and gives no continuation token", dir)
+		}
 		for _, o := range page.Contents {
 			keys = append(keys, aws.ToString(o.Key))
 		}
@@ -117,19 +123,25 @@ func (b *Journal) List(ctx context.Context, dir string) ([]string, error) {
 	return keys, nil
 }
 
+// Delete sends every batch whatever the others answered, and returns each key S3 did not delete and each batch
+// whose answer is not known. S3 answers a missing key as deleted.
 func (b *Journal) Delete(ctx context.Context, keys ...string) error {
-	for len(keys) > 0 {
-		n := min(len(keys), 1000)
-		ids := make([]types.ObjectIdentifier, n)
-		for i, key := range keys[:n] {
+	var errs []error
+	for batch := range slices.Chunk(keys, 1000) {
+		ids := make([]types.ObjectIdentifier, len(batch))
+		for i, key := range batch {
 			ids[i] = types.ObjectIdentifier{Key: aws.String(key)}
 		}
-		if _, err := b.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{Bucket: &b.bucket, Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}}); err != nil {
-			return err
+		out, err := b.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{Bucket: &b.bucket, Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("s3: a delete of %s: %w", strings.Join(batch, " "), err))
+			continue
 		}
-		keys = keys[n:]
+		for _, e := range out.Errors {
+			errs = append(errs, fmt.Errorf("s3: a delete of %s: %s: %s", aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message)))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (b *Journal) Append(ctx context.Context, log string, index uint64, data []byte) error {
