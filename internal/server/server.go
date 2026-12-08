@@ -327,7 +327,8 @@ func (s *Server) expired() []*proposal {
 	return batch
 }
 
-// Checkpoint writes a checkpoint now; it returns once the bucket holds it.
+// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once the collection is over,
+// and its error may be the collection's, with the checkpoint written.
 func (s *Server) Checkpoint(ctx context.Context) error {
 	if s.Ledger == nil {
 		return errors.New("kitva: nothing is kept, so there is nothing to checkpoint")
@@ -377,12 +378,17 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	s.mu.RUnlock()
 	at := s.Ledger.Loaded()
 	go func() {
-		defer s.checkpointing.Store(false)
 		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
 		if err != nil {
 			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
 		} else {
 			s.Checkpoints.Add(1)
+		}
+		s.checkpointing.Store(false)
+		if err == nil {
+			if err = s.Ledger.Collect(ctx); err != nil {
+				s.Log.WarnContext(ctx, "the collection failed", "err", err)
+			}
 		}
 		if done != nil {
 			done <- err

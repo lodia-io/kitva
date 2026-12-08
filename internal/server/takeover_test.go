@@ -213,15 +213,14 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 
 	for at := 1; ; at++ {
 		mem := testBucket(t)
-		a := startNode(t, mem, "t/", small)
-		a.gate.mu.Lock()
+		a := newNode(t, mem, "t/", small)
 		a.gate.calls = 0
 		a.gate.onCall = func(n int, _, _ string) {
 			if n == at {
 				a.Kill()
 			}
 		}
-		a.gate.mu.Unlock()
+		a.serve(t)
 
 		acked, rev, dead := 0, int64(0), false
 		deadline := time.Now().Add(5 * time.Second)
@@ -242,6 +241,18 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 				break
 			}
 			acked, rev = i, next
+		}
+		for !dead && a.Checkpoint(short(t)) != nil {
+			select {
+			case <-a.kill:
+				dead = true
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		select {
+		case <-a.kill:
+			dead = true
+		default:
 		}
 		if !dead {
 			t.Logf("the first node made %d bucket calls for the whole run", at-1)
@@ -375,15 +386,27 @@ func TestAStartThroughRefusedReads(t *testing.T) {
 
 func TestABranchSharesNothingItWrites(t *testing.T) {
 	mem := testBucket(t)
-	a := startNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 8 })
+	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
 	var rev int64
-	var err error
-	for i := 1; i <= 20; i++ {
-		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
+	write := func(from, to int) {
+		t.Helper()
+		for i := from; i <= to; i++ {
+			var err error
+			if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func(n *testNode) {
+		t.Helper()
+		if err := n.Checkpoint(short(t)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write(1, 16)
+	checkpoint(a)
+	write(17, 20)
 	before, _ := mem.List(t.Context(), "t/", "")
 	root, err := ledger.Fork(t.Context(), mem, "t/", "x/")
 	if err != nil {
@@ -396,7 +419,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		t.Fatalf("the branch's prefix holds %v", copied)
 	}
 
-	x := startNode(t, mem, "x/", func(c *Config) { c.CheckpointSegments = 8 })
+	x := startNode(t, mem, "x/", nil)
 	x.waitServing(t)
 	if n, at := counter(t, x.client); n != 20 || at != rev {
 		t.Fatalf("the branch has the counter at %d (%d)", n, at)
@@ -404,11 +427,10 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if _, err := bump(t.Context(), x.client, rev, 1000); err != nil {
 		t.Fatal(err)
 	}
-	for i := 21; i <= 60; i++ {
-		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write(21, 40)
+	checkpoint(a)
+	write(41, 60)
+	checkpoint(a)
 	if n, _ := counter(t, x.client); n != 1000 {
 		t.Fatalf("the source's writes reached the branch: %d", n)
 	}
@@ -423,10 +445,78 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 			t.Fatalf("the source collected %s, which the branch starts from", k)
 		}
 	}
+
 	x.stopInOrder(t)
 	y := startNode(t, mem, "x/", nil)
 	y.waitServing(t)
 	if n, _ := counter(t, y.client); n != 1000 {
 		t.Fatalf("the branch after a restart: %d", n)
+	}
+
+	checkpoint(y)
+	if pins, _ := mem.List(t.Context(), "t/pins/", ""); len(pins) != 0 {
+		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
+	}
+	write(61, 64)
+	checkpoint(a)
+	through := fmt.Sprintf("t/log/%020d", root.Through)
+	if _, _, err := mem.Get(t.Context(), through); err == nil {
+		t.Fatalf("the source kept %s once the branch no longer needed it", through)
+	}
+	y.stopInOrder(t)
+	z := startNode(t, mem, "x/", nil)
+	z.waitServing(t)
+	if n, _ := counter(t, z.client); n != 1000 {
+		t.Fatalf("the branch after a restart from its own checkpoint: %d", n)
+	}
+}
+
+func TestANodeWhoseFirstLoadMeetsAGapServes(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	put := func(from, to int) {
+		for i := from; i <= to; i++ {
+			if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func() {
+		for a.Checkpoint(short(t)) != nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	put(1, 5)
+	checkpoint()
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := &gate{Bucket: mem, onCall: func(_ int, op, key string) {
+		if op == "list" && key == "t/log/" {
+			once.Do(func() {
+				close(reached)
+				<-release
+			})
+		}
+	}}
+	s := startNode(t, held, "t/", nil)
+	<-reached
+	put(6, 10)
+	checkpoint()
+	put(11, 15)
+	checkpoint()
+	segments, _ := mem.List(t.Context(), "t/log/", "")
+	t.Logf("S restored the first checkpoint; the log is now %v", segments)
+	close(release)
+	select {
+	case err := <-s.done:
+		t.Fatalf("S ended after its first Load met the gap: %v", err)
+	case <-time.After(time.Second):
+	}
+	a.stopInOrder(t)
+	s.waitServing(t)
+	got, err := s.client.Get(short(t), "/k/", clientv3.WithPrefix())
+	if err != nil || len(got.Kvs) != 15 {
+		t.Fatalf("S serves %d keys: %v", len(got.Kvs), err)
 	}
 }

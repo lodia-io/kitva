@@ -1,0 +1,140 @@
+package ledger
+
+import (
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.kitva.io/kitva/internal/kitvapb"
+)
+
+func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 5; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+		}
+		h.checkpoint(w, 3, 3)
+		lost := ww.on("replace", "t/lock", lose)
+		<-lost.reached
+
+		collected := make(chan error, 1)
+		go func() {
+			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0); err != nil {
+				collected <- err
+				return
+			}
+			collected <- w.Collect(h.ctx)
+		}()
+		synctest.Wait()
+		lost.open()
+		err := <-collected
+		w.mu.Lock()
+		mine := w.lock.Floor
+		w.mu.Unlock()
+		inBucket := h.mem.lockOf("t/").Floor
+		t.Logf("the collection: %v; the floor the writer counts on %d, the bucket's %d; log %v", err, mine, inBucket, h.list("t/log/"))
+		select {
+		case <-w.Lost():
+			t.Errorf("the writer fenced itself")
+		default:
+		}
+		if err != nil {
+			t.Errorf("the collection failed: %v", err)
+		}
+		if mine > inBucket {
+			t.Errorf("the writer counts on floor %d, the bucket's lock carries %d", mine, inBucket)
+		}
+	})
+}
+
+func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		pass := sw.on("list", "t/log/", hold)
+		taken := h.acquire(s, state)
+		<-pass.reached
+
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		b.Release(h.ctx)
+		c, _ := h.open()
+		h.must(c.Acquire(h.ctx, func() {}))
+		h.must(c.Begin(h.ctx, &recorded{}))
+		c.Abandon()
+		h.must(held.land())
+		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.lockOf("t/"), h.list("t/log/"))
+
+		pass.open()
+		h.must(<-taken)
+		h.must(s.Begin(h.ctx, state))
+		t.Logf("S begins at %d: %s", s.Loaded(), state)
+		if !state.has(3) {
+			t.Errorf("S serves without revision 3: a write of the lock lost the floor")
+		}
+	})
+}
+
+func TestTheValidityCountsFromARenewalsFirstSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		time.Sleep(250 * time.Millisecond)
+		lost := ww.on("replace", "t/lock", lose)
+		ww.on("replace", "t/lock", fail, skip(1), every)
+		<-lost.reached
+		landed := time.Now()
+		s, _ := h.open()
+		h.must(s.Acquire(h.ctx, func() {}))
+		took := time.Now()
+		w.mu.Lock()
+		until := w.validUntil
+		w.mu.Unlock()
+		t.Logf("the renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
+		if w.Valid() {
+			t.Errorf("the holder still counts its lock valid after the standby took it")
+		}
+	})
+}
+
+func TestTheValidityOfBeginsRenewalCountsFromItsFirstSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		lost := ww.on("replace", "t/lock", lose)
+		ww.on("replace", "t/lock", fail, skip(1), every)
+		begun := make(chan error, 1)
+		go func() { begun <- w.Begin(h.ctx, &recorded{}) }()
+		<-lost.reached
+		landed := time.Now()
+		s, _ := h.open()
+		h.must(s.Acquire(h.ctx, func() {}))
+		took := time.Now()
+		h.must(<-begun)
+		w.mu.Lock()
+		until := w.validUntil
+		w.mu.Unlock()
+		t.Logf("Begin's renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
+		if w.Valid() {
+			t.Errorf("the holder still counts its lock valid after the standby took it")
+		}
+	})
+}

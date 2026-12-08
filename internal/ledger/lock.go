@@ -1,0 +1,215 @@
+package ledger
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"go.kitva.io/kitva/internal/bucket"
+	"go.kitva.io/kitva/internal/kitvapb"
+)
+
+// Valid says whether the lock's last renewal still covers this moment.
+func (l *Ledger) Valid() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Now().Before(l.validUntil)
+}
+
+func (l *Ledger) writeLock(ctx context.Context, lock *kitvapb.Lock, tag string) (string, error) {
+	data, err := protojson.Marshal(lock)
+	if err != nil {
+		return "", err
+	}
+	if tag == "" {
+		return l.Bucket.PutIfAbsent(ctx, l.Prefix+"lock", data)
+	}
+	return l.Bucket.PutIfMatch(ctx, l.Prefix+"lock", data, tag)
+}
+
+// Acquire returns once this ledger holds the lock. It takes a lock that is absent or released at once, and one
+// that is held only after it has watched it stay unrenewed for as long as the lock says it is valid. It takes a
+// term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
+// terms. While it waits it calls waiting, which may bring the state closer to the log's end. A read of the lock
+// whose floor is past where a call of Load started reading since the last read that succeeded makes the next Load
+// restore, and takes nothing.
+func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
+	var seen, waitingFor string
+	var since time.Time
+	for {
+		data, tag, err := l.Bucket.Get(ctx, l.Prefix+"lock")
+		held := &kitvapb.Lock{}
+		switch {
+		case errors.Is(err, bucket.ErrNotFound):
+			tag = ""
+		case err != nil:
+			l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
+			tag = "?"
+		default:
+			if err := protojson.Unmarshal(data, held); err != nil {
+				return fmt.Errorf("ledger: lock: %w", err)
+			}
+			if tag != seen {
+				seen, since = tag, time.Now()
+				if !held.Released && held.Holder != waitingFor {
+					waitingFor = held.Holder
+					l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
+				}
+			}
+		}
+		behind := false
+		if tag != "?" {
+			behind = held.Floor > l.from
+			l.from = math.MaxUint64
+		}
+		if behind {
+			l.again = true
+			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
+		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
+			sent := time.Now()
+			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor}
+			newTag, err := l.writeLock(ctx, mine, tag)
+			if err == nil {
+				l.mu.Lock()
+				l.lock, l.lockTag, l.validUntil = mine, newTag, sent.Add(l.TTL-l.margin())
+				l.mu.Unlock()
+				l.term.Store(mine.Term)
+				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
+				return nil
+			}
+			if !errors.Is(err, bucket.ErrPrecondition) {
+				l.Log.WarnContext(ctx, "the lock cannot be written", "err", err)
+			}
+			continue
+		}
+		waiting()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(l.TTL / 12):
+		}
+	}
+}
+
+func (l *Ledger) margin() time.Duration { return l.TTL / 6 }
+
+// renewal is one write of the lock by its holder. While its answer is not known it is sent again with the same
+// bytes under the same tag, so a floor asked for meanwhile waits for the next renewal, and the lock it writes is
+// valid from its first send, since a standby may have seen its tag from then.
+type renewal struct {
+	lock  *kitvapb.Lock
+	data  []byte
+	tag   string
+	first time.Time
+}
+
+// renewOnce sends r, or a new renewal built from the lock as last written and the floor asked for when r is
+// empty. It returns true once the renewal has taken effect and false while its answer is not known, which keeps it
+// in r; a lock that is now another's fences the ledger.
+func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
+	if r.data == nil {
+		l.mu.Lock()
+		next := proto.Clone(l.lock).(*kitvapb.Lock)
+		next.Floor = max(next.Floor, l.want)
+		tag := l.lockTag
+		l.mu.Unlock()
+		next.Seq++
+		data, err := protojson.Marshal(next)
+		if err != nil {
+			l.Log.WarnContext(ctx, "the lock cannot be renewed", "err", err)
+			return false, nil
+		}
+		*r = renewal{lock: next, data: data, tag: tag, first: time.Now()}
+	}
+	rctx, cancel := context.WithTimeout(ctx, l.TTL/2)
+	defer cancel()
+	written := r.lock
+	newTag, err := l.Bucket.PutIfMatch(rctx, l.Prefix+"lock", r.data, r.tag)
+	if errors.Is(err, bucket.ErrPrecondition) {
+		var data []byte
+		if data, newTag, err = l.Bucket.Get(rctx, l.Prefix+"lock"); err == nil {
+			written = &kitvapb.Lock{}
+			if protojson.Unmarshal(data, written) != nil || !proto.Equal(written, r.lock) {
+				l.fenced("the lock is " + written.Holder + "'s, term " + strconv.FormatUint(written.Term, 10))
+				return false, ErrFenced
+			}
+		}
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			l.Log.WarnContext(ctx, "the lock cannot be renewed", "err", err)
+		}
+		return false, nil
+	}
+	l.mu.Lock()
+	l.lock, l.lockTag, l.validUntil = written, newTag, r.first.Add(l.TTL-l.margin())
+	close(l.renewed)
+	l.renewed = make(chan struct{})
+	l.mu.Unlock()
+	*r = renewal{}
+	return true, nil
+}
+
+func (l *Ledger) renew(ctx context.Context) {
+	defer close(l.done)
+	var r renewal
+	wait := l.Renew
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.lost:
+			return
+		case <-time.After(wait):
+		}
+		ok, err := l.renewOnce(ctx, &r)
+		switch {
+		case err != nil:
+			return
+		case ok:
+			wait = l.Renew
+		default:
+			wait = l.Renew / 4
+		}
+	}
+}
+
+// Abandon stops the renewal and leaves the lock to run out, as a crash would.
+func (l *Ledger) Abandon() {
+	if l.stop != nil {
+		l.stop()
+		<-l.done
+	}
+}
+
+// Release stops the renewal and marks the lock released, so that the next writer need not wait.
+func (l *Ledger) Release(ctx context.Context) {
+	if l.stop == nil {
+		return
+	}
+	l.stop()
+	<-l.done
+	select {
+	case <-l.lost:
+		return
+	default:
+	}
+	l.mu.Lock()
+	l.validUntil = time.Time{}
+	last := proto.Clone(l.lock).(*kitvapb.Lock)
+	tag := l.lockTag
+	l.mu.Unlock()
+	last.Released = true
+	last.Seq++
+	if _, err := l.writeLock(ctx, last, tag); err != nil {
+		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+		return
+	}
+	l.Log.InfoContext(ctx, "the lock is released")
+}
