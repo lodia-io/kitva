@@ -79,6 +79,7 @@ type plan struct {
 	mode      mode
 	every     bool
 	meanwhile func()
+	skip      int
 
 	reached     chan struct{}
 	reachedOnce sync.Once
@@ -92,6 +93,8 @@ type plan struct {
 func every(p *plan) { p.every = true }
 
 func meanwhile(f func()) func(*plan) { return func(p *plan) { p.meanwhile = f } }
+
+func skip(n int) func(*plan) { return func(p *plan) { p.skip = n } }
 
 func (p *plan) matches(op, key string) bool {
 	if p.op != "*" && p.op != op {
@@ -140,6 +143,10 @@ func (w *wire) pick(op, key string) *plan {
 	for _, p := range w.plans {
 		if p.used || !p.matches(op, key) {
 			continue
+		}
+		if p.skip > 0 {
+			p.skip--
+			return nil
 		}
 		p.used = !p.every
 		return p

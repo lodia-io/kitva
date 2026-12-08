@@ -100,11 +100,13 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 func (l *Ledger) margin() time.Duration { return l.TTL / 6 }
 
 // renewal is one write of the lock by its holder. While its answer is not known it is sent again with the same
-// bytes under the same tag, so a floor asked for meanwhile waits for the next renewal.
+// bytes under the same tag, so a floor asked for meanwhile waits for the next renewal, and the lock it writes is
+// valid from its first send, since a standby may have seen its tag from then.
 type renewal struct {
-	lock *kitvapb.Lock
-	data []byte
-	tag  string
+	lock  *kitvapb.Lock
+	data  []byte
+	tag   string
+	first time.Time
 }
 
 // renewOnce sends r, or a new renewal built from the lock as last written and the floor asked for when r is
@@ -123,9 +125,8 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
 			l.Log.WarnContext(ctx, "the lock cannot be renewed", "err", err)
 			return false, nil
 		}
-		*r = renewal{lock: next, data: data, tag: tag}
+		*r = renewal{lock: next, data: data, tag: tag, first: time.Now()}
 	}
-	sent := time.Now()
 	rctx, cancel := context.WithTimeout(ctx, l.TTL/2)
 	defer cancel()
 	written := r.lock
@@ -147,7 +148,7 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
 		return false, nil
 	}
 	l.mu.Lock()
-	l.lock, l.lockTag, l.validUntil = written, newTag, sent.Add(l.TTL-l.margin())
+	l.lock, l.lockTag, l.validUntil = written, newTag, r.first.Add(l.TTL-l.margin())
 	close(l.renewed)
 	l.renewed = make(chan struct{})
 	l.mu.Unlock()
