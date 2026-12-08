@@ -384,12 +384,14 @@ func (*TermStart) Descriptor() ([]byte, []int) {
 
 // CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
 type CheckpointHeader struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	LogIndex      uint64                 `protobuf:"varint,2,opt,name=log_index,json=logIndex,proto3" json:"log_index,omitempty"`
-	Term          uint64                 `protobuf:"varint,3,opt,name=term,proto3" json:"term,omitempty"`
-	Leases        []*LeaseGrant          `protobuf:"bytes,4,rep,name=leases,proto3" json:"leases,omitempty"`
-	Keys          int64                  `protobuf:"varint,5,opt,name=keys,proto3" json:"keys,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Revision int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	LogIndex uint64                 `protobuf:"varint,2,opt,name=log_index,json=logIndex,proto3" json:"log_index,omitempty"`
+	Term     uint64                 `protobuf:"varint,3,opt,name=term,proto3" json:"term,omitempty"`
+	Leases   []*LeaseGrant          `protobuf:"bytes,4,rep,name=leases,proto3" json:"leases,omitempty"`
+	Keys     int64                  `protobuf:"varint,5,opt,name=keys,proto3" json:"keys,omitempty"`
+	// term_starts are the indexes of the terms' first segments at or below log_index, which a collection keeps.
+	TermStarts    []uint64 `protobuf:"varint,6,rep,packed,name=term_starts,json=termStarts,proto3" json:"term_starts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -457,6 +459,13 @@ func (x *CheckpointHeader) GetKeys() int64 {
 		return x.Keys
 	}
 	return 0
+}
+
+func (x *CheckpointHeader) GetTermStarts() []uint64 {
+	if x != nil {
+		return x.TermStarts
+	}
+	return nil
 }
 
 // Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
@@ -624,13 +633,15 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x03ttl\x18\x02 \x01(\x03R\x03ttl\"\x1d\n" +
 	"\vLeaseRevoke\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\"\v\n" +
-	"\tTermStart\"\xa1\x01\n" +
+	"\tTermStart\"\xc2\x01\n" +
 	"\x10CheckpointHeader\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x1b\n" +
 	"\tlog_index\x18\x02 \x01(\x04R\blogIndex\x12\x12\n" +
 	"\x04term\x18\x03 \x01(\x04R\x04term\x12,\n" +
 	"\x06leases\x18\x04 \x03(\v2\x14.kitva.v1.LeaseGrantR\x06leases\x12\x12\n" +
-	"\x04keys\x18\x05 \x01(\x03R\x04keys\"w\n" +
+	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
+	"\vterm_starts\x18\x06 \x03(\x04R\n" +
+	"termStarts\"w\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +

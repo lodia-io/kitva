@@ -77,6 +77,11 @@ func (l *Ledger) Load(ctx context.Context, state State) error {
 				state.Replay(segment)
 				l.seen = max(l.seen, segment.Term)
 				l.loaded.Add(1)
+				if records := segment.Records; len(records) > 0 && records[0].GetTermStart() != nil {
+					l.mu.Lock()
+					l.starts[l.loaded.Load()] = true
+					l.mu.Unlock()
+				}
 				l.sinceCkptN++
 				l.sinceCkptB += sizes[i]
 			}
@@ -120,6 +125,12 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 	debug.FreeOSMemory()
 	l.loaded.Store(header.LogIndex)
 	l.seen = header.Term
+	l.mu.Lock()
+	l.starts = map[uint64]bool{}
+	for _, n := range header.TermStarts {
+		l.starts[n] = true
+	}
+	l.mu.Unlock()
 	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
 	return nil
 }
@@ -137,6 +148,9 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 		}
 		err := l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
 		if err == nil {
+			l.mu.Lock()
+			l.starts[l.loaded.Load()] = true
+			l.mu.Unlock()
 			break
 		}
 		if !errors.Is(err, errTaken) {

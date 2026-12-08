@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/protobuf/encoding/protodelim"
@@ -25,9 +26,20 @@ func (l *Ledger) SinceCheckpoint() (segments, size int) {
 }
 
 // Checkpoint writes the state as of the segment at index, then deletes what no start needs any more: all but
-// the two newest checkpoints, and the log up to the older of them, except what a branch has pinned.
+// the two newest checkpoints, and the log up to the older of them, except what a branch has pinned and the terms'
+// first segments.
 func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue, segments, size int) error {
 	header.LogIndex, header.Term, header.Keys = at, l.term.Load(), int64(len(kvs))
+	var starts []uint64
+	l.mu.Lock()
+	for n := range l.starts {
+		if n <= at {
+			starts = append(starts, n)
+		}
+	}
+	l.mu.Unlock()
+	slices.Sort(starts)
+	header.TermStarts = starts
 	need := proto.Size(header) + binary.MaxVarintLen64
 	for _, kv := range kvs {
 		need += proto.Size(kv) + binary.MaxVarintLen64
@@ -96,12 +108,17 @@ func (l *Ledger) collect(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	l.mu.Lock()
 	for _, k := range segments {
-		if n, _ := index(k); n > floor {
+		n, _ := index(k)
+		if n > floor {
 			break
 		}
-		drop = append(drop, k)
+		if !l.starts[n] {
+			drop = append(drop, k)
+		}
 	}
+	l.mu.Unlock()
 	if len(drop) == 0 {
 		return nil
 	}
