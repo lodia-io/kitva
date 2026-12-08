@@ -58,6 +58,8 @@ message Lock {
   int64 ttl_ms = 3;
   bool released = 4;
   uint64 seq = 5;
+  // floor is at or above every index of the log that a collection has deleted; no write of the lock lowers it.
+  uint64 floor = 6;
 }
 
 // Root is the object a branch's prefix starts with.

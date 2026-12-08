@@ -377,12 +377,17 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	s.mu.RUnlock()
 	at := s.Ledger.Loaded()
 	go func() {
-		defer s.checkpointing.Store(false)
 		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
 		if err != nil {
 			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
 		} else {
 			s.Checkpoints.Add(1)
+		}
+		s.checkpointing.Store(false)
+		if err == nil {
+			if err = s.Ledger.Collect(ctx); err != nil {
+				s.Log.WarnContext(ctx, "the collection failed", "err", err)
+			}
 		}
 		if done != nil {
 			done <- err

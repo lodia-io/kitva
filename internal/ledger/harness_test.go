@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"google.golang.org/protobuf/encoding/protojson"
 
 	"go.kitva.io/kitva/internal/bucket"
 	"go.kitva.io/kitva/internal/kitvapb"
@@ -58,6 +59,7 @@ type mode int
 const (
 	hold mode = iota
 	strand
+	lose
 )
 
 type plan struct {
@@ -66,6 +68,8 @@ type plan struct {
 	every     bool
 	meanwhile func()
 
+	reached     chan struct{}
+	reachedOnce sync.Once
 	release     chan struct{}
 	releaseOnce sync.Once
 	used        bool
@@ -94,7 +98,7 @@ type wire struct {
 }
 
 func (w *wire) on(op, key string, m mode, opts ...func(*plan)) *plan {
-	p := &plan{op: op, key: key, mode: m, release: make(chan struct{})}
+	p := &plan{op: op, key: key, mode: m, reached: make(chan struct{}), release: make(chan struct{})}
 	for _, o := range opts {
 		o(p)
 	}
@@ -131,6 +135,7 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 	if p == nil {
 		return call()
 	}
+	p.reachedOnce.Do(func() { close(p.reached) })
 	if p.meanwhile != nil {
 		p.meanwhile()
 	}
@@ -146,6 +151,15 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 			}()
 			return ctx.Err()
 		}
+	case lose:
+		if err := call(); err != nil {
+			return err
+		}
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+		}
+		return errLost
 	default:
 		return errLost
 	}
@@ -193,9 +207,49 @@ func (w *wire) Delete(ctx context.Context, keys ...string) error {
 	}, func() { _ = w.Bucket.Delete(context.Background(), keys...) })
 }
 
+type shared struct {
+	*bucket.Memory
+	mu     sync.Mutex
+	broken []string
+}
+
+func newShared() *shared {
+	s := &shared{Memory: bucket.NewMemory()}
+	s.Before = s.check
+	return s
+}
+
+func (s *shared) lockOf(prefix string) *kitvapb.Lock {
+	lock := &kitvapb.Lock{}
+	if data, _, err := s.Get(context.Background(), prefix+"lock"); err == nil {
+		_ = protojson.Unmarshal(data, lock)
+	}
+	return lock
+}
+
+func (s *shared) check(op, keys string) error {
+	if op != "delete" {
+		return nil
+	}
+	for k := range strings.SplitSeq(keys, ",") {
+		i := strings.LastIndex(k, "log/")
+		if i < 0 {
+			continue
+		}
+		prefix := k[:i]
+		n, _ := index(k)
+		if floor := s.lockOf(prefix).Floor; n > floor {
+			s.mu.Lock()
+			s.broken = append(s.broken, fmt.Sprintf("%s deleted while %slock carries floor %d", k, prefix, floor))
+			s.mu.Unlock()
+		}
+	}
+	return nil
+}
+
 type harness struct {
 	t       *testing.T
-	mem     *bucket.Memory
+	mem     *shared
 	ctx     context.Context
 	cancel  context.CancelFunc
 	ledgers []*Ledger
@@ -204,7 +258,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &harness{t: t, mem: bucket.NewMemory(), ctx: ctx, cancel: cancel}
+	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel}
 }
 
 func testLog() *slog.Logger {
@@ -242,9 +296,20 @@ func (h *harness) close() {
 	for _, l := range h.ledgers {
 		l.Abandon()
 	}
+	h.mem.mu.Lock()
+	defer h.mem.mu.Unlock()
+	if len(h.mem.broken) > 0 {
+		h.t.Errorf("deletes below no floor: %v", h.mem.broken)
+	}
+}
+
+func (h *harness) list(prefix string) []string {
+	keys, _ := h.mem.List(context.Background(), prefix, "")
+	return keys
 }
 
 func (h *harness) checkpoint(l *Ledger, at uint64, rev int64) {
 	h.t.Helper()
 	h.must(l.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+	h.must(l.Collect(h.ctx))
 }

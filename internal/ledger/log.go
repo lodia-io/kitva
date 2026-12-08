@@ -158,7 +158,9 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 		}
 	}
 	rctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	l.mu.Lock()
 	l.stop, l.done = stop, make(chan struct{})
+	l.mu.Unlock()
 	go l.renew(rctx)
 	return nil
 }

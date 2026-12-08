@@ -66,6 +66,11 @@ type Ledger struct {
 	sinceCkptB int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
+	// want is the floor a collection asks the renewals for; renewed is closed and replaced at each renewal.
+	want    uint64
+	renewed chan struct{}
+
+	collecting sync.Mutex
 
 	lost     chan struct{}
 	lostOnce sync.Once
@@ -87,7 +92,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), starts: map[uint64]bool{}, lost: make(chan struct{})}
+	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), starts: map[uint64]bool{}, renewed: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err
 	}

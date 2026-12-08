@@ -471,12 +471,14 @@ func (x *CheckpointHeader) GetTermStarts() []uint64 {
 // Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
 // renewal that wrote the same bytes would look like no renewal.
 type Lock struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Holder        string                 `protobuf:"bytes,1,opt,name=holder,proto3" json:"holder,omitempty"`
-	Term          uint64                 `protobuf:"varint,2,opt,name=term,proto3" json:"term,omitempty"`
-	TtlMs         int64                  `protobuf:"varint,3,opt,name=ttl_ms,json=ttlMs,proto3" json:"ttl_ms,omitempty"`
-	Released      bool                   `protobuf:"varint,4,opt,name=released,proto3" json:"released,omitempty"`
-	Seq           uint64                 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Holder   string                 `protobuf:"bytes,1,opt,name=holder,proto3" json:"holder,omitempty"`
+	Term     uint64                 `protobuf:"varint,2,opt,name=term,proto3" json:"term,omitempty"`
+	TtlMs    int64                  `protobuf:"varint,3,opt,name=ttl_ms,json=ttlMs,proto3" json:"ttl_ms,omitempty"`
+	Released bool                   `protobuf:"varint,4,opt,name=released,proto3" json:"released,omitempty"`
+	Seq      uint64                 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
+	// floor is at or above every index of the log that a collection has deleted; no write of the lock lowers it.
+	Floor         uint64 `protobuf:"varint,6,opt,name=floor,proto3" json:"floor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -542,6 +544,13 @@ func (x *Lock) GetReleased() bool {
 func (x *Lock) GetSeq() uint64 {
 	if x != nil {
 		return x.Seq
+	}
+	return 0
+}
+
+func (x *Lock) GetFloor() uint64 {
+	if x != nil {
+		return x.Floor
 	}
 	return 0
 }
@@ -641,13 +650,14 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x06leases\x18\x04 \x03(\v2\x14.kitva.v1.LeaseGrantR\x06leases\x12\x12\n" +
 	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
 	"\vterm_starts\x18\x06 \x03(\x04R\n" +
-	"termStarts\"w\n" +
+	"termStarts\"\x8d\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
 	"\x06ttl_ms\x18\x03 \x01(\x03R\x05ttlMs\x12\x1a\n" +
 	"\breleased\x18\x04 \x01(\bR\breleased\x12\x10\n" +
-	"\x03seq\x18\x05 \x01(\x04R\x03seq\"X\n" +
+	"\x03seq\x18\x05 \x01(\x04R\x03seq\x12\x14\n" +
+	"\x05floor\x18\x06 \x01(\x04R\x05floor\"X\n" +
 	"\x04Root\x12\x16\n" +
 	"\x06parent\x18\x01 \x01(\tR\x06parent\x12\x1e\n" +
 	"\n" +

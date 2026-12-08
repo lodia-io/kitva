@@ -25,9 +25,7 @@ func (l *Ledger) SinceCheckpoint() (segments, size int) {
 	return l.sinceCkptN, l.sinceCkptB
 }
 
-// Checkpoint writes the state as of the segment at index, then deletes what no start needs any more: all but
-// the two newest checkpoints, and the log up to the older of them, except what a branch has pinned and the terms'
-// first segments.
+// Checkpoint writes the state as of the segment at index.
 func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue, segments, size int) error {
 	header.LogIndex, header.Term, header.Keys = at, l.term.Load(), int64(len(kvs))
 	var starts []uint64
@@ -64,12 +62,58 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
 	buf = bytes.Buffer{}
 	debug.FreeOSMemory()
+	return nil
+}
+
+var (
+	errNotWriter = errors.New("ledger: only the log's writer collects")
+	errStopped   = errors.New("ledger: the lock is no longer renewed")
+)
+
+// Collect deletes what no start needs any more: all but the two newest checkpoints, and the log up to the older of
+// them, except what a branch has pinned and the terms' first segments. It deletes only once the lock carries a
+// floor at or above what it deletes, so it waits for a renewal. One collection runs at a time; it returns once the
+// ledger is fenced or stopped or ctx ends.
+func (l *Ledger) Collect(ctx context.Context) error {
+	l.mu.Lock()
+	begun := l.done != nil
+	l.mu.Unlock()
+	if !begun {
+		return errNotWriter
+	}
+	l.collecting.Lock()
+	defer l.collecting.Unlock()
 	if l.root != nil {
 		if err := l.Bucket.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
 			return err
 		}
 	}
 	return l.collect(ctx)
+}
+
+// raise asks the renewals for floor and returns once the lock as last written carries it: a renewal sent before
+// the floor was asked for does not.
+func (l *Ledger) raise(ctx context.Context, floor uint64) error {
+	l.mu.Lock()
+	l.want = max(l.want, floor)
+	l.mu.Unlock()
+	for {
+		l.mu.Lock()
+		have, renewed, done := l.lock.Floor, l.renewed, l.done
+		l.mu.Unlock()
+		if have >= floor {
+			return nil
+		}
+		select {
+		case <-renewed:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-l.lost:
+			return ErrFenced
+		case <-done:
+			return errStopped
+		}
+	}
 }
 
 func (l *Ledger) collect(ctx context.Context) error {
@@ -81,6 +125,9 @@ func (l *Ledger) collect(ctx context.Context) error {
 		return nil
 	}
 	floor, _ := index(checkpoints[len(checkpoints)-2])
+	if err := l.raise(ctx, floor); err != nil {
+		return err
+	}
 	pinned := map[uint64]bool{}
 	pins, err := l.Bucket.List(ctx, l.Prefix+"pins/", "")
 	if err != nil {

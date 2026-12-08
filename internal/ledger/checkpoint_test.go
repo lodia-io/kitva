@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -30,8 +32,7 @@ func TestAStaleCreateCannotRecreateACollectedSegment(t *testing.T) {
 		h.checkpoint(b, b.Loaded(), 3)
 		h.must(b.Append(h.ctx, txn(4)))
 		h.checkpoint(b, b.Loaded(), 4)
-		segments, _ := h.mem.List(context.Background(), "t/log/", "")
-		t.Logf("B holds the log from %v; A's index is 3", segments)
+		t.Logf("B holds the log from %v; A's index is 3", h.list("t/log/"))
 
 		cut.open()
 		err := <-acked
@@ -140,5 +141,80 @@ func TestATermStartLearnedByFollowingIsKept(t *testing.T) {
 		if err == nil {
 			t.Errorf("A acknowledged revision 30 at 3, which S collected: no start reads it")
 		}
+	})
+}
+
+func TestAStaleCollectorDeletesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w1, w1w := h.open()
+		h.must(w1.Acquire(h.ctx, func() {}))
+		h.must(w1.Begin(h.ctx, &recorded{}))
+		h.must(w1.Append(h.ctx, txn(2)))
+		h.must(w1.Append(h.ctx, txn(3)))
+		renewals := w1w.on("replace", "t/lock", hold, every)
+
+		w2, _ := h.open()
+		h.must(w2.Acquire(h.ctx, func() {}))
+		h.must(w2.Begin(h.ctx, &recorded{}))
+		h.must(w2.Append(h.ctx, txn(4)))
+		h.must(w2.Append(h.ctx, txn(5)))
+		h.must(w2.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 4}, nil, 0, 0))
+		h.must(w2.Checkpoint(h.ctx, 6, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0))
+		segments := h.list("t/log/")
+
+		collected := make(chan error, 1)
+		go func() {
+			if err := w1.Checkpoint(h.ctx, 3, &kitvapb.CheckpointHeader{Revision: 3}, nil, 0, 0); err != nil {
+				collected <- err
+				return
+			}
+			collected <- w1.Collect(h.ctx)
+		}()
+		synctest.Wait()
+		renewals.open()
+		err := <-collected
+		t.Logf("W1's collection, its floor 5 past its loaded 3: %v; log %v, checkpoints %v", err, h.list("t/log/"), h.list("t/checkpoint/"))
+		if !errors.Is(err, ErrFenced) {
+			t.Errorf("the stale collector was not refused: %v", err)
+		}
+		if got := h.list("t/log/"); !slices.Equal(got, segments) {
+			t.Errorf("the stale collector deleted from the log: %v, was %v", got, segments)
+		}
+	})
+}
+
+func TestACollectionWaitsForARenewalAskedAfterItsFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 5; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+		}
+		h.checkpoint(w, 3, 3)
+		segments := h.list("t/log/")
+		held := ww.on("replace", "t/lock", hold)
+		<-held.reached
+
+		collected := make(chan error, 1)
+		go func() {
+			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0); err != nil {
+				collected <- err
+				return
+			}
+			collected <- w.Collect(h.ctx)
+		}()
+		synctest.Wait()
+		held.open()
+		synctest.Wait()
+		if got := h.list("t/log/"); !slices.Equal(got, segments) {
+			t.Errorf("the collection deleted after a renewal sent before its floor was asked for: log %v, was %v", got, segments)
+		}
+		h.must(<-collected)
+		t.Logf("after the next renewal: log %v, the lock's floor %d", h.list("t/log/"), h.mem.lockOf("t/").Floor)
 	})
 }
