@@ -213,15 +213,14 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 
 	for at := 1; ; at++ {
 		mem := testBucket(t)
-		a := startNode(t, mem, "t/", small)
-		a.gate.mu.Lock()
+		a := newNode(t, mem, "t/", small)
 		a.gate.calls = 0
 		a.gate.onCall = func(n int, _, _ string) {
 			if n == at {
 				a.Kill()
 			}
 		}
-		a.gate.mu.Unlock()
+		a.serve(t)
 
 		acked, rev, dead := 0, int64(0), false
 		deadline := time.Now().Add(5 * time.Second)

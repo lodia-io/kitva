@@ -180,6 +180,13 @@ func testLog() *slog.Logger {
 
 func startNode(t *testing.T, b bucket.Bucket, prefix string, change func(*Config)) *testNode {
 	t.Helper()
+	n := newNode(t, b, prefix, change)
+	n.serve(t)
+	return n
+}
+
+func newNode(t *testing.T, b bucket.Bucket, prefix string, change func(*Config)) *testNode {
+	t.Helper()
 	g := &gate{Bucket: b}
 	led, err := ledger.Open(t.Context(), ledger.Config{Bucket: g, Prefix: prefix, TTL: testTTL, Renew: testRenew, Log: testLog()})
 	if err != nil {
@@ -189,17 +196,17 @@ func startNode(t *testing.T, b bucket.Bucket, prefix string, change func(*Config
 	if change != nil {
 		change(&cfg)
 	}
-	return serveNode(t, cfg, g)
+	return &testNode{Node: NewNode(cfg), gate: g, done: make(chan error, 1)}
 }
 
-func serveNode(t *testing.T, cfg Config, g *gate) *testNode {
+func (n *testNode) serve(t *testing.T) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	n := &testNode{Node: NewNode(cfg), gate: g, stop: stop, done: make(chan error, 1)}
+	n.stop = stop
 	go func() { n.done <- n.Serve(ctx, lis) }()
 	n.client, err = clientv3.New(clientv3.Config{Endpoints: []string{lis.Addr().String()}, DialTimeout: 2 * time.Second})
 	if err != nil {
@@ -210,7 +217,6 @@ func serveNode(t *testing.T, cfg Config, g *gate) *testNode {
 		stop()
 		n.Kill()
 	})
-	return n
 }
 
 func (n *testNode) waitServing(t *testing.T) {
