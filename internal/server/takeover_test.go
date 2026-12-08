@@ -387,15 +387,27 @@ func TestAStartThroughRefusedReads(t *testing.T) {
 
 func TestABranchSharesNothingItWrites(t *testing.T) {
 	mem := testBucket(t)
-	a := startNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 8 })
+	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
 	var rev int64
-	var err error
-	for i := 1; i <= 20; i++ {
-		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
+	write := func(from, to int) {
+		t.Helper()
+		for i := from; i <= to; i++ {
+			var err error
+			if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func(n *testNode) {
+		t.Helper()
+		if err := n.Checkpoint(short(t)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	write(1, 16)
+	checkpoint(a)
+	write(17, 20)
 	before, _ := mem.List(t.Context(), "t/", "")
 	root, err := ledger.Fork(t.Context(), mem, "t/", "x/")
 	if err != nil {
@@ -408,7 +420,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		t.Fatalf("the branch's prefix holds %v", copied)
 	}
 
-	x := startNode(t, mem, "x/", func(c *Config) { c.CheckpointSegments = 8 })
+	x := startNode(t, mem, "x/", nil)
 	x.waitServing(t)
 	if n, at := counter(t, x.client); n != 20 || at != rev {
 		t.Fatalf("the branch has the counter at %d (%d)", n, at)
@@ -416,14 +428,10 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if _, err := bump(t.Context(), x.client, rev, 1000); err != nil {
 		t.Fatal(err)
 	}
-	for i := 21; i <= 60; i++ {
-		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for a.Checkpoint(short(t)) != nil {
-		time.Sleep(10 * time.Millisecond)
-	}
+	write(21, 40)
+	checkpoint(a)
+	write(41, 60)
+	checkpoint(a)
 	if n, _ := counter(t, x.client); n != 1000 {
 		t.Fatalf("the source's writes reached the branch: %d", n)
 	}
@@ -437,6 +445,17 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		if _, _, err := mem.Get(t.Context(), k); err != nil && k <= fmt.Sprintf("t/log/%020d", root.Through) && k > fmt.Sprintf("t/log/%020d", root.Checkpoint) {
 			t.Fatalf("the source collected %s, which the branch starts from", k)
 		}
+	}
+
+	checkpoint(x)
+	if pins, _ := mem.List(t.Context(), "t/pins/", ""); len(pins) != 0 {
+		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
+	}
+	write(61, 64)
+	checkpoint(a)
+	through := fmt.Sprintf("t/log/%020d", root.Through)
+	if _, _, err := mem.Get(t.Context(), through); err == nil {
+		t.Fatalf("the source kept %s once the branch no longer needed it", through)
 	}
 	x.stopInOrder(t)
 	y := startNode(t, mem, "x/", nil)
