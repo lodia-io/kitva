@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -16,6 +17,11 @@ import (
 )
 
 type abort struct{}
+
+const (
+	sends     = 4
+	firstWait = 20 * time.Millisecond
+)
 
 // env is what one check runs in: the two clients, the directory it may write under, and the failures it found.
 // A call that answers what no rule allows records a failure and ends the goroutine that made it.
@@ -30,8 +36,8 @@ type env struct {
 
 	mu       sync.Mutex
 	failures []string
-	keys     []string
-	entries  map[string][]uint64
+	keys     map[string]bool
+	entries  map[string]map[uint64]bool
 }
 
 func (e *env) client(i int) journal.Journal {
@@ -92,33 +98,37 @@ func (e *env) spawn(wg *sync.WaitGroup, f func()) {
 func (e *env) cleanup() {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.ctx), time.Minute)
 	defer cancel()
-	for keys := e.keys; len(keys) > 0; {
-		n := min(len(keys), 100)
-		if err := e.a.Delete(ctx, keys[:n]...); err != nil {
-			e.failures = append(e.failures, fmt.Sprintf("cleanup: a delete of %d keys failed: %v", n, err))
+	var keys, entries int
+	var last error
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(e.keys)), 100) {
+		if err := again(ctx, func() error { return e.a.Delete(ctx, batch...) }); err != nil {
+			keys, last = keys+len(batch), err
 		}
-		keys = keys[n:]
 	}
 	for log, indexes := range e.entries {
-		for len(indexes) > 0 {
-			n := min(len(indexes), 100)
-			if err := e.a.Trim(ctx, log, indexes[:n]...); err != nil {
-				e.failures = append(e.failures, fmt.Sprintf("cleanup: a trim of %d entries of %s failed: %v", n, e.rel(log), err))
+		for batch := range slices.Chunk(slices.Sorted(maps.Keys(indexes)), 100) {
+			if err := again(ctx, func() error { return e.a.Trim(ctx, log, batch...) }); err != nil {
+				entries, last = entries+len(batch), err
 			}
-			indexes = indexes[n:]
 		}
+	}
+	if last != nil {
+		e.failures = append(e.failures, fmt.Sprintf("cleanup: %d keys and %d entries may be left under %s: %v", keys, entries, e.dir, last))
 	}
 }
 
 func (e *env) trackKey(key string) {
 	e.mu.Lock()
-	e.keys = append(e.keys, key)
+	e.keys[key] = true
 	e.mu.Unlock()
 }
 
 func (e *env) trackEntry(log string, index uint64) {
 	e.mu.Lock()
-	e.entries[log] = append(e.entries[log], index)
+	if e.entries[log] == nil {
+		e.entries[log] = map[uint64]bool{}
+	}
+	e.entries[log][index] = true
 	e.mu.Unlock()
 }
 
@@ -160,14 +170,38 @@ func some(keys []string) string {
 	return fmt.Sprintf("%s and %d more", strings.Join(keys[:3], ", "), len(keys)-3)
 }
 
-func (e *env) answer(what, unknown string, err error, allowed ...error) {
-	if err == nil {
-		return
+func unknown(err error) bool {
+	return err != nil && !errors.Is(err, journal.ErrRefused) && !errors.Is(err, journal.ErrNotFound)
+}
+
+func pause(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
-	for _, a := range allowed {
-		if errors.Is(err, a) {
-			return
+}
+
+// again makes call again while its answer is not known, as Kitva's probe does, and returns the last answer.
+func again(ctx context.Context, call func() error) error {
+	for i, wait := 1, firstWait; ; i, wait = i+1, 2*wait {
+		if err := call(); !unknown(err) || i == sends || !pause(ctx, wait) {
+			return err
 		}
+	}
+}
+
+func (e *env) pause(what string, wait time.Duration) {
+	if !pause(e.ctx, wait) {
+		e.failAs("error", "%s: %v", what, e.ctx.Err())
+	}
+}
+
+// never fails an answer that the call never gives.
+func (e *env) never(what string, err error, answers ...error) {
+	if slices.ContainsFunc(answers, func(a error) bool { return errors.Is(err, a) }) {
+		return
 	}
 	switch {
 	case errors.Is(err, journal.ErrRefused):
@@ -175,65 +209,107 @@ func (e *env) answer(what, unknown string, err error, allowed ...error) {
 	case errors.Is(err, journal.ErrNotFound):
 		e.failAs("rule 1", "%s answered not found, which that call never answers: %v", what, err)
 	}
-	e.failAs(unknown, "%s failed: %v", what, err)
+}
+
+func (e *env) sendOnce(what string, call func() error, answers ...error) error {
+	if err := e.ctx.Err(); err != nil {
+		e.failAs("error", "%s: %v", what, err)
+	}
+	err := call()
+	e.never(what, err, answers...)
+	return err
+}
+
+// send makes call as again does, and fails the check with error when its answer is still not known.
+func (e *env) send(what string, call func() error, answers ...error) error {
+	err := again(e.ctx, func() error { return e.sendOnce(what, call, answers...) })
+	if unknown(err) {
+		if e.ctx.Err() != nil {
+			e.failAs("error", "%s: %v", what, e.ctx.Err())
+		}
+		e.failAs("error", "%s is not known after %d sends: %v", what, sends, err)
+	}
+	return err
 }
 
 func (e *env) get(j journal.Journal, key string) (data []byte, tag string, err error) {
-	data, tag, err = j.Get(e.ctx, key)
-	e.answer("a get of "+e.rel(key), "error", err, journal.ErrNotFound)
+	err = e.send("a get of "+e.rel(key), func() (err error) {
+		data, tag, err = j.Get(e.ctx, key)
+		return err
+	}, journal.ErrNotFound)
 	if err == nil && tag == "" {
 		e.failAs("rule 7", "a get of %s answered an empty tag", e.rel(key))
 	}
 	return data, tag, err
 }
 
-func (e *env) read(j journal.Journal, log string, index uint64) ([]byte, error) {
-	data, err := j.Read(e.ctx, log, index)
-	e.answer(fmt.Sprintf("a read of entry %d of %s", index, e.rel(log)), "error", err, journal.ErrNotFound)
+func (e *env) read(j journal.Journal, log string, index uint64) (data []byte, err error) {
+	err = e.send(fmt.Sprintf("a read of entry %d of %s", index, e.rel(log)), func() (err error) {
+		data, err = j.Read(e.ctx, log, index)
+		return err
+	}, journal.ErrNotFound)
 	return data, err
 }
 
-func (e *env) create(j journal.Journal, key string, data []byte) (string, error) {
-	e.trackKey(key)
+func (e *env) createOnce(j journal.Journal, key string, data []byte) (string, error) {
 	tag, err := j.Create(e.ctx, key, data)
-	e.answer("a create of "+e.rel(key), "error", err, journal.ErrRefused)
 	if err == nil && tag == "" {
 		e.failAs("rule 7", "a create of %s answered an empty tag", e.rel(key))
 	}
 	return tag, err
 }
 
-func (e *env) replace(j journal.Journal, key string, data []byte, tag string) (string, error) {
+func (e *env) create(j journal.Journal, key string, data []byte) (tag string, err error) {
 	e.trackKey(key)
+	err = e.send("a create of "+e.rel(key), func() (err error) {
+		tag, err = e.createOnce(j, key, data)
+		return err
+	}, journal.ErrRefused)
+	return tag, err
+}
+
+func (e *env) replaceOnce(j journal.Journal, key string, data []byte, tag string) (string, error) {
 	newTag, err := j.Replace(e.ctx, key, data, tag)
-	e.answer("a replace of "+e.rel(key), "error", err, journal.ErrRefused)
 	if err == nil && newTag == "" {
 		e.failAs("rule 7", "a replace of %s answered an empty tag", e.rel(key))
 	}
 	return newTag, err
 }
 
-func (e *env) appendEntry(j journal.Journal, log string, index uint64, data []byte) error {
-	e.trackEntry(log, index)
-	err := j.Append(e.ctx, log, index, data)
-	e.answer(fmt.Sprintf("an append of entry %d of %s", index, e.rel(log)), "error", err, journal.ErrRefused)
-	return err
+func (e *env) replace(j journal.Journal, key string, data []byte, tag string) (newTag string, err error) {
+	e.trackKey(key)
+	err = e.send("a replace of "+e.rel(key), func() (err error) {
+		newTag, err = e.replaceOnce(j, key, data, tag)
+		return err
+	}, journal.ErrRefused)
+	return newTag, err
 }
 
-func (e *env) list(j journal.Journal, dir string) []string {
-	keys, err := j.List(e.ctx, dir)
-	e.answer("a list of "+e.rel(dir), e.rule, err)
+func (e *env) appendEntry(j journal.Journal, log string, index uint64, data []byte) error {
+	e.trackEntry(log, index)
+	return e.send(fmt.Sprintf("an append of entry %d of %s", index, e.rel(log)), func() error {
+		return j.Append(e.ctx, log, index, data)
+	}, journal.ErrRefused)
+}
+
+func (e *env) list(j journal.Journal, dir string) (keys []string) {
+	_ = e.send("a list of "+e.rel(dir), func() (err error) {
+		keys, err = j.List(e.ctx, dir)
+		return err
+	})
 	return keys
 }
 
 func (e *env) remove(j journal.Journal, keys ...string) {
-	err := j.Delete(e.ctx, keys...)
-	e.answer(fmt.Sprintf("a delete of %d keys from %s", len(keys), e.rel(keys[0])), e.rule, err)
+	_ = e.send(fmt.Sprintf("a delete of %d keys from %s", len(keys), e.rel(keys[0])), func() error {
+		return j.Delete(e.ctx, keys...)
+	})
 }
 
 func (e *env) trim(j journal.Journal, log string, indexes ...uint64) {
-	err := j.Trim(e.ctx, log, indexes...)
-	e.answer(fmt.Sprintf("a trim of %d entries of %s", len(indexes), e.rel(log)), e.rule, err)
+	_ = e.send(fmt.Sprintf("a trim of %d entries of %s", len(indexes), e.rel(log)), func() error {
+		return j.Trim(e.ctx, log, indexes...)
+	})
 }
 
 func (e *env) holds(j journal.Journal, key string, want []byte) string {

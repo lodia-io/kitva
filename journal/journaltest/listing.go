@@ -84,7 +84,10 @@ func asYouGo(e *env) {
 }
 
 func (e *env) sameKeys(j journal.Journal, dir string, want, deleted []string) {
-	got := e.list(j, dir)
+	e.whole(e.rule, "a list of "+e.rel(dir), e.list(j, dir), want, deleted)
+}
+
+func (e *env) whole(rule, what string, got, want, deleted []string) {
 	count := map[string]int{}
 	for _, k := range got {
 		count[k]++
@@ -125,6 +128,6 @@ func (e *env) sameKeys(j journal.Journal, dir string, want, deleted []string) {
 		}
 	}
 	if len(seen) > 0 {
-		e.fail("a list of %s holds %d keys, want %d: %s", e.rel(dir), len(got), len(want), strings.Join(seen, "; "))
+		e.failAs(rule, "%s holds %d keys, want %d: %s", what, len(got), len(want), strings.Join(seen, "; "))
 	}
 }

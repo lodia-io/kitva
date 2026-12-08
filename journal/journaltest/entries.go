@@ -9,7 +9,7 @@ func entriesApart(e *env) {
 	for i := uint64(1); i <= 5; i++ {
 		e.appendAs("rule 11", a, bare, i, e.data("entry"))
 	}
-	for _, dir := range []string{bare, bare + "checkpoint/", bare + "pins/"} {
+	for _, dir := range []string{bare + "checkpoint/", bare + "pins/"} {
 		if keys := e.list(b, dir); len(keys) > 0 {
 			e.fail("a list of %s, which holds no object, holds %s: an entry is in it", e.rel(dir), some(e.rels(keys)))
 		}

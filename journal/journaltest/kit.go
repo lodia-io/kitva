@@ -6,8 +6,11 @@
 //
 // open is called twice and must return two clients of one store, so that a write through one is read through the
 // other; a journal in memory returns the same value both times. The kit writes only under
-// <prefix>journaltest/<random>/ and removes what it wrote. Rule 10, and rule 2 beyond a cancelled call, need the
-// store's faults and a crash, which no client can cause: a provider tests them with a fake of its store.
+// <prefix>journaltest/<random>/ and removes what it wrote, but for two things it cannot reach: a cancelled write that
+// lands after the kit has ended, and whatever a journal stages outside that directory for a write that is never
+// answered. A call whose answer is not known is sent again, four sends at most, as Kitva's probe does; one still not
+// known ends its check with error, never with a rule. Rule 10, and rule 2 beyond a cancelled call, need the store's
+// faults and a crash, which no client can cause: a provider tests them with a fake of its store.
 //
 // A binary with no testing.T calls Test, which returns what failed.
 package journaltest
@@ -35,7 +38,8 @@ func Listed(n int) Option {
 }
 
 // Result is what one check found, none if it passed. A failure starts with the rule it names, or with case or size
-// for a check that is no rule's, or with error for a call that failed where an answer was due.
+// for a check that is no rule's, with error for a call whose answer stayed not known or whose context ended, or with
+// cleanup for what the kit may have left in the store.
 type Result struct {
 	Name   string
 	Failed []string
@@ -47,7 +51,10 @@ type check struct {
 	run  func(*env)
 }
 
+// cancelled-calls runs first: a write it cancelled may land after its own cleanup, so the kit deletes its keys and
+// entries once more after the last check.
 var checks = []check{
+	{"cancelled-calls", "rule 9", cancelledCalls},
 	{"outcomes", "rule 1", outcomes},
 	{"settled-refusals", "rule 3", settledRefusals},
 	{"replace-of-missing", "rule 4", replaceOfMissing},
@@ -64,13 +71,13 @@ var checks = []check{
 	{"second-writes", "rules 1 and 9", secondWrites},
 	{"object-of-400kib", "size", objectOf400KiB},
 	{"bodies-of-8mib", "size", bodiesOf8MiB},
-	{"cancelled-writes", "rule 9", cancelledWrites},
 }
 
 type kit struct {
-	a, b   journal.Journal
-	root   string
-	listed int
+	a, b      journal.Journal
+	root      string
+	listed    int
+	cancelled *env
 }
 
 func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
@@ -82,7 +89,10 @@ func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
 }
 
 func (k *kit) run(ctx context.Context, c check) (failed []string) {
-	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, entries: map[string][]uint64{}}
+	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
+	if c.name == checks[0].name {
+		k.cancelled = e
+	}
 	defer func() {
 		e.cleanup()
 		failed = e.failures
@@ -98,6 +108,16 @@ func (k *kit) run(ctx context.Context, c check) (failed []string) {
 	return
 }
 
+// sweep deletes once more what cancelled-calls wrote, and returns what it could not.
+func (k *kit) sweep() []string {
+	if k.cancelled == nil {
+		return nil
+	}
+	k.cancelled.failures = nil
+	k.cancelled.cleanup()
+	return k.cancelled.failures
+}
+
 // Run runs every check as a subtest of t.
 func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 	k := newKit("", open, opts)
@@ -108,6 +128,9 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 			}
 		})
 	}
+	for _, f := range k.sweep() {
+		t.Error(f)
+	}
 }
 
 // Test runs every check against the journals open returns, writing under prefix, and returns what each found.
@@ -117,5 +140,6 @@ func Test(ctx context.Context, prefix string, open func() journal.Journal, opts 
 	for i, c := range checks {
 		results[i] = Result{Name: c.name, Failed: k.run(ctx, c)}
 	}
+	results[0].Failed = append(results[0].Failed, k.sweep()...)
 	return results
 }
