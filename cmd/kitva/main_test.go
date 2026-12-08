@@ -247,6 +247,19 @@ func TestRunReturnsABrokenRuleOfAJournalBehindAProvider(t *testing.T) {
 	}
 }
 
+func TestRunReturnsOnAPrefixWhoseRootIsNotARoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "t"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "t", "root"), []byte("not a root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(t, "-journal", "file://"+root+"?prefix=t/").wait(t); !errors.Is(err, ledger.ErrRoot) {
+		t.Errorf("run: %v, want ledger.ErrRoot", err)
+	}
+}
+
 type logged struct {
 	mu    sync.Mutex
 	lines []string
@@ -499,9 +512,9 @@ func TestAgainWithNoLimitGoesOnUntilItSucceedsOrIsCancelled(t *testing.T) {
 	})
 }
 
-func TestAgainStopsAtOnceOnABrokenRuleOrAProviderWithoutTheService(t *testing.T) {
+func TestAgainStopsAtOnceOnAnErrorNoWaitMends(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, permanent := range []error{ledger.ErrBrokenRule, remote.ErrUnimplemented} {
+		for _, permanent := range []error{ledger.ErrBrokenRule, ledger.ErrRoot, remote.ErrUnimplemented} {
 			tries := 0
 			err := again(t.Context(), quiet, 5, func() error {
 				tries++

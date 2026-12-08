@@ -6,8 +6,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## `kitva run` and `kitva fork`
 
-- `kitva run` tries again without end on a `root` it cannot parse.
-  `ledger.Open` returns the parse error, and `again` in `cmd/kitva/main.go` treats only `ledger.ErrBrokenRule` and `remote.ErrUnimplemented` as errors that no wait mends.
 - A prefix placed inside another prefix's `checkpoint/`, `pins/`, `log/` or `probe/` breaks that tenant.
   `kitva fork -from t/ -to t/checkpoint/` puts the branch's `root` among the source's checkpoints, and the source's later starts fail.
   Whether `journals.Parse` refuses a prefix with such a segment is open.

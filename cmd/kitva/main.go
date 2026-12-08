@@ -61,7 +61,7 @@ func again(ctx context.Context, log *slog.Logger, tries int, try func() error) e
 	pause := 100 * time.Millisecond
 	for n := 1; ; n++ {
 		err := try()
-		if err == nil || ctx.Err() != nil || n == tries || errors.Is(err, ledger.ErrBrokenRule) || errors.Is(err, remote.ErrUnimplemented) {
+		if err == nil || ctx.Err() != nil || n == tries || errors.Is(err, ledger.ErrBrokenRule) || errors.Is(err, ledger.ErrRoot) || errors.Is(err, remote.ErrUnimplemented) {
 			return err
 		}
 		log.WarnContext(ctx, "the journal is not ready", "try", n, "again after", pause, "err", err)

@@ -36,6 +36,9 @@ import (
 
 var ErrFenced = errors.New("ledger: another writer has taken the log")
 
+// ErrRoot is Open's error for a prefix whose root is not a root, which no wait mends.
+var ErrRoot = errors.New("ledger: the root cannot be read as a root")
+
 // State is what a ledger loads a journal's content into.
 type State interface {
 	// Restore replaces the state with a checkpoint's.
@@ -115,7 +118,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	case err == nil:
 		l.root = &kitvapb.Root{}
 		if err := protojson.Unmarshal(data, l.root); err != nil {
-			return nil, fmt.Errorf("ledger: root: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrRoot, err)
 		}
 	case !errors.Is(err, journal.ErrNotFound):
 		return nil, err
