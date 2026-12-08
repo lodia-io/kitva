@@ -136,7 +136,8 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 }
 
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
-// segment, which bars every earlier writer from the log, and starts renewing the lock.
+// segment, which bars every earlier writer from the log, renews the lock once to prove that no later writer has
+// taken it, and starts renewing it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
 	for {
 		if err := l.Load(ctx, state); err != nil {
@@ -155,6 +156,21 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 		}
 		if !errors.Is(err, errTaken) {
 			return err
+		}
+	}
+	var r renewal
+	for {
+		ok, err := l.renewOnce(ctx, &r)
+		if err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(l.Renew / 4):
 		}
 	}
 	rctx, stop := context.WithCancel(context.WithoutCancel(ctx))
