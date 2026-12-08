@@ -57,14 +57,12 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 
 	started := time.Now()
 	if led := n.Ledger; led != nil {
-		if err := led.Load(ctx, n.Server); err != nil {
-			return err
-		}
 		follow := func() {
 			if err := led.Load(ctx, n.Server); err != nil && ctx.Err() == nil {
 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
 		}
+		follow()
 		if err := led.Acquire(ctx, follow); err != nil {
 			return err
 		}
