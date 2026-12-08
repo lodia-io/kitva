@@ -112,3 +112,29 @@ func TestTheValidityCountsFromARenewalsFirstSend(t *testing.T) {
 		}
 	})
 }
+
+func TestTheValidityOfBeginsRenewalCountsFromItsFirstSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		lost := ww.on("replace", "t/lock", lose)
+		ww.on("replace", "t/lock", fail, skip(1), every)
+		begun := make(chan error, 1)
+		go func() { begun <- w.Begin(h.ctx, &recorded{}) }()
+		<-lost.reached
+		landed := time.Now()
+		s, _ := h.open()
+		h.must(s.Acquire(h.ctx, func() {}))
+		took := time.Now()
+		h.must(<-begun)
+		w.mu.Lock()
+		until := w.validUntil
+		w.mu.Unlock()
+		t.Logf("Begin's renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
+		if w.Valid() {
+			t.Errorf("the holder still counts its lock valid after the standby took it")
+		}
+	})
+}
