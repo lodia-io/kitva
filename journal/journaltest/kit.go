@@ -29,6 +29,7 @@ type Option func(*config)
 
 type config struct {
 	listed int
+	large  int
 }
 
 // Listed sets how many objects the listing check creates, 1,100 by default: more than one page of S3 and, at 1 KiB
@@ -77,19 +78,20 @@ type kit struct {
 	a, b      journal.Journal
 	root      string
 	listed    int
+	large     int
 	cancelled *env
 }
 
 func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
-	c := config{listed: 1100}
+	c := config{listed: 1100, large: 8 << 20}
 	for _, o := range opts {
 		o(&c)
 	}
-	return &kit{a: open(), b: open(), root: fmt.Sprintf("%sjournaltest/%016x/", prefix, rand.Uint64()), listed: c.listed}
+	return &kit{a: open(), b: open(), root: fmt.Sprintf("%sjournaltest/%016x/", prefix, rand.Uint64()), listed: c.listed, large: c.large}
 }
 
 func (k *kit) run(ctx context.Context, c check) (failed []string) {
-	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
+	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, large: k.large, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
 	if c.name == checks[0].name {
 		k.cancelled = e
 	}

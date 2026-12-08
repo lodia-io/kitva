@@ -740,6 +740,8 @@ var rows = []row{
 	}, false},
 }
 
+func small(c *config) { c.large = 64 << 10 }
+
 func TestEveryCheckHasARow(t *testing.T) {
 	for _, c := range checks {
 		if !slices.ContainsFunc(rows, func(r row) bool { return r.check == c.name }) {
@@ -849,7 +851,7 @@ func TestTheWholeKitReturnsOnEveryBrokenJournal(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			within(t, time.Minute, func() []string {
-				return failures(Test(t.Context(), "", openRogue(mem.New(), row.breaks), Listed(40)))
+				return failures(Test(t.Context(), "", openRogue(mem.New(), row.breaks), Listed(40), small))
 			})
 		})
 	}
@@ -940,7 +942,7 @@ func TestTheKitPassesWholeOnAJournalThatAnswersNotKnownAtRandom(t *testing.T) {
 			t.Parallel()
 			m := mem.New()
 			logs, given := notKnownAtRandom(m, seed)
-			for _, f := range failures(Test(t.Context(), "", func() journal.Journal { return m }, Listed(40))) {
+			for _, f := range failures(Test(t.Context(), "", func() journal.Journal { return m }, Listed(40), small)) {
 				t.Error(f)
 			}
 			if *given == 0 {
@@ -997,7 +999,7 @@ func TestAJournalThatNeverAnswersACallFailsOnlyWithError(t *testing.T) {
 				return nil
 			}
 			var errs int
-			for _, r := range Test(t.Context(), "", func() journal.Journal { return m }, Listed(40)) {
+			for _, r := range Test(t.Context(), "", func() journal.Journal { return m }, Listed(40), small) {
 				for _, f := range r.Failed {
 					switch {
 					case strings.HasPrefix(f, "error: "):

@@ -188,7 +188,7 @@ func objectOf400KiB(e *env) {
 
 func bodiesOf8MiB(e *env) {
 	key, log := e.dir+"k", e.dir+"l/"
-	object, entry := payload(8<<20, 2), payload(8<<20, 3)
+	object, entry := payload(e.large, 2), payload(e.large, 3)
 	e.mustCreate(e.a, key, object)
 	e.holds(e.b, key, object)
 	e.mustAppend(e.b, log, 1, entry)

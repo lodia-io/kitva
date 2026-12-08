@@ -32,6 +32,7 @@ type env struct {
 	dir    string
 	rule   string
 	listed int
+	large  int
 	seq    atomic.Uint64
 
 	mu       sync.Mutex

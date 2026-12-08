@@ -15,7 +15,7 @@ import (
 // for any call.
 func cancelledCalls(e *env) {
 	delays := []time.Duration{0, 100 * time.Microsecond, time.Millisecond, 5 * time.Millisecond, 20 * time.Millisecond, 60 * time.Millisecond}
-	body, old := payload(8<<20, 4), e.data("old")
+	body, old := payload(e.large, 4), e.data("old")
 	log, trimmed := e.dir+"l/", e.dir+"t/"
 	big, bigLog, listed := e.dir+"big", e.dir+"b/", e.dir+"listed/"
 	e.mustCreate(e.a, big, body)
