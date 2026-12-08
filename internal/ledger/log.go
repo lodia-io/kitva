@@ -1,0 +1,194 @@
+package ledger
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"strconv"
+	"time"
+
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/encoding/protodelim"
+	"google.golang.org/protobuf/proto"
+
+	"go.kitva.io/kitva/internal/bucket"
+	"go.kitva.io/kitva/internal/kitvapb"
+)
+
+// Load brings the state up to the end of the log as the bucket holds it now: the newest checkpoint on the
+// first call, then every segment after it.
+func (l *Ledger) Load(ctx context.Context, state State) error {
+	if !l.restored {
+		if err := l.restore(ctx, state); err != nil {
+			return err
+		}
+		l.restored = true
+	}
+	for {
+		prefix := l.Prefix
+		if l.root != nil && l.loaded.Load() < l.root.Through {
+			prefix = l.root.Parent
+		}
+		keys, err := l.list(ctx, prefix+"log/", key(prefix, "log", l.loaded.Load()))
+		if err != nil {
+			return err
+		}
+		if prefix != l.Prefix {
+			for i, k := range keys {
+				if n, _ := index(k); n > l.root.Through {
+					keys = keys[:i]
+					break
+				}
+			}
+			if len(keys) == 0 {
+				return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
+			}
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		for len(keys) > 0 {
+			n := min(len(keys), 64)
+			segments := make([]*kitvapb.Segment, n)
+			sizes := make([]int, n)
+			g, gctx := errgroup.WithContext(ctx)
+			g.SetLimit(16)
+			for i, k := range keys[:n] {
+				g.Go(func() error {
+					data, err := l.get(gctx, k)
+					if err != nil {
+						return fmt.Errorf("ledger: %s: %w", k, err)
+					}
+					segments[i], sizes[i] = &kitvapb.Segment{}, len(data)
+					return proto.Unmarshal(data, segments[i])
+				})
+			}
+			if err := g.Wait(); err != nil {
+				return err
+			}
+			for i, segment := range segments {
+				if n, err := index(keys[i]); err != nil || n != l.loaded.Load()+1 {
+					return fmt.Errorf("ledger: the log has %s where segment %d should be", keys[i], l.loaded.Load()+1)
+				}
+				state.Replay(segment)
+				l.seen = max(l.seen, segment.Term)
+				l.loaded.Add(1)
+				l.sinceCkptN++
+				l.sinceCkptB += sizes[i]
+			}
+			keys = keys[n:]
+		}
+	}
+}
+
+func (l *Ledger) restore(ctx context.Context, state State) error {
+	keys, err := l.list(ctx, l.Prefix+"checkpoint/", "")
+	if err != nil {
+		return err
+	}
+	l.checkpoints = len(keys)
+	var k string
+	switch {
+	case len(keys) > 0:
+		k = keys[len(keys)-1]
+	case l.root != nil && l.root.Checkpoint > 0:
+		k = key(l.root.Parent, "checkpoint", l.root.Checkpoint)
+	default:
+		return nil
+	}
+	data, err := l.get(ctx, k)
+	if err != nil {
+		return fmt.Errorf("ledger: %s: %w", k, err)
+	}
+	in := bufio.NewReader(bytes.NewReader(data))
+	opts := protodelim.UnmarshalOptions{MaxSize: -1}
+	header := &kitvapb.CheckpointHeader{}
+	if err := opts.UnmarshalFrom(in, header); err != nil {
+		return fmt.Errorf("ledger: %s: %w", k, err)
+	}
+	kvs := make([]*mvccpb.KeyValue, header.Keys)
+	for i := range kvs {
+		kvs[i] = &mvccpb.KeyValue{}
+		if err := opts.UnmarshalFrom(in, kvs[i]); err != nil {
+			return fmt.Errorf("ledger: %s: key %d: %w", k, i, err)
+		}
+	}
+	state.Restore(header, kvs)
+	debug.FreeOSMemory()
+	l.loaded.Store(header.LogIndex)
+	l.seen = header.Term
+	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
+	return nil
+}
+
+// Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
+// segment, which bars every earlier writer from the log, and starts renewing the lock.
+func (l *Ledger) Begin(ctx context.Context, state State) error {
+	for {
+		if err := l.Load(ctx, state); err != nil {
+			return err
+		}
+		if l.seen > l.term.Load() {
+			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
+			return ErrFenced
+		}
+		err := l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errTaken) {
+			return err
+		}
+	}
+	rctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	l.stop, l.done = stop, make(chan struct{})
+	go l.renew(rctx)
+	return nil
+}
+
+var errTaken = errors.New("ledger: the index is taken")
+
+// Append writes the next segment and returns once the bucket holds it. ErrFenced means another writer's
+// segment is there instead, and this ledger must not be used again.
+func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
+	data, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
+	if err != nil {
+		return err
+	}
+	k := key(l.Prefix, "log", l.loaded.Load()+1)
+	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		_, err := l.Bucket.PutIfAbsent(ctx, k, data)
+		if errors.Is(err, bucket.ErrPrecondition) {
+			var got []byte
+			if got, _, err = l.Bucket.Get(ctx, k); err == nil {
+				if !bytes.Equal(got, data) {
+					if l.done == nil {
+						return errTaken
+					}
+					l.fenced("segment " + k + " is another writer's")
+					return ErrFenced
+				}
+			}
+		}
+		if err == nil {
+			l.loaded.Add(1)
+			l.mu.Lock()
+			l.sinceCkptN++
+			l.sinceCkptB += len(data)
+			l.mu.Unlock()
+			return nil
+		}
+		l.Log.WarnContext(ctx, "a segment cannot be written", "key", k, "err", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-l.lost:
+			return ErrFenced
+		case <-time.After(wait):
+		}
+	}
+}
