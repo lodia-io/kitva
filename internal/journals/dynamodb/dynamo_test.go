@@ -55,10 +55,28 @@ func TestDynamoLargeObject(t *testing.T) {
 	if err := b.Delete(t.Context(), dir+"a", dir+"b"); err != nil {
 		t.Fatal(err)
 	}
+	if err := b.Append(t.Context(), dir, 1, big); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Append(t.Context(), dir, 1, []byte("y")); !errors.Is(err, journal.ErrRefused) {
+		t.Fatalf("a second append: %v", err)
+	}
+	if data, err := b.Read(t.Context(), dir, 1); err != nil || !bytes.Equal(data, big) {
+		t.Fatalf("read: %d bytes, %v", len(data), err)
+	}
+	if keys, err := b.List(t.Context(), dir+"log/"); err != nil || len(keys) != 0 {
+		t.Fatalf("a list holds entries: %v %v", keys, err)
+	}
+	if err := b.Trim(t.Context(), dir, 1); err != nil {
+		t.Fatal(err)
+	}
 	if keys, err := bucket.List(t.Context(), "large/"+dir); err != nil || len(keys) != 0 {
-		t.Fatalf("a deleted object stays in the bucket: %v %v", keys, err)
+		t.Fatalf("a deleted object or a trimmed entry stays in the bucket: %v %v", keys, err)
 	}
 	if _, _, err := b.Get(t.Context(), dir+"b"); !errors.Is(err, journal.ErrNotFound) {
 		t.Fatalf("get after delete: %v", err)
+	}
+	if _, err := b.Read(t.Context(), dir, 1); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("read after trim: %v", err)
 	}
 }
