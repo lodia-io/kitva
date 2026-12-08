@@ -1,0 +1,407 @@
+// Package file is a journal in a directory on this machine, which several processes may share: an object is the file
+// at its key below the root, and a log's entry the file <log>log/<index, 20 digits>. It needs a local filesystem
+// with hard links, such as ext4, XFS, btrfs, APFS or tmpfs; not NFS, SMB or FUSE.
+package file
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
+
+	"go.kitva.io/kitva/journal"
+)
+
+const staging = ".tmp"
+
+// Journal creates an object by a hard link from a synced file in <root>/.tmp/, and replaces one by a compare and a
+// rename under an exclusive flock on its directory; delete and trim take the same lock. An object's tag is the
+// SHA-256 of its content. Names are case-encoded as Go's module cache writes module paths, an upper-case letter as
+// '!' and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a '!', a byte at
+// or above 0x80, a NUL, an empty segment or one that starts with a dot is refused.
+type Journal struct {
+	root *os.Root
+
+	mu sync.Mutex
+	// ready holds the directories this process has made sure of, with each of their parents up to the root synced.
+	ready  map[string]bool
+	broken error
+}
+
+// New opens the journal at root, which must exist, and empties <root>/.tmp/: a staging file another process is
+// still writing is lost to it, and that process's link or rename fails, which is an answer not known.
+func New(root string) (*Journal, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.Mkdir(staging, 0o700); err != nil && !errors.Is(err, syscall.EEXIST) {
+		return nil, err
+	}
+	dir, err := r.Open(staging)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if err := r.Remove(staging + "/" + name); err != nil && !errors.Is(err, syscall.ENOENT) {
+			return nil, err
+		}
+	}
+	return &Journal{root: r, ready: map[string]bool{}}, nil
+}
+
+func tag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }
+
+func encode(key string) (string, error) {
+	var b strings.Builder
+	for i, segment := range strings.Split(key, "/") {
+		if segment == "" || segment[0] == '.' {
+			return "", fmt.Errorf("file: the key %q has an empty segment or one that starts with a dot", key)
+		}
+		if i > 0 {
+			b.WriteByte('/')
+		}
+		for _, c := range []byte(segment) {
+			switch {
+			case c == '!' || c == 0 || c >= utf8.RuneSelf:
+				return "", fmt.Errorf("file: the key %q holds the byte %#x, which no name here may", key, c)
+			case 'A' <= c && c <= 'Z':
+				b.WriteByte('!')
+				b.WriteByte(c + 'a' - 'A')
+			default:
+				b.WriteByte(c)
+			}
+		}
+	}
+	return b.String(), nil
+}
+
+func decode(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		if name[i] == '!' && i+1 < len(name) {
+			i++
+			b.WriteByte(name[i] - 'a' + 'A')
+			continue
+		}
+		b.WriteByte(name[i])
+	}
+	return b.String()
+}
+
+func (j *Journal) check() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.broken
+}
+
+// fsync syncs a directory. One that fails fails the journal until the process restarts: the kernel may have dropped
+// the entries it could not write, and a later sync could succeed without them.
+func (j *Journal) fsync(dir *os.File) error {
+	if err := dir.Sync(); err != nil {
+		return j.fail(err)
+	}
+	return nil
+}
+
+func (j *Journal) fail(err error) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.broken == nil {
+		j.broken = fmt.Errorf("file: a directory could not be synced, and the journal fails until the process restarts: %w", err)
+	}
+	return j.broken
+}
+
+// sync syncs the directory at name; a directory that cannot be opened for it fails the journal as a failed fsync
+// does, since its entries can no longer be made durable.
+func (j *Journal) sync(name string) error {
+	dir, err := j.root.Open(name)
+	if err != nil {
+		return j.fail(err)
+	}
+	defer dir.Close()
+	return j.fsync(dir)
+}
+
+// prepare creates dir and, the first time this process uses it, syncs each directory from its parent up to the
+// root, whoever created them: a file's fsync does not sync its directory's entry in the parent, and a directory made
+// by another process, or before a crash, may never have been synced.
+func (j *Journal) prepare(dir string) error {
+	j.mu.Lock()
+	ready := j.ready[dir]
+	j.mu.Unlock()
+	if ready {
+		return nil
+	}
+	if err := j.root.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	var made []string
+	for d := dir; d != "."; d = path.Dir(d) {
+		j.mu.Lock()
+		ready := j.ready[d]
+		j.mu.Unlock()
+		if ready {
+			break
+		}
+		if err := j.sync(path.Dir(d)); err != nil {
+			return err
+		}
+		made = append(made, d)
+	}
+	j.mu.Lock()
+	for _, d := range append(made, dir) {
+		j.ready[d] = true
+	}
+	j.mu.Unlock()
+	return nil
+}
+
+func (j *Journal) stage(data []byte) (string, error) {
+	name := staging + "/" + rand.Text()
+	f, err := j.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = j.root.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// locked runs fn under an exclusive flock on dir, the key's own directory, and never on a file in the root: two
+// roots, /data with the prefix t1/ and /data/t1, reach the same files, and only the directory is the same for both.
+// A dir that does not exist returns missing.
+func (j *Journal) locked(dir string, missing error, fn func(dir *os.File) error) error {
+	f, err := j.root.Open(dir)
+	if errors.Is(err, syscall.ENOENT) {
+		return missing
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return fn(f)
+}
+
+func (j *Journal) read(key string) ([]byte, error) {
+	if err := j.check(); err != nil {
+		return nil, err
+	}
+	name, err := encode(key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := j.root.ReadFile(name)
+	if errors.Is(err, syscall.ENOENT) {
+		return nil, journal.ErrNotFound
+	}
+	return data, err
+}
+
+func (j *Journal) create(key string, data []byte) error {
+	if err := j.check(); err != nil {
+		return err
+	}
+	name, err := encode(key)
+	if err != nil {
+		return err
+	}
+	dir := path.Dir(name)
+	if err := j.prepare(dir); err != nil {
+		return err
+	}
+	staged, err := j.stage(data)
+	if err != nil {
+		return err
+	}
+	if err := j.root.Link(staged, name); err != nil {
+		_ = j.root.Remove(staged)
+		if errors.Is(err, syscall.EEXIST) {
+			if fi, serr := j.root.Lstat(name); serr == nil && !fi.IsDir() {
+				return journal.ErrRefused
+			}
+		}
+		return err
+	}
+	if err := j.sync(dir); err != nil {
+		return err
+	}
+	// Another process's New may have emptied .tmp/ since the link; the create has landed all the same.
+	if err := j.root.Remove(staged); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+	return nil
+}
+
+func (j *Journal) remove(keys []string) error {
+	if err := j.check(); err != nil {
+		return err
+	}
+	dirs := map[string][]string{}
+	for _, key := range keys {
+		name, err := encode(key)
+		if err != nil {
+			return err
+		}
+		dirs[path.Dir(name)] = append(dirs[path.Dir(name)], name)
+	}
+	var errs []error
+	for dir, names := range dirs {
+		errs = append(errs, j.locked(dir, nil, func(f *os.File) error {
+			var errs []error
+			for _, name := range names {
+				if err := j.root.Remove(name); err != nil && !errors.Is(err, syscall.ENOENT) {
+					errs = append(errs, err)
+				}
+			}
+			return errors.Join(append(errs, j.fsync(f))...)
+		}))
+	}
+	return errors.Join(errs...)
+}
+
+func (j *Journal) Get(_ context.Context, key string) ([]byte, string, error) {
+	data, err := j.read(key)
+	if err != nil {
+		return nil, "", err
+	}
+	return data, tag(data), nil
+}
+
+func (j *Journal) Create(_ context.Context, key string, data []byte) (string, error) {
+	if err := j.create(key, data); err != nil {
+		return "", err
+	}
+	return tag(data), nil
+}
+
+func (j *Journal) Replace(_ context.Context, key string, data []byte, old string) (string, error) {
+	if err := j.check(); err != nil {
+		return "", err
+	}
+	name, err := encode(key)
+	if err != nil {
+		return "", err
+	}
+	staged, err := j.stage(data)
+	if err != nil {
+		return "", err
+	}
+	err = j.locked(path.Dir(name), journal.ErrRefused, func(dir *os.File) error {
+		current, err := j.root.ReadFile(name)
+		switch {
+		case errors.Is(err, syscall.ENOENT):
+			return journal.ErrRefused
+		case err != nil:
+			return err
+		case tag(current) != old:
+			return journal.ErrRefused
+		}
+		if err := j.root.Rename(staged, name); err != nil {
+			return err
+		}
+		staged = ""
+		return j.fsync(dir)
+	})
+	if staged != "" {
+		_ = j.root.Remove(staged)
+	}
+	if err != nil {
+		return "", err
+	}
+	return tag(data), nil
+}
+
+// List lists one level, so never a staging file nor a log's entry, which live in directories of their own.
+func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
+	if err := j.check(); err != nil {
+		return nil, err
+	}
+	name := "."
+	if dir != "" {
+		if !strings.HasSuffix(dir, "/") {
+			return nil, fmt.Errorf("file: the directory %q does not end in a slash", dir)
+		}
+		var err error
+		if name, err = encode(strings.TrimSuffix(dir, "/")); err != nil {
+			return nil, err
+		}
+	}
+	f, err := j.root.Open(name)
+	if errors.Is(err, syscall.ENOENT) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, e := range entries {
+		key := decode(e.Name())
+		if encoded, err := encode(key); err == nil && encoded == e.Name() && e.Type().IsRegular() {
+			keys = append(keys, dir+key)
+		}
+	}
+	return keys, nil
+}
+
+func (j *Journal) Delete(_ context.Context, keys ...string) error {
+	return j.remove(keys)
+}
+
+func (j *Journal) Append(_ context.Context, log string, index uint64, data []byte) error {
+	return j.create(entry(log, index), data)
+}
+
+func (j *Journal) Read(_ context.Context, log string, index uint64) ([]byte, error) {
+	return j.read(entry(log, index))
+}
+
+func (j *Journal) Trim(_ context.Context, log string, indexes ...uint64) error {
+	keys := make([]string, len(indexes))
+	for i, index := range indexes {
+		keys[i] = entry(log, index)
+	}
+	return j.remove(keys)
+}
