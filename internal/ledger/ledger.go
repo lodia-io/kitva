@@ -58,13 +58,12 @@ type Ledger struct {
 	// seen is the highest term among the checkpoint and the segments loaded.
 	seen uint64
 
-	mu          sync.Mutex
-	lock        *kitvapb.Lock
-	lockTag     string
-	validUntil  time.Time
-	sinceCkptN  int
-	sinceCkptB  int
-	checkpoints int
+	mu         sync.Mutex
+	lock       *kitvapb.Lock
+	lockTag    string
+	validUntil time.Time
+	sinceCkptN int
+	sinceCkptB int
 
 	lost     chan struct{}
 	lostOnce sync.Once

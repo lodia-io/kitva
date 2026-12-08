@@ -90,7 +90,6 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 	if err != nil {
 		return err
 	}
-	l.checkpoints = len(keys)
 	var k string
 	switch {
 	case len(keys) > 0:
