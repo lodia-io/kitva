@@ -34,9 +34,11 @@ func (l *Ledger) writeLock(ctx context.Context, lock *kitvapb.Lock, tag string) 
 }
 
 // Acquire returns once this ledger holds the lock. It takes a lock that is absent or released at once, and one
-// that is held only after it has watched it stay unrenewed for as long as the lock says it is valid. While it
-// waits it calls waiting, which may bring the state closer to the log's end. A read of the lock whose floor is
-// past where a call of Load started reading since the last read makes the next Load restore, and takes nothing.
+// that is held only after it has watched it stay unrenewed for as long as the lock says it is valid. It takes a
+// term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
+// terms. While it waits it calls waiting, which may bring the state closer to the log's end. A read of the lock
+// whose floor is past where a call of Load started reading since the last read makes the next Load restore, and
+// takes nothing.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var seen, waitingFor string
 	var since time.Time
@@ -71,7 +73,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
 		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
 			sent := time.Now()
-			mine := &kitvapb.Lock{Holder: l.id, Term: held.Term + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor}
+			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor}
 			newTag, err := l.writeLock(ctx, mine, tag)
 			if err == nil {
 				l.mu.Lock()

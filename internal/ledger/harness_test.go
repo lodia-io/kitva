@@ -242,12 +242,35 @@ type shared struct {
 	*bucket.Memory
 	mu     sync.Mutex
 	broken []string
+	landed func(op, key string)
 }
 
 func newShared() *shared {
 	s := &shared{Memory: bucket.NewMemory()}
-	s.Before = s.check
+	s.Before, s.After = s.check, s.after
 	return s
+}
+
+func (s *shared) onLanded(f func(op, key string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.landed = f
+}
+
+func (s *shared) after(op, key string) error {
+	s.mu.Lock()
+	f := s.landed
+	s.mu.Unlock()
+	if f != nil {
+		f(op, key)
+	}
+	return nil
+}
+
+func (s *shared) breaks(format string, args ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broken = append(s.broken, fmt.Sprintf(format, args...))
 }
 
 func (s *shared) lockOf(prefix string) *kitvapb.Lock {
@@ -263,6 +286,10 @@ func (s *shared) check(op, keys string) error {
 		return nil
 	}
 	for k := range strings.SplitSeq(keys, ",") {
+		if i := strings.LastIndex(k, "pins/"); i >= 0 {
+			s.checkPin(k[:i], k)
+			continue
+		}
 		i := strings.LastIndex(k, "log/")
 		if i < 0 {
 			continue
@@ -270,12 +297,26 @@ func (s *shared) check(op, keys string) error {
 		prefix := k[:i]
 		n, _ := index(k)
 		if floor := s.lockOf(prefix).Floor; n > floor {
-			s.mu.Lock()
-			s.broken = append(s.broken, fmt.Sprintf("%s deleted while %slock carries floor %d", k, prefix, floor))
-			s.mu.Unlock()
+			s.breaks("%s deleted while %slock carries floor %d", k, prefix, floor)
 		}
 	}
 	return nil
+}
+
+func (s *shared) checkPin(parent, pin string) {
+	keys, _ := s.List(context.Background(), "", "")
+	for _, k := range keys {
+		child, ok := strings.CutSuffix(k, "root")
+		if !ok || pinKey(parent, child) != pin {
+			continue
+		}
+		data, _, _ := s.Get(context.Background(), k)
+		root := &kitvapb.Root{}
+		_ = protojson.Unmarshal(data, root)
+		if floor := s.lockOf(child).Floor; floor < root.Through {
+			s.breaks("%s deleted while %slock carries floor %d, below through %d", pin, child, floor, root.Through)
+		}
+	}
 }
 
 type harness struct {
@@ -301,8 +342,13 @@ func testLog() *slog.Logger {
 
 func (h *harness) open() (*Ledger, *wire) {
 	h.t.Helper()
+	return h.openAt("t/")
+}
+
+func (h *harness) openAt(prefix string) (*Ledger, *wire) {
+	h.t.Helper()
 	w := &wire{Bucket: h.mem}
-	l, err := Open(h.ctx, Config{Bucket: w, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	l, err := Open(h.ctx, Config{Bucket: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
 	if err != nil {
 		h.t.Fatal(err)
 	}
