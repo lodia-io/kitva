@@ -293,15 +293,14 @@ func (s *shared) check(op, keys string) error {
 		return nil
 	}
 	for k := range strings.SplitSeq(keys, ",") {
-		if i := strings.LastIndex(k, "pins/"); i >= 0 {
-			s.checkPin(k[:i], k)
+		if parent, _, ok := strings.CutLast(k, "pins/"); ok {
+			s.checkPin(parent, k)
 			continue
 		}
-		i := strings.LastIndex(k, "log/")
-		if i < 0 {
+		prefix, _, ok := strings.CutLast(k, "log/")
+		if !ok {
 			continue
 		}
-		prefix := k[:i]
 		n, _ := index(k)
 		if floor := s.lockOf(prefix).Floor; n > floor {
 			s.breaks("%s deleted while %slock carries floor %d", k, prefix, floor)
