@@ -51,7 +51,7 @@ The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.g
 | 19. `Fork`'s check removed | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 20. `Fork` comparing the floor with `through` | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 21. `Fork` going on with a source that has no lock | `TestAForkOfASourceWithoutALockFails` |
-| 22. A branch's checkpoint that deletes no pin | `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
+| 22. A branch's checkpoint that deletes no pin | `TestABranchSharesNothingItWrites`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
 | 22b. A branch that deletes its pin before it has a checkpoint of its own | `TestABranchKeepsItsPinUntilItHasACheckpoint` |
 | 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadMeetsAGapServes` |
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
