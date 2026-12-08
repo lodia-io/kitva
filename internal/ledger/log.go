@@ -30,7 +30,7 @@ func (l *Ledger) Load(ctx context.Context, state State) error {
 }
 
 // start restores the newest checkpoint if Load must, and notes where this call starts reading, which the next
-// read of the lock checks against its floor.
+// read of the lock that succeeds, or Begin, checks against the lock's floor.
 func (l *Ledger) start(ctx context.Context, state State) error {
 	if !l.restored || l.again {
 		if err := l.restore(ctx, state); err != nil {

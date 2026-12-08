@@ -6,8 +6,8 @@
 // has been replaced. A create that lands late can still put a segment back at an index a collection deleted, so
 // a collection first raises the lock's floor to what it deletes, a term's first segment is never collected, a
 // new writer confirms its first segment with a renewal before it serves, and a reader whose pass started below
-// the floor starts over. So every index that an answer, an acknowledgement or a start rests on holds one value
-// for good. The lock also keeps a second writer from trying while the first is alive, and bounds how long the
+// the floor starts over. So no answer, acknowledgement or start rests on any value at an index but the first one
+// written there. The lock also keeps a second writer from trying while the first is alive, and bounds how long the
 // first may answer reads after it has stopped renewing.
 package ledger
 

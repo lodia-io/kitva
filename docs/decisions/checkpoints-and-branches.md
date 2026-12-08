@@ -13,7 +13,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   The two newest checkpoints are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start.
   Everything older is deleted after each checkpoint, 100 objects to a request, but each term's first segment, which an earlier writer's late create must still meet; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
 - **Nothing is deleted before the lock carries a floor at or above it.**
-  A collection asks the renewals for the older checkpoint's index as the lock's floor, waits until a renewal that carries it has taken effect, and only then lists the pins and deletes, so a writer that was replaced deletes nothing ([the lock](the-lock.md)).
+  A collection asks the renewals for the older checkpoint's index as the lock's floor, waits until a renewal that carries it has taken effect, unless the lock carries it already, and only then lists the pins and deletes, so a writer that was replaced deletes nothing above the floor its lock already carried ([the lock](the-lock.md)).
   One collection runs at a time, after its checkpoint is written; the next checkpoint does not wait for it, and `POST /checkpoint` answers once it is over.
 - **A branch is a prefix whose `root` object names its source**: `{parent, checkpoint, through}`, the source's newest checkpoint and the last segment of its log.
   It starts from that checkpoint and the source's segments up to `through`, read in place, and writes its own log from `through + 1` under its own prefix.

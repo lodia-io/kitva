@@ -72,9 +72,9 @@ var (
 
 // Collect deletes what no start needs any more: all but the two newest checkpoints, and the log up to the older of
 // them, except what a branch has pinned and the terms' first segments. It deletes only once the lock carries a
-// floor at or above what it deletes, so it waits for a renewal; a branch that has a checkpoint of its own raises
-// its floor to through the same way before it deletes its pin in the source. One collection runs at a time; it
-// returns once the ledger is fenced or stopped or ctx ends.
+// floor at or above what it deletes, so it waits for a renewal unless the lock carries it already; a branch that
+// has a checkpoint of its own raises its floor to through the same way before it deletes its pin in the source. One
+// collection runs at a time; it returns once the ledger is fenced or stopped or ctx ends.
 func (l *Ledger) Collect(ctx context.Context) error {
 	l.mu.Lock()
 	begun := l.done != nil

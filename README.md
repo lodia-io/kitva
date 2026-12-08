@@ -14,7 +14,7 @@ It has no TLS, no followers and no `RangeStream`, a checkpoint is built in memor
   A branch is a prefix that names its source, a checkpoint and a segment of it, and reads them in place.
 - **A second writer beside a living one never writes.**
   The log is a row of segments, each created with `If-None-Match: *` at the next index, so a writer whose next index is taken has been replaced.
-  A takeover is itself a write to the log, and a lock renewed with `If-Match` keeps a second writer from trying and carries the floor that every collection raises before it deletes, so that every index that an answer, an acknowledgement or a start rests on holds one value for good.
+  A takeover is itself a write to the log, and a lock renewed with `If-Match` keeps a second writer from trying and carries the floor that every collection raises before it deletes, so that no answer, acknowledgement or start rests on any value at an index but the first one written there.
 
 ## What it is not
 
