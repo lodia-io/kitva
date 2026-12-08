@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -65,9 +66,25 @@ func counter(t *testing.T, c *clientv3.Client) (int, int64) {
 	return n, got.Kvs[0].ModRevision
 }
 
+type stamped struct {
+	journal.Journal
+	key  string
+	sent atomic.Pointer[time.Time]
+}
+
+func (s *stamped) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	sent := time.Now()
+	newTag, err := s.Journal.Replace(ctx, key, data, tag)
+	if err == nil && key == s.key {
+		s.sent.Store(&sent)
+	}
+	return newTag, err
+}
+
 func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 	mem := testBucket(t)
-	a := startNode(t, mem, "t/", nil)
+	renewals := &stamped{Journal: mem, key: "t/lock"}
+	a := startNode(t, renewals, "t/", nil)
 	a.waitServing(t)
 	b := startNode(t, mem, "t/", nil)
 	var rev int64
@@ -85,11 +102,10 @@ func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 		t.Fatalf("the log's writers: %v", got)
 	}
 
-	killed := time.Now()
 	a.Kill()
 	b.waitServing(t)
-	if took := time.Since(killed); took < testTTL-testTTL/12 {
-		t.Fatalf("the second node took over %v after the first died, before the lock ran out", took)
+	if took := time.Since(*renewals.sent.Load()); took < testTTL {
+		t.Fatalf("the second node took over %v after the first sent its last renewal, before the lock ran out", took)
 	}
 	n, at := counter(t, b.client)
 	if n != 30 || at != rev {

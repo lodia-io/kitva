@@ -171,6 +171,9 @@ func TestTheProbeFindsEachBrokenRule(t *testing.T) {
 				return r.Journal.Replace(ctx, key, data, tag)
 			}
 		}},
+		{"a delete answered refused", func(r *rogue) {
+			r.onDelete = func(context.Context, ...string) error { return journal.ErrRefused }
+		}},
 		{"a replace under a tag the object no longer has applied though refused", func(r *rogue) {
 			r.onReplace = appliedThoughRefused(r, func(key, tag string) bool { return strings.HasSuffix(key, "objects/a") && tag != `"0"` })
 		}},

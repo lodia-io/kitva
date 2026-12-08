@@ -38,7 +38,7 @@ func TestAStaleCreateCannotRecreateACollectedSegment(t *testing.T) {
 
 		cut.open()
 		err := <-acked
-		data, _, gerr := h.mem.Get(context.Background(), key("t/", "log", 3))
+		data, gerr := h.mem.Read(context.Background(), "t/", 3)
 		segment := &kitvapb.Segment{}
 		_ = proto.Unmarshal(data, segment)
 		t.Logf("A's Append answered %v; log/3 now %v, writer %q (A is %q, B is %q)", err, gerr, segment.Writer, a.ID(), b.ID())

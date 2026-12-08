@@ -29,10 +29,14 @@ var (
 //  5. Delete and Trim of something absent MUST succeed, and MUST report anything they failed to delete.
 //  6. A delete reopens its key or index: a later Create or Append there MAY succeed. The caller guards against it.
 //  7. Tags MUST NOT be empty, are opaque, and are passed back byte for byte. Other bytes MUST give another tag; the
-//     same bytes MAY keep it. A caller MUST take an empty tag, from a write or from Get, as an answer not known.
-//  8. List returns, in any order, every object directly under dir, a prefix that ends in a slash, whose create was
-//     answered or that a read returned before the call, and none whose delete was answered. Kitva lists only
-//     directories with no deeper levels, so a journal MAY list one level or all.
+//     same bytes MAY keep it. The tag a Create or a Replace returns MUST be one Replace accepts until another write
+//     lands, as the tag of Get is. Kitva's probe reports an empty tag as this rule broken; its ledger takes one,
+//     from a write or from Get, as an answer not known.
+//  8. List returns, in any order, the objects directly under dir, a prefix that ends in a slash, as reads during the
+//     call would find them: an object whose create was answered, or that a read returned, before the call MUST be
+//     listed unless a delete of it was sent since, and one whose delete was answered before the call MUST NOT be
+//     unless a create of it was sent since. Kitva lists only directories with no deeper levels, so a journal MAY
+//     list one level or all.
 //  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
 //     writes never both succeed against the same state, and a write answered is seen by every later call from any
 //     process.

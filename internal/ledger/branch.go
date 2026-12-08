@@ -65,8 +65,8 @@ func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvap
 
 // end returns the last index of log above c that is present with every index between c and it, or c: it reads
 // c + 1, c + 2, c + 4, … until one is absent, then searches between the last present and that one. Above the
-// newest checkpoint the log has no holes, since the floor is below it, and a collection that raises the floor
-// meanwhile fails the fork at its check of the floor.
+// newest checkpoint the log has no holes, since the floor is at or below it, and a collection that raises the floor
+// above it meanwhile fails the fork at its check of the floor.
 func end(ctx context.Context, j journal.Journal, log string, c uint64) (uint64, error) {
 	present, absent := c, uint64(0)
 	for step := uint64(1); absent == 0; step *= 2 {

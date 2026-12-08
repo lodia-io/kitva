@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kitva.io/kitva/internal/journals/mem"
+	"go.kitva.io/kitva/internal/kitvapb"
 )
 
 func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
@@ -349,6 +350,66 @@ func TestABranchWhoseSourceLacksAnIndexThroughThroughDoesNotServe(t *testing.T) 
 		t.Logf("root %v; the source's log %v; the branch's floor %d; Load: %v; Begin: %v; the branch at %d: %s", root, h.mem.Indexes("t/"), h.mem.lockOf("x/").Floor, loaded, begun, x.Loaded(), state)
 		if loaded == nil || begun == nil {
 			t.Errorf("the branch's node goes on though its source lacks index 3, at or below through %d: Load %v, Begin %v", root.Through, loaded, begun)
+		}
+	})
+}
+
+func TestACollectionThatCannotReadAPinDeletesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		_, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+		aw.on("get", "t/pins/x", fail, every)
+		h.must(a.Checkpoint(h.ctx, 3, &kitvapb.CheckpointHeader{Revision: 3}, nil, 0, 0))
+		first := a.Collect(h.ctx)
+		h.must(a.Append(h.ctx, txn(4)))
+		h.must(a.Checkpoint(h.ctx, 4, &kitvapb.CheckpointHeader{Revision: 4}, nil, 0, 0))
+		second := a.Collect(h.ctx)
+
+		x, _ := h.openAt("x/")
+		state := &recorded{}
+		loaded := x.Load(h.ctx, state)
+		checkpoints, log := h.list("t/checkpoint/"), h.mem.Indexes("t/")
+		t.Logf("the collections: %v, %v; the source's checkpoints %v and log %v; the branch's Load: %v, %s", first, second, checkpoints, log, loaded, state)
+		if first == nil || second == nil {
+			t.Errorf("a collection went on without reading the pin: %v, %v", first, second)
+		}
+		if len(checkpoints) != 3 || !slices.Equal(log, []uint64{1, 2, 3, 4}) {
+			t.Errorf("the source holds checkpoints %v and log %v after collections that could not read the pin, want all three and [1 2 3 4]", checkpoints, log)
+		}
+		if loaded != nil || !state.has(3) {
+			t.Errorf("the branch lost its source to a collection that could not read its pin: Load %v, %s", loaded, state)
+		}
+	})
+}
+
+func TestAForkThatCannotReadItsSourcesLogFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		h.must(a.Append(h.ctx, txn(4)))
+		fw := &wire{Journal: h.mem}
+		fw.on("read", key("t/", "log", 4), fail)
+		root, err := Fork(h.ctx, fw, "t/", "x/")
+		t.Logf("Fork with its read of 4 failing: %v, %v; pins %v", root, err, h.list("t/pins/"))
+		if err == nil {
+			t.Errorf("Fork took a read that failed for the end of its source: through %d, and the source's log ends at 4", root.Through)
+		}
+		if pins := h.list("t/pins/"); len(pins) != 0 {
+			t.Errorf("Fork pinned %v though it could not find its source's end", pins)
 		}
 	})
 }
