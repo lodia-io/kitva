@@ -72,9 +72,9 @@ var (
 
 // Collect deletes what no start needs any more: all but the two newest checkpoints, and the log up to the older of
 // them, except what a branch has pinned and the terms' first segments. It deletes only once the lock carries a
-// floor at or above what it deletes, so it waits for a renewal; a branch raises its floor to through the same way
-// before it deletes its pin in the source. One collection runs at a time; it returns once the ledger is fenced or
-// stopped or ctx ends.
+// floor at or above what it deletes, so it waits for a renewal; a branch that has a checkpoint of its own raises
+// its floor to through the same way before it deletes its pin in the source. One collection runs at a time; it
+// returns once the ledger is fenced or stopped or ctx ends.
 func (l *Ledger) Collect(ctx context.Context) error {
 	l.mu.Lock()
 	begun := l.done != nil
@@ -84,7 +84,11 @@ func (l *Ledger) Collect(ctx context.Context) error {
 	}
 	l.collecting.Lock()
 	defer l.collecting.Unlock()
-	if l.root != nil {
+	checkpoints, err := l.Bucket.List(ctx, l.Prefix+"checkpoint/", "")
+	if err != nil {
+		return err
+	}
+	if l.root != nil && len(checkpoints) > 0 {
 		if err := l.raise(ctx, l.root.Through); err != nil {
 			return err
 		}
@@ -92,7 +96,7 @@ func (l *Ledger) Collect(ctx context.Context) error {
 			return err
 		}
 	}
-	return l.collect(ctx)
+	return l.collect(ctx, checkpoints)
 }
 
 // raise asks the renewals for floor and returns once the lock as last written carries it: a renewal sent before
@@ -120,11 +124,7 @@ func (l *Ledger) raise(ctx context.Context, floor uint64) error {
 	}
 }
 
-func (l *Ledger) collect(ctx context.Context) error {
-	checkpoints, err := l.Bucket.List(ctx, l.Prefix+"checkpoint/", "")
-	if err != nil {
-		return err
-	}
+func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 	if len(checkpoints) < 2 {
 		return nil
 	}

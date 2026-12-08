@@ -1,8 +1,10 @@
 package ledger
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
@@ -170,6 +172,48 @@ func TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints(t *testing.T
 		t.Logf("root %v; after the branch's checkpoint and two of the source's: pins %v, checkpoints %v", root, pins, checkpoints)
 		if len(pins) > 0 || len(checkpoints) > 0 && checkpoints[0] == key("t/", "checkpoint", 2) {
 			t.Errorf("the branch checkpointed and its pin still keeps the source's checkpoint 2")
+		}
+	})
+}
+
+func TestABranchKeepsItsPinUntilItHasACheckpoint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+		x, _ := h.openAt("x/")
+		h.must(x.Load(h.ctx, &recorded{}))
+		h.must(x.Acquire(h.ctx, func() {}))
+		h.must(x.Begin(h.ctx, &recorded{}))
+		h.must(x.Append(h.ctx, txn(10)))
+		h.must(x.Collect(h.ctx))
+		x.Release(h.ctx)
+		h.checkpoint(a, a.Loaded(), 3)
+		h.must(a.Append(h.ctx, txn(4)))
+		h.checkpoint(a, a.Loaded(), 4)
+		t.Logf("root %v; the branch collected with no checkpoint of its own, then the source twice: pins %v, the source %v, the branch's lock %v", root, h.list("t/pins/"), h.list("t/"), h.mem.lockOf("x/"))
+
+		y, _ := h.openAt("x/")
+		state := &recorded{}
+		ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+		defer cancel()
+		err = y.Load(ctx, state)
+		if err == nil {
+			err = y.Acquire(ctx, func() { _ = y.Load(ctx, state) })
+		}
+		if err == nil {
+			err = y.Begin(ctx, state)
+		}
+		t.Logf("the branch's next node: %v, %s", err, state)
+		if err != nil || !state.has(10) {
+			t.Errorf("the branch's next node cannot serve its write: %v, %s", err, state)
 		}
 	})
 }
