@@ -59,3 +59,10 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `List` over the socket is one message, so a listing past about 4 MiB, gRPC's default limit, is not known; Kitva lists small directories.
 - The reconnect backoff's cap of a second in `remote.Dial` has no test.
 - The kit cannot remove a cancelled write that lands after it has ended.
+
+## The example provider
+
+- A file replaced at its path under a running `journal-sqlite` is served under the identity taken at start, since `database/sql` may open its next connection to the new file.
+- A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, and a `Delete` or a `Trim` of more than 32,766 names answer not known.
+- The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
+- Its CI job has not run: the sync's cost on Linux, the runner's two cores and `modernc.org/sqlite` under the race detector there are untried.
