@@ -17,9 +17,10 @@ func pinKey(parent, child string) string {
 }
 
 // Fork makes child a branch of parent as the bucket holds it now: parent's newest checkpoint and the log after
-// it, none of it copied. A pin in parent keeps those objects until the branch has a checkpoint of its own. A
-// collection lists the pins only once the source's lock carries its floor, so Fork reads that lock after it pins:
-// a floor above the pinned checkpoint, or no lock and so no floor, fails the fork, and the pin stays.
+// it, none of it copied. A pin in parent keeps those objects until the branch has a checkpoint of its own, or until
+// another branch whose name flattens alike has one, since the two share the pin. A collection lists the pins only
+// once the source's lock carries its floor, so Fork reads that lock after it pins: a floor above the pinned
+// checkpoint, or no lock and so no floor, fails the fork, and the pin stays.
 func Fork(ctx context.Context, b bucket.Bucket, parent, child string) (*kitvapb.Root, error) {
 	root := &kitvapb.Root{Parent: parent}
 	checkpoints, err := b.List(ctx, parent+"checkpoint/", "")

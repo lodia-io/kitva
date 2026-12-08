@@ -21,6 +21,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 - **A pin keeps what a branch reads.**
   `pins/<branch>` in the source names the checkpoint and the segments the branch reads, and collection never deletes past it.
   The branch deletes the pin once it has a checkpoint of its own, and only after it raised its own floor to `through` the same way, so that a node of the branch still reading the source below `through` starts over from the branch's checkpoint.
+  Two branches whose names flatten alike share one pin, which the first of them to have a checkpoint deletes for both (below).
   `Fork` writes the pin, then reads the source's lock: a floor above the pinned checkpoint means a collection may have deleted what the pin names, and a source without a lock has no floor to check, so either fails the fork and leaves the pin behind.
 - **A branch's first writer takes a term above its source's**, the highest its reading of the log has seen, so a branch of a source that had a takeover begins.
 - **`kitva fork -from <prefix> -to <prefix>`** makes the branch, in a prefix that is empty.
@@ -41,7 +42,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 
 - **The pin's gap is closed.**
   The pin is written after the source's objects are listed, and a collection that runs between the two lists the pins only once its floor is in the lock, so either it sees the pin or `Fork` sees its floor.
-  How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key, so one branch's checkpoint deletes the other's pin, and the source may then collect what that branch still reads and the branch serve without writes the source acknowledged.
+  How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key, so one branch's checkpoint deletes the other's pin, and the source may then collect what that branch still reads: the branch may serve without writes the source acknowledged, and once the pinned checkpoint is collected it never starts again, so the writes it acknowledged itself are lost.
 - **Each term's first segment stays for good**: a few hundred bytes per takeover.
   S3 Express takes no `StartAfter` and `file://` reads its whole directory, so there every listing of `log/` reads them all.
 - **A checkpoint is built in memory and sent as one `PUT`**: a state of 1 GiB needs 1 GiB more for the moment, and S3's limit for one `PUT` is 5 GiB ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UploadingObjects.html)).
