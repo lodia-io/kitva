@@ -108,6 +108,41 @@ func TestATermStartIsKeptAfterARestartFromAHeader(t *testing.T) {
 	})
 }
 
+func TestATermStartAtTheCheckpointsIndexIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+
+		cut := aw.on("*", "*", hold, every)
+		acked := make(chan error, 1)
+		go func() { acked <- a.Append(h.ctx, txn(3)) }()
+
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+		h.checkpoint(b, b.Loaded(), 2)
+		b.Release(h.ctx)
+
+		c, _ := h.open()
+		h.must(c.Acquire(h.ctx, func() {}))
+		h.must(c.Begin(h.ctx, &recorded{}))
+		h.must(c.Append(h.ctx, txn(3)))
+		h.checkpoint(c, c.Loaded(), 3)
+		h.must(c.Append(h.ctx, txn(4)))
+		h.checkpoint(c, c.Loaded(), 4)
+		t.Logf("B checkpointed at its own term start 3; C restarted from it and collected: log %v", h.list("t/log/"))
+
+		cut.open()
+		if err := <-acked; err == nil {
+			t.Errorf("A acknowledged revision 3 at index 3, B's term start, which C collected after its restart")
+		}
+	})
+}
+
 func TestATermStartLearnedByFollowingIsKept(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)

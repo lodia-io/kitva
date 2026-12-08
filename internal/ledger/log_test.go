@@ -255,3 +255,34 @@ func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 		}
 	})
 }
+
+func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		take := sw.on("replace", "t/lock", hold)
+		taken := h.acquire(s, state)
+		<-take.reached
+
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		floor := h.mem.lockOf("t/").Floor
+		b.Release(h.ctx)
+		take.open()
+		h.must(<-taken)
+		atTake := s.Loaded()
+		err := s.Begin(h.ctx, state)
+		t.Logf("floor %d; S took the lock at %d; Begin: %v; its term start at %d: %s; log %v", floor, atTake, err, s.Loaded(), state, h.list("t/log/"))
+		if err != nil {
+			t.Errorf("S cannot begin after a take right after a refused one, its load stopped at a gap below the floor: %v", err)
+		}
+	})
+}
