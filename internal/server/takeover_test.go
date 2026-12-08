@@ -243,6 +243,18 @@ func TestAKillAtEveryBucketCall(t *testing.T) {
 			}
 			acked, rev = i, next
 		}
+		for !dead && a.Checkpoint(short(t)) != nil {
+			select {
+			case <-a.kill:
+				dead = true
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		select {
+		case <-a.kill:
+			dead = true
+		default:
+		}
 		if !dead {
 			t.Logf("the first node made %d bucket calls for the whole run", at-1)
 			return
@@ -408,6 +420,9 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		if rev, err = bump(t.Context(), a.client, rev, i); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for a.Checkpoint(short(t)) != nil {
+		time.Sleep(10 * time.Millisecond)
 	}
 	if n, _ := counter(t, x.client); n != 1000 {
 		t.Fatalf("the source's writes reached the branch: %d", n)
