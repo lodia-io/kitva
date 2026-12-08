@@ -1,7 +1,7 @@
 # Kitva is proved against etcd itself, with a bucket that fails on command, and by breaking it
 
-Decided 2026-12-07.
-The tests are built in `internal/server/*_test.go`; the mutants were run by hand on the draft and are not in the repository, and what else is not built yet is under Consequences.
+Decided 2026-12-07, changed 2026-12-08.
+The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.go`; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
 
@@ -10,12 +10,47 @@ The tests are built in `internal/server/*_test.go`; the mutants were run by hand
   Kitva implements `Txn`, `Range` and `Watch` as etcd defines them and does not match the shapes `kube-apiserver` sends today.
 - **A bucket in memory with S3's conditional semantics**, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
   Among the tests: a kill at every call to the bucket, through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
+- **The ledger's interleavings in `testing/synctest` bubbles.**
+  A wrapper of the bucket holds one ledger's call by operation and key, strands it to land later, or lets it land and loses its answer, while other ledgers run; the shared bucket checks on every delete that the lock's floor covers each segment, and a branch's floor `through` when its pin goes.
+  Each case of a writer replaced mid-call is a test: a create that lands after a collection, a collection by a writer that was replaced, a renewal held or lost while the floor rises, a successor paused in `Begin`, a standby that read a segment put back below the floor, and a branch read while its source collects.
 - **Linearizability across takeovers.**
   Six clients read and compare-and-set one key through five takeovers (two kills, two writers frozen and woken, one stop in order); porcupine checks the history, with unanswered operations allowed either outcome.
 - **Mutants.**
   Each property that carries safety is checked by breaking the code, one line at a time, and the break must fail a test: no term segment, a held lock taken at once, reads outside the lock's window, an answer before the upload, a renewal that writes the same bytes, a taken index ignored, a collection past the checkpoint, a replay without `prev_kv`, a progress answer one revision ahead, a lease's keys deleted in another order.
   A mutant that survives is named, not ignored.
   Ten of eleven failed a test when run by hand.
+- **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one, each fail a test under `-race`:
+
+| Mutant | The tests it fails |
+| --- | --- |
+| 1. A collected term start | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept` |
+| 2a. A header without the term starts: not written | `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 2b. A header without the term starts: not read by `restore` | `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 3a. No term start noted by `Load` | `TestATermStartLearnedByFollowingIsKept` |
+| 3b. No term start noted by `Begin` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 4. A delete before its renewal | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCollectorDeletesNothing`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestASuccessorPausedInBeginDoesNotServe`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 5. `collect` going on after any renewal that succeeds once it raised the floor | `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor` |
+| 6. A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend` |
+| 7. A retry that is not byte for byte | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend` |
+| 8a. A write of the lock that drops the floor: in `Acquire` | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 8b. A write of the lock that drops the floor: in a renewal | `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 8c. A write of the lock that drops the floor: in `Release` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 9. The pins listed before the renewal | `TestAForkRightAfterThePinsAreListedFails` |
+| 10. A branch that deletes its pin before it raises its floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
+| 11. `Begin` serving before its renewal | `TestASuccessorPausedInBeginDoesNotServe` |
+| 12. A pass kept below the floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 13. A check that covers only the last pass | `TestAStandbyRestoresPastARefillBeforeAFailedRead` |
+| 14. A node's first `Load` left unchecked | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillInItsFirstLoad` |
+| 15. A pass that read nothing left unchecked | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
+| 16. A take at the read that found the floor above | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
+| 17. `Begin`'s check removed | `TestATakeRightAfterARefusedOneRestoresInBegin` |
+| 18. `Begin` comparing the `loaded` its load reached | `TestATakeRightAfterARefusedOneRestoresInBegin` |
+| 19. `Fork`'s check removed | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
+| 20. `Fork` comparing the floor with `through` | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
+| 21. `Fork` going on with a source that has no lock | `TestAForkOfASourceWithoutALockFails` |
+| 22. A branch's checkpoint that deletes no pin | `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
+| 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadMeetsAGapServes` |
+| 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend` |
 
 ## Why
 
@@ -33,6 +68,7 @@ The tests are built in `internal/server/*_test.go`; the mutants were run by hand
 
 - **The mutants are not yet a harness in the repository, and one survives**: with the check of the highest term in the log removed, every test still passes.
   It guards liveness, since a writer that was replaced before it began would otherwise fence its replacer, and no test covers it.
+  The stale writer's mutants are patches that a script applies one at a time, kept outside the repository until they run every night.
 - **Not built yet, in this order**:
   1. etcd's [robustness tests](https://github.com/etcd-io/etcd/tree/v3.7.0/tests/robustness) against Kitva's binary, which drive etcd's own process management and need an adapter;
   2. Kubernetes' storage tests, `k8s.io/apiserver/pkg/storage/testing`, the suite the etcd3 store itself runs;
@@ -45,4 +81,9 @@ The tests are built in `internal/server/*_test.go`; the mutants were run by hand
 - `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcd`; `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`.
 - `internal/server/takeover_test.go` — the takeover, kill, checkpoint and branch tests; `internal/server/harness_test.go` — nodes that start, stop and die, and the bucket's faults.
 - `internal/bucket/memory.go` — the bucket in memory, with `Before` and `After` hooks that fail a call or lose its answer.
+- `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared bucket's check of the floor.
+- `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestAStaleCollectorDeletesNothing`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`.
+- `internal/ledger/lock_test.go` — `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`.
+- `internal/ledger/log_test.go` — `TestASuccessorPausedInBeginDoesNotServe`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`.
+- `internal/ledger/branch_test.go` — `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkOfASourceWithoutALockFails`, `TestABranchOfASourceWithATakeoverBegins`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`.
 - `lab/` — the scenarios against a real `kube-apiserver`, a kubelet and a bucket.

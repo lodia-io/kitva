@@ -1,10 +1,14 @@
 // Package ledger keeps Kitva's state in a bucket: a log of segments, checkpoints, and the lock that says who
-// may try to write.
+// may try to write and carries the floor of what has been collected.
 //
-// Safety rests on the log alone: a segment's key is its index, every segment is created with a conditional
-// write, and a writer creates them strictly one after another. So each index holds one value for good, and a
-// writer whose next index is taken has been replaced. The lock only keeps a second writer from trying while the
-// first is alive, and bounds how long the first may answer reads after it has stopped renewing.
+// Safety rests on the log and the lock's floor. A segment's key is its index, every segment is created with a
+// conditional write, and a writer creates them strictly one after another, so a writer whose next index is taken
+// has been replaced. A create that lands late can still put a segment back at an index a collection deleted, so
+// a collection first raises the lock's floor to what it deletes, a term's first segment is never collected, a
+// new writer confirms its first segment with a renewal before it serves, and a reader whose pass started below
+// the floor starts over. So every index anyone reads holds one value for good. The lock also keeps a second
+// writer from trying while the first is alive, and bounds how long the first may answer reads after it has
+// stopped renewing.
 package ledger
 
 import (
