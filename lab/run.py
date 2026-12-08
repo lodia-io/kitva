@@ -264,7 +264,9 @@ def bucket_list_file(prefix):
     finally:
         sh("docker", "rm", "-f", name, check=False)
     if copied.returncode != 0:
-        return []
+        if b"Could not find the file" in copied.stderr:
+            return []
+        raise RuntimeError(f"docker cp of the journal's volume failed: {copied.stderr.decode(errors='replace')}")
     parent = base.rpartition("/")[0]
     with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as tar:
         return [((parent + "/" if parent else "") + m.name, m.size) for m in tar.getmembers() if m.isfile()]
