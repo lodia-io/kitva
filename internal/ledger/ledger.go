@@ -1,15 +1,15 @@
-// Package ledger keeps Kitva's state in a bucket: a log of segments, checkpoints, and the lock that says who
+// Package ledger keeps Kitva's state in a journal: a log of segments, checkpoints, and the lock that says who
 // may try to write and carries the floor of what has been collected.
 //
-// Safety rests on the log and the lock's floor. A segment's key is its index, every segment is created with a
-// conditional write, and a writer creates them strictly one after another, so a writer whose next index is taken
-// has been replaced. A create that lands late can still put a segment back at an index a collection deleted, so
-// a collection first raises the lock's floor to what it deletes, a term's first segment is never collected, a
-// new writer confirms its first segment with a renewal before it serves, and a reader whose pass started below
-// the floor starts over. So no answer, acknowledgement or start rests on any value at an index but the first one
-// written there, except on two branches whose names flatten alike, which share one pin. The lock also keeps a
-// second writer from trying while the first is alive, and bounds how long the first may answer reads after it has
-// stopped renewing.
+// Safety rests on the log and the lock's floor. A segment is the journal's entry at its index, every segment is
+// appended only if its index is absent, and a writer appends them strictly one after another, so a writer whose
+// next index is taken has been replaced. An append that lands late can still put a segment back at an index a
+// collection trimmed, so a collection first raises the lock's floor to what it trims, a term's first segment is
+// never collected, a new writer confirms its first segment with a renewal before it serves, and a reader whose
+// pass started below the floor starts over. So no answer, acknowledgement or start rests on any value at an index
+// but the first one written there, except on two branches whose names flatten alike, which share one pin. The lock
+// also keeps a second writer from trying while the first is alive, and bounds how long the first may answer reads
+// after it has stopped renewing.
 package ledger
 
 import (
@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,13 +30,13 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"go.kitva.io/kitva/internal/bucket"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
 var ErrFenced = errors.New("ledger: another writer has taken the log")
 
-// State is what a ledger loads a bucket's content into.
+// State is what a ledger loads a journal's content into.
 type State interface {
 	// Restore replaces the state with a checkpoint's.
 	Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue)
@@ -44,8 +45,8 @@ type State interface {
 }
 
 type Config struct {
-	Bucket bucket.Bucket
-	// Prefix ends with a slash.
+	Journal journal.Journal
+	// Prefix ends with a slash; it names the ledger's log, and its objects start with it.
 	Prefix string
 	// TTL is how long a lock stays valid after its last renewal; Renew is how often it is renewed.
 	TTL, Renew time.Duration
@@ -79,6 +80,8 @@ type Ledger struct {
 	// want is the floor a collection asks the renewals for; renewed is closed and replaced at each renewal.
 	want    uint64
 	renewed chan struct{}
+	// collected is how far this writer's collections finished, which the next renewal writes into the lock.
+	collected uint64
 
 	collecting sync.Mutex
 
@@ -96,7 +99,7 @@ func index(key string) (uint64, error) {
 	return strconv.ParseUint(key[strings.LastIndexByte(key, '/')+1:], 10, 64)
 }
 
-// Open checks that the bucket refuses what it must refuse and reads the prefix's root, if it is a branch.
+// Open checks that the journal keeps the rules of its contract and reads the prefix's root, if it is a branch.
 func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
@@ -113,26 +116,10 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 		if err := protojson.Unmarshal(data, l.root); err != nil {
 			return nil, fmt.Errorf("ledger: root: %w", err)
 		}
-	case !errors.Is(err, bucket.ErrNotFound):
+	case !errors.Is(err, journal.ErrNotFound):
 		return nil, err
 	}
 	return l, nil
-}
-
-// probe proves that the bucket enforces both conditions: one that ignores them would let two writers in.
-func (l *Ledger) probe(ctx context.Context) error {
-	k := l.Prefix + "probe/" + l.id
-	defer func() { _ = l.Bucket.Delete(context.WithoutCancel(ctx), k) }()
-	if _, err := l.Bucket.PutIfAbsent(ctx, k, []byte("1")); err != nil {
-		return fmt.Errorf("ledger: probe: %w", err)
-	}
-	if _, err := l.Bucket.PutIfAbsent(ctx, k, []byte("2")); !errors.Is(err, bucket.ErrPrecondition) {
-		return fmt.Errorf("ledger: the bucket let an existing object be created again (%w)", err)
-	}
-	if _, err := l.Bucket.PutIfMatch(ctx, k, []byte("3"), `"0"`); !errors.Is(err, bucket.ErrPrecondition) {
-		return fmt.Errorf("ledger: the bucket let an object be replaced under a tag it does not have (%w)", err)
-	}
-	return nil
 }
 
 func (l *Ledger) ID() string     { return l.id }
@@ -154,10 +141,10 @@ func (l *Ledger) fenced(why string) {
 func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, error)) (T, error) {
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
 		v, err := read()
-		if err == nil || errors.Is(err, bucket.ErrNotFound) {
+		if err == nil || errors.Is(err, journal.ErrNotFound) {
 			return v, err
 		}
-		l.Log.WarnContext(ctx, "the bucket cannot be read", "key", key, "err", err)
+		l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
 		select {
 		case <-ctx.Done():
 			return v, ctx.Err()
@@ -168,11 +155,22 @@ func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, er
 
 func (l *Ledger) get(ctx context.Context, key string) ([]byte, error) {
 	return retry(ctx, l, key, func() ([]byte, error) {
-		data, _, err := l.Bucket.Get(ctx, key)
+		data, _, err := l.Journal.Get(ctx, key)
 		return data, err
 	})
 }
 
-func (l *Ledger) list(ctx context.Context, prefix, after string) ([]string, error) {
-	return retry(ctx, l, prefix, func() ([]string, error) { return l.Bucket.List(ctx, prefix, after) })
+func (l *Ledger) read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	return retry(ctx, l, key(log, "log", index), func() ([]byte, error) { return l.Journal.Read(ctx, log, index) })
+}
+
+func (l *Ledger) list(ctx context.Context, dir string) ([]string, error) {
+	return retry(ctx, l, dir, func() ([]string, error) { return list(ctx, l.Journal, dir) })
+}
+
+// list returns the keys under dir in order: a journal lists them in any.
+func list(ctx context.Context, j journal.Journal, dir string) ([]string, error) {
+	keys, err := j.List(ctx, dir)
+	slices.Sort(keys)
+	return keys, err
 }

@@ -15,13 +15,13 @@ import (
 	"google.golang.org/protobuf/encoding/protodelim"
 	"google.golang.org/protobuf/proto"
 
-	"go.kitva.io/kitva/internal/bucket"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
-// Load brings the state up to the end of the log as the bucket holds it now: the newest checkpoint on the
+// Load brings the state up to the end of the log as the journal holds it now: the newest checkpoint on the
 // first call, and again once the lock's floor has passed where a call started reading, then every segment after
-// it.
+// it up to the first index that is absent.
 func (l *Ledger) Load(ctx context.Context, state State) error {
 	if err := l.start(ctx, state); err != nil {
 		return err
@@ -42,65 +42,53 @@ func (l *Ledger) start(ctx context.Context, state State) error {
 	return nil
 }
 
+// follow reads the log by index: the next one alone, then windows that double up to 64, 16 reads in flight, each
+// applied in order up to its first absent index. A branch reads its source's log up to through, in windows that
+// end there, since the source writes on past it.
 func (l *Ledger) follow(ctx context.Context, state State) error {
-	for {
-		prefix := l.Prefix
-		if l.root != nil && l.loaded.Load() < l.root.Through {
-			prefix = l.root.Parent
+	for n := uint64(1); ; n = min(2*n, 64) {
+		next := l.loaded.Load() + 1
+		log, count := l.Prefix, n
+		if l.root != nil && next <= l.root.Through {
+			log, count = l.root.Parent, min(n, l.root.Through-next+1)
 		}
-		keys, err := l.list(ctx, prefix+"log/", key(prefix, "log", l.loaded.Load()))
-		if err != nil {
+		segments := make([]*kitvapb.Segment, count)
+		sizes := make([]int, count)
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(16)
+		for i := range segments {
+			g.Go(func() error {
+				data, err := l.read(gctx, log, next+uint64(i))
+				if errors.Is(err, journal.ErrNotFound) {
+					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("ledger: %s: %w", key(log, "log", next+uint64(i)), err)
+				}
+				segments[i], sizes[i] = &kitvapb.Segment{}, len(data)
+				return proto.Unmarshal(data, segments[i])
+			})
+		}
+		if err := g.Wait(); err != nil {
 			return err
 		}
-		if prefix != l.Prefix {
-			for i, k := range keys {
-				if n, _ := index(k); n > l.root.Through {
-					keys = keys[:i]
-					break
+		for i, segment := range segments {
+			if segment == nil {
+				if log != l.Prefix {
+					return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
 				}
+				return nil
 			}
-			if len(keys) == 0 {
-				return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
+			state.Replay(segment)
+			l.seen = max(l.seen, segment.Term)
+			l.loaded.Add(1)
+			if records := segment.Records; len(records) > 0 && records[0].GetTermStart() != nil {
+				l.mu.Lock()
+				l.starts[l.loaded.Load()] = true
+				l.mu.Unlock()
 			}
-		}
-		if len(keys) == 0 {
-			return nil
-		}
-		for len(keys) > 0 {
-			n := min(len(keys), 64)
-			segments := make([]*kitvapb.Segment, n)
-			sizes := make([]int, n)
-			g, gctx := errgroup.WithContext(ctx)
-			g.SetLimit(16)
-			for i, k := range keys[:n] {
-				g.Go(func() error {
-					data, err := l.get(gctx, k)
-					if err != nil {
-						return fmt.Errorf("ledger: %s: %w", k, err)
-					}
-					segments[i], sizes[i] = &kitvapb.Segment{}, len(data)
-					return proto.Unmarshal(data, segments[i])
-				})
-			}
-			if err := g.Wait(); err != nil {
-				return err
-			}
-			for i, segment := range segments {
-				if n, err := index(keys[i]); err != nil || n != l.loaded.Load()+1 {
-					return fmt.Errorf("ledger: the log has %s where segment %d should be", keys[i], l.loaded.Load()+1)
-				}
-				state.Replay(segment)
-				l.seen = max(l.seen, segment.Term)
-				l.loaded.Add(1)
-				if records := segment.Records; len(records) > 0 && records[0].GetTermStart() != nil {
-					l.mu.Lock()
-					l.starts[l.loaded.Load()] = true
-					l.mu.Unlock()
-				}
-				l.sinceCkptN++
-				l.sinceCkptB += sizes[i]
-			}
-			keys = keys[n:]
+			l.sinceCkptN++
+			l.sinceCkptB += sizes[i]
 		}
 	}
 }
@@ -115,7 +103,7 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		l.mu.Unlock()
 		l.Log.InfoContext(ctx, "the lock's floor passed what this node read; it drops its state and restores again")
 	}
-	keys, err := l.list(ctx, l.Prefix+"checkpoint/", "")
+	keys, err := l.list(ctx, l.Prefix+"checkpoint/")
 	if err != nil {
 		return err
 	}
@@ -220,19 +208,20 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 
 var errTaken = errors.New("ledger: the index is taken")
 
-// Append writes the next segment and returns once the bucket holds it. ErrFenced means another writer's
+// Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
 // segment is there instead, and this ledger must not be used again.
 func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	data, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
 	if err != nil {
 		return err
 	}
-	k := key(l.Prefix, "log", l.loaded.Load()+1)
+	n := l.loaded.Load() + 1
+	k := key(l.Prefix, "log", n)
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
-		_, err := l.Bucket.PutIfAbsent(ctx, k, data)
-		if errors.Is(err, bucket.ErrPrecondition) {
+		err := l.Journal.Append(ctx, l.Prefix, n, data)
+		if errors.Is(err, journal.ErrRefused) {
 			var got []byte
-			if got, _, err = l.Bucket.Get(ctx, k); err == nil {
+			if got, err = l.Journal.Read(ctx, l.Prefix, n); err == nil {
 				if !bytes.Equal(got, data) {
 					if l.done == nil {
 						return errTaken

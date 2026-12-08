@@ -1,0 +1,61 @@
+// Package journal is what Kitva asks of a store: objects, each a whole value under a key, and logs of entries
+// addressed by a log's name and an index.
+package journal
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrNotFound = errors.New("journal: no such object or entry")
+	ErrRefused  = errors.New("journal: the store refused the condition")
+)
+
+// Journal holds Kitva's objects and logs. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
+//
+//  1. Outcomes. A call that returns nil MUST have taken effect. A call MUST return ErrRefused only when the store
+//     evaluated the call's condition against committed state and it did not hold. Get and Read MUST return
+//     ErrNotFound only when the store answered that the key or index is absent from committed state, and other
+//     calls MUST NOT return it. Any other error means the outcome is not known: the write MAY still take effect,
+//     later.
+//  2. A journal MUST NOT report an answer that is not known as refused or as not found. A conflict (409), a server
+//     error (5xx), a throttle (429), a timeout, a cancelled call, a dropped connection and a 404 that does not name
+//     the key, a missing bucket's or a gateway's, are not known. A journal maps its store's answers by status and
+//     code, never by class.
+//  3. A refusal MAY be the caller's own write, from an attempt whose answer was lost; the caller settles every
+//     refusal by reading.
+//  4. Replace of a missing key MUST be refused.
+//  5. Delete and Trim of something absent MUST succeed, and MUST report anything they failed to delete.
+//  6. A delete reopens its key or index: a later Create or Append there MAY succeed. The caller guards against it.
+//  7. Tags MUST NOT be empty, are opaque, and are passed back byte for byte. Other bytes MUST give another tag; the
+//     same bytes MAY keep it. A caller MUST take an empty tag, from a write or from Get, as an answer not known.
+//  8. List returns, in any order, every object directly under dir, a prefix that ends in a slash, whose create was
+//     answered before the call, and none whose delete was. Kitva lists only directories with no deeper levels, so a
+//     journal MAY list one level or all.
+//  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
+//     writes never both succeed against the same state, and a write answered is seen by every later call from any
+//     process.
+//  10. Every write MUST be durable, within the failure domain the journal states, once any call has observed it,
+//     answered or returned by a read. A store that can show a commit before it is durable, asynchronous replication
+//     with failover, lifecycle expiry and last-writer-wins replication are outside this contract.
+//  11. Objects and entries are apart. Kitva names no object under <log>log/ for any log it writes, so a journal MAY
+//     keep a log's entries there; an entry is reached only through Append, Read and Trim, and MUST NOT appear in a
+//     List of a directory Kitva lists. A log's indexes are independent of other logs'.
+//  12. Every call MUST be safe from many goroutines and processes at once.
+type Journal interface {
+	// Get returns an object and the tag Replace names.
+	Get(ctx context.Context, key string) (data []byte, tag string, err error)
+	// Create writes an object only if its key is absent.
+	Create(ctx context.Context, key string, data []byte) (tag string, err error)
+	// Replace writes an object only if it has the tag.
+	Replace(ctx context.Context, key string, data []byte, tag string) (newTag string, err error)
+	// List returns the keys of the objects under dir.
+	List(ctx context.Context, dir string) ([]string, error)
+	Delete(ctx context.Context, keys ...string) error
+
+	// Append writes an entry of log only if its index is absent; indexes start at 1.
+	Append(ctx context.Context, log string, index uint64, data []byte) error
+	Read(ctx context.Context, log string, index uint64) ([]byte, error)
+	Trim(ctx context.Context, log string, indexes ...uint64) error
+}

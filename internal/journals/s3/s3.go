@@ -1,0 +1,151 @@
+// Package s3 is a journal on S3, S3 Express One Zone or any S3-compatible store with conditional writes: an
+// object under its key, and a log's entry as the object <log>log/<index, 20 digits>.
+package s3
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"go.kitva.io/kitva/journal"
+)
+
+// Journal needs s3:ListBucket on its prefix besides the reads and writes: without it S3 answers a missing key with
+// 403, which is not known, and a read of the log's next index would never find the end.
+type Journal struct {
+	client *awss3.Client
+	bucket string
+}
+
+// New reads credentials and the region as the AWS SDK does; endpoint, when set, names an S3-compatible store.
+func New(ctx context.Context, endpoint, bucket string) (*Journal, error) {
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	client := awss3.NewFromConfig(cfg, func(o *awss3.Options) {
+		if endpoint != "" {
+			o.BaseEndpoint = aws.String(endpoint)
+			o.UsePathStyle = true
+		}
+		o.RetryMaxAttempts = 1
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	})
+	return &Journal{client: client, bucket: bucket}, nil
+}
+
+func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }
+
+func status(err error) int {
+	if re, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
+		return re.HTTPStatusCode()
+	}
+	return 0
+}
+
+func refused(err error) bool { return status(err) == http.StatusPreconditionFailed }
+
+func noSuchKey(err error) bool {
+	api, ok := errors.AsType[smithy.APIError](err)
+	return ok && status(err) == http.StatusNotFound && api.ErrorCode() == "NoSuchKey"
+}
+
+// Get takes a 404 that names the key as not found; every other error is not known.
+func (b *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {
+	out, err := b.client.GetObject(ctx, &awss3.GetObjectInput{Bucket: &b.bucket, Key: &key})
+	if noSuchKey(err) {
+		return nil, "", journal.ErrNotFound
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	defer out.Body.Close()
+	data, err := io.ReadAll(out.Body)
+	return data, aws.ToString(out.ETag), err
+}
+
+// put takes a 412 as a refusal; every other error is not known.
+func (b *Journal) put(ctx context.Context, in *awss3.PutObjectInput, data []byte) (string, error) {
+	in.Bucket, in.Body = &b.bucket, bytes.NewReader(data)
+	out, err := b.client.PutObject(ctx, in)
+	if refused(err) {
+		return "", journal.ErrRefused
+	}
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.ETag), nil
+}
+
+func (b *Journal) Create(ctx context.Context, key string, data []byte) (string, error) {
+	return b.put(ctx, &awss3.PutObjectInput{Key: &key, IfNoneMatch: aws.String("*")}, data)
+}
+
+// Replace takes a 404 that names the key as a refusal: S3 answers a replace of a missing key so.
+func (b *Journal) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	newTag, err := b.put(ctx, &awss3.PutObjectInput{Key: &key, IfMatch: &tag}, data)
+	if noSuchKey(err) {
+		return "", journal.ErrRefused
+	}
+	return newTag, err
+}
+
+// List lists every level under dir, in the order S3 gives, which a directory bucket does not keep.
+func (b *Journal) List(ctx context.Context, dir string) ([]string, error) {
+	var keys []string
+	pages := awss3.NewListObjectsV2Paginator(b.client, &awss3.ListObjectsV2Input{Bucket: &b.bucket, Prefix: &dir})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range page.Contents {
+			keys = append(keys, aws.ToString(o.Key))
+		}
+	}
+	return keys, nil
+}
+
+func (b *Journal) Delete(ctx context.Context, keys ...string) error {
+	for len(keys) > 0 {
+		n := min(len(keys), 1000)
+		ids := make([]types.ObjectIdentifier, n)
+		for i, key := range keys[:n] {
+			ids[i] = types.ObjectIdentifier{Key: aws.String(key)}
+		}
+		if _, err := b.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{Bucket: &b.bucket, Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}}); err != nil {
+			return err
+		}
+		keys = keys[n:]
+	}
+	return nil
+}
+
+func (b *Journal) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	_, err := b.Create(ctx, entry(log, index), data)
+	return err
+}
+
+func (b *Journal) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	data, _, err := b.Get(ctx, entry(log, index))
+	return data, err
+}
+
+func (b *Journal) Trim(ctx context.Context, log string, indexes ...uint64) error {
+	keys := make([]string, len(indexes))
+	for i, index := range indexes {
+		keys[i] = entry(log, index)
+	}
+	return b.Delete(ctx, keys...)
+}

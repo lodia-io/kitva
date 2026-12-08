@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,20 +13,19 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/protobuf/proto"
 
-	"go.kitva.io/kitva/internal/bucket"
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/internal/ledger"
+	"go.kitva.io/kitva/journal"
 )
 
-func writers(t *testing.T, b bucket.Bucket, prefix string) map[string]int {
+func writers(t *testing.T, j journal.Journal, prefix string, upTo uint64) map[string]int {
 	t.Helper()
-	keys, err := b.List(t.Context(), prefix+"log/", "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := map[string]int{}
-	for _, k := range keys {
-		data, _, err := b.Get(t.Context(), k)
+	for n := uint64(1); n <= upTo; n++ {
+		data, err := j.Read(t.Context(), prefix, n)
+		if errors.Is(err, journal.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +80,7 @@ func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 	if b.Serving() {
 		t.Fatal("the second node serves beside the first")
 	}
-	if got := writers(t, mem, "t/"); len(got) != 1 || got[a.Ledger.ID()] == 0 {
+	if got := writers(t, mem, "t/", a.Ledger.Loaded()); len(got) != 1 || got[a.Ledger.ID()] == 0 {
 		t.Fatalf("the log's writers: %v", got)
 	}
 
@@ -155,7 +155,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	}
 	a.gate.mu.Lock()
 	a.gate.onCall = func(_ int, op, key string) {
-		if op == "create" {
+		if op == "append" {
 			a.gate.freeze()
 		}
 	}
@@ -180,7 +180,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	if err := <-late; err == nil {
 		t.Fatal("the first node acknowledged a write the second node had already answered without")
 	}
-	if got := writers(t, mem, "t/"); got[a.Ledger.ID()] != 2 {
+	if got := writers(t, mem, "t/", b.Ledger.Loaded()); got[a.Ledger.ID()] != 2 {
 		t.Fatalf("the first node's segments: %v", got)
 	}
 }
@@ -309,10 +309,15 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	a.stopInOrder(t)
-	segments, _ := mem.List(t.Context(), "t/log/", "")
-	checkpoints, _ := mem.List(t.Context(), "t/checkpoint/", "")
-	if len(checkpoints) != 2 || len(segments) > 40 {
-		t.Fatalf("%d checkpoints and %d segments are left", len(checkpoints), len(segments))
+	segments := 0
+	for n := uint64(1); n <= a.Ledger.Loaded(); n++ {
+		if _, err := mem.Read(t.Context(), "t/", n); err == nil {
+			segments++
+		}
+	}
+	checkpoints, _ := mem.List(t.Context(), "t/checkpoint/")
+	if len(checkpoints) != 2 || segments > 40 {
+		t.Fatalf("%d checkpoints and %d segments are left", len(checkpoints), segments)
 	}
 
 	b := startNode(t, mem, "t/", nil)
@@ -327,7 +332,7 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 }
 
 type refusing struct {
-	bucket.Bucket
+	journal.Journal
 	mu          sync.Mutex
 	reads, left int
 }
@@ -347,14 +352,21 @@ func (r *refusing) Get(ctx context.Context, key string) ([]byte, string, error) 
 	if err := r.refuse(); err != nil {
 		return nil, "", err
 	}
-	return r.Bucket.Get(ctx, key)
+	return r.Journal.Get(ctx, key)
 }
 
-func (r *refusing) List(ctx context.Context, prefix, after string) ([]string, error) {
+func (r *refusing) List(ctx context.Context, dir string) ([]string, error) {
 	if err := r.refuse(); err != nil {
 		return nil, err
 	}
-	return r.Bucket.List(ctx, prefix, after)
+	return r.Journal.List(ctx, dir)
+}
+
+func (r *refusing) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	if err := r.refuse(); err != nil {
+		return nil, err
+	}
+	return r.Journal.Read(ctx, log, index)
 }
 
 func TestAStartThroughRefusedReads(t *testing.T) {
@@ -376,7 +388,7 @@ func TestAStartThroughRefusedReads(t *testing.T) {
 	}
 	a.stopInOrder(t)
 
-	b := startNode(t, &refusing{Bucket: mem, left: 40}, "t/", nil)
+	b := startNode(t, &refusing{Journal: mem, left: 40}, "t/", nil)
 	b.waitServing(t)
 	got, err := b.client.Get(short(t), "/k/", clientv3.WithPrefix())
 	if err != nil || len(got.Kvs) != 60 {
@@ -407,7 +419,6 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	write(1, 16)
 	checkpoint(a)
 	write(17, 20)
-	before, _ := mem.List(t.Context(), "t/", "")
 	root, err := ledger.Fork(t.Context(), mem, "t/", "x/")
 	if err != nil {
 		t.Fatal(err)
@@ -415,7 +426,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if root.Checkpoint == 0 || root.Through <= root.Checkpoint {
 		t.Fatalf("the branch's root: %v", root)
 	}
-	if copied, _ := mem.List(t.Context(), "x/", ""); len(copied) != 1 {
+	if copied, _ := mem.List(t.Context(), "x/"); len(copied) != 1 {
 		t.Fatalf("the branch's prefix holds %v", copied)
 	}
 
@@ -437,12 +448,9 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if n, _ := counter(t, a.client); n != 60 {
 		t.Fatalf("the branch's write reached the source: %d", n)
 	}
-	for _, k := range before {
-		if k == "t/lock" {
-			continue
-		}
-		if _, _, err := mem.Get(t.Context(), k); err != nil && k <= fmt.Sprintf("t/log/%020d", root.Through) && k > fmt.Sprintf("t/log/%020d", root.Checkpoint) {
-			t.Fatalf("the source collected %s, which the branch starts from", k)
+	for n := root.Checkpoint + 1; n <= root.Through; n++ {
+		if _, err := mem.Read(t.Context(), "t/", n); err != nil {
+			t.Fatalf("the source collected segment %d, which the branch starts from: %v", n, err)
 		}
 	}
 
@@ -454,14 +462,13 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	}
 
 	checkpoint(y)
-	if pins, _ := mem.List(t.Context(), "t/pins/", ""); len(pins) != 0 {
+	if pins, _ := mem.List(t.Context(), "t/pins/"); len(pins) != 0 {
 		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
 	}
 	write(61, 64)
 	checkpoint(a)
-	through := fmt.Sprintf("t/log/%020d", root.Through)
-	if _, _, err := mem.Get(t.Context(), through); err == nil {
-		t.Fatalf("the source kept %s once the branch no longer needed it", through)
+	if _, err := mem.Read(t.Context(), "t/", root.Through); err == nil {
+		t.Fatalf("the source kept segment %d once the branch no longer needed it", root.Through)
 	}
 	y.stopInOrder(t)
 	z := startNode(t, mem, "x/", nil)
@@ -491,8 +498,8 @@ func TestANodeWhoseFirstLoadMeetsAGapServes(t *testing.T) {
 	checkpoint()
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	held := &gate{Bucket: mem, onCall: func(_ int, op, key string) {
-		if op == "list" && key == "t/log/" {
+	held := &gate{Journal: mem, onCall: func(_ int, op, key string) {
+		if op == "read" && strings.HasPrefix(key, "t/log/") {
 			once.Do(func() {
 				close(reached)
 				<-release
@@ -505,12 +512,66 @@ func TestANodeWhoseFirstLoadMeetsAGapServes(t *testing.T) {
 	checkpoint()
 	put(11, 15)
 	checkpoint()
-	segments, _ := mem.List(t.Context(), "t/log/", "")
-	t.Logf("S restored the first checkpoint; the log is now %v", segments)
+	t.Logf("S restored the first checkpoint; the writer is at segment %d", a.Ledger.Loaded())
 	close(release)
 	select {
 	case err := <-s.done:
 		t.Fatalf("S ended after its first Load met the gap: %v", err)
+	case <-time.After(time.Second):
+	}
+	a.stopInOrder(t)
+	s.waitServing(t)
+	got, err := s.client.Get(short(t), "/k/", clientv3.WithPrefix())
+	if err != nil || len(got.Kvs) != 15 {
+		t.Fatalf("S serves %d keys: %v", len(got.Kvs), err)
+	}
+}
+
+func TestANodeWhoseFirstLoadLosesItsCheckpointServes(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	put := func(from, to int) {
+		for i := from; i <= to; i++ {
+			if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func() {
+		for a.Checkpoint(short(t)) != nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	put(1, 5)
+	checkpoint()
+	first, err := mem.List(t.Context(), "t/checkpoint/")
+	if err != nil || len(first) != 1 {
+		t.Fatalf("checkpoints %v: %v", first, err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := &gate{Journal: mem, onCall: func(_ int, op, key string) {
+		if op == "get" && strings.HasPrefix(key, "t/checkpoint/") {
+			once.Do(func() {
+				close(reached)
+				<-release
+			})
+		}
+	}}
+	s := startNode(t, held, "t/", nil)
+	<-reached
+	put(6, 10)
+	checkpoint()
+	put(11, 15)
+	checkpoint()
+	if _, _, err := mem.Get(t.Context(), first[0]); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("the writer kept %s, which S's first Load reads: %v", first[0], err)
+	}
+	close(release)
+	select {
+	case err := <-s.done:
+		t.Fatalf("S ended after its first Load lost its checkpoint: %v", err)
 	case <-time.After(time.Second):
 	}
 	a.stopInOrder(t)

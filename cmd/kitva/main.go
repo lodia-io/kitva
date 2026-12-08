@@ -18,9 +18,12 @@ import (
 	"syscall"
 	"time"
 
-	"go.kitva.io/kitva/internal/bucket"
+	"go.kitva.io/kitva/internal/journals"
+	"go.kitva.io/kitva/internal/journals/dynamodb"
+	"go.kitva.io/kitva/internal/journals/s3"
 	"go.kitva.io/kitva/internal/ledger"
 	"go.kitva.io/kitva/internal/server"
+	"go.kitva.io/kitva/journal"
 )
 
 func main() {
@@ -51,15 +54,15 @@ func prefixed(p string) string {
 	return p
 }
 
-func open(ctx context.Context, endpoint, name, table string) (bucket.Bucket, error) {
-	s3, err := bucket.NewS3(ctx, endpoint, name)
+func open(ctx context.Context, endpoint, name, table string) (journal.Journal, error) {
+	bucket, err := s3.New(ctx, endpoint, name)
 	if err != nil {
 		return nil, err
 	}
 	if table == "" {
-		return s3, nil
+		return bucket, nil
 	}
-	return bucket.NewDynamo(ctx, table, s3)
+	return dynamodb.New(ctx, table, bucket)
 }
 
 func fork(args []string) error {
@@ -71,11 +74,11 @@ func fork(args []string) error {
 	to := fs.String("to", "", "the branch's prefix, which must be empty")
 	_ = fs.Parse(args)
 	ctx := context.Background()
-	b, err := open(ctx, *endpoint, *name, *table)
+	j, err := open(ctx, *endpoint, *name, *table)
 	if err != nil {
 		return err
 	}
-	root, err := ledger.Fork(ctx, b, prefixed(*from), prefixed(*to))
+	root, err := ledger.Fork(ctx, j, prefixed(*from), prefixed(*to))
 	if err != nil {
 		return err
 	}
@@ -103,14 +106,14 @@ func run(log *slog.Logger, args []string) error {
 	defer stop()
 
 	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes}
-	counted := &bucket.Counted{}
+	counted := &journals.Counted{}
 	if !*memory {
-		b, err := open(ctx, *endpoint, *name, *table)
+		j, err := open(ctx, *endpoint, *name, *table)
 		if err != nil {
 			return err
 		}
-		counted.Bucket = b
-		led, err := ledger.Open(ctx, ledger.Config{Bucket: counted, Prefix: prefixed(*prefix), TTL: *ttl, Renew: *renew, Log: log})
+		counted.Journal = j
+		led, err := ledger.Open(ctx, ledger.Config{Journal: counted, Prefix: prefixed(*prefix), TTL: *ttl, Renew: *renew, Log: log})
 		if err != nil {
 			return err
 		}
@@ -141,7 +144,7 @@ func run(log *slog.Logger, args []string) error {
 	return node.Serve(ctx, lis)
 }
 
-func metrics(w http.ResponseWriter, srv *server.Node, b *bucket.Counted) {
+func metrics(w http.ResponseWriter, srv *server.Node, b *journals.Counted) {
 	rev, keys, live, leases := srv.Stats()
 	role := 0
 	if srv.Serving() {
@@ -151,7 +154,8 @@ func metrics(w http.ResponseWriter, srv *server.Node, b *bucket.Counted) {
 		role, rev, keys, live, leases, srv.Checkpoints.Load())
 	if srv.Ledger != nil {
 		fmt.Fprintf(w, "kitva_log_index %d\nkitva_term %d\n", srv.Ledger.Loaded(), srv.Ledger.Term())
-		for op, n := range map[string]int64{"get": b.Gets.Load(), "create": b.Creates.Load(), "replace": b.Replaces.Load(), "list": b.Lists.Load(), "delete": b.Deletes.Load()} {
+		for op, n := range map[string]int64{"get": b.Gets.Load(), "create": b.Creates.Load(), "replace": b.Replaces.Load(), "list": b.Lists.Load(), "delete": b.Deletes.Load(),
+			"append": b.Appends.Load(), "read": b.Reads.Load(), "trim": b.Trims.Load()} {
 			fmt.Fprintf(w, "kitva_bucket_requests_total{op=%q} %d\n", op, n)
 		}
 		for op, counts := range b.Times() {
@@ -159,8 +163,8 @@ func metrics(w http.ResponseWriter, srv *server.Node, b *bucket.Counted) {
 			for i, n := range counts {
 				sum += n
 				le := "+Inf"
-				if i < len(bucket.Bounds) {
-					le = strconv.FormatFloat(bucket.Bounds[i], 'g', -1, 64)
+				if i < len(journals.Bounds) {
+					le = strconv.FormatFloat(journals.Bounds[i], 'g', -1, 64)
 				}
 				fmt.Fprintf(w, "kitva_bucket_seconds_bucket{op=%q,le=%q} %d\n", op, le, sum)
 			}

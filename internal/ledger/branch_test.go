@@ -2,9 +2,13 @@ package ledger
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"go.kitva.io/kitva/internal/journals/mem"
 )
 
 func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
@@ -27,7 +31,7 @@ func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
 
 		w2 := &recorded{}
 		x2, x2w := h.openAt("x/")
-		pass := x2w.on("list", "t/log/", hold)
+		pass := x2w.on("read", key("t/", "log", 3), hold)
 		first := make(chan error, 1)
 		go func() { first <- x2.Load(h.ctx, w2) }()
 		<-pass.reached
@@ -38,7 +42,7 @@ func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
 		h.must(b.Append(h.ctx, txn(5)))
 		h.checkpoint(b, b.Loaded(), 5)
 		h.must(held.land())
-		t.Logf("root %v; the source's log %v; the branch's lock %v", root, h.list("t/log/"), h.mem.lockOf("x/"))
+		t.Logf("root %v; the source's log %v; the branch's lock %v", root, h.mem.Indexes("t/"), h.mem.lockOf("x/"))
 		pass.open()
 		h.must(<-first)
 		x1.Release(h.ctx)
@@ -63,7 +67,7 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		for rev := int64(3); rev <= 5; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
 		}
-		fw := &wire{Bucket: h.mem}
+		fw := &wire{Journal: h.mem}
 		pin := fw.on("create", "t/pins/*", hold)
 		forked := make(chan error, 1)
 		go func() {
@@ -74,8 +78,8 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		var err error
 		if rightAfterThePins {
 			listings := 0
-			h.mem.onLanded(func(op, key string) {
-				if op == "list" && key == "t/pins/" {
+			h.mem.onLanded(func(c mem.Call) {
+				if c.Op == "list" && c.Keys[0] == "t/pins/" {
 					if listings++; listings == 2 {
 						pin.open()
 						err = <-forked
@@ -95,6 +99,21 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 			x, _ := h.openAt("x/")
 			state := &recorded{}
 			t.Errorf("Fork made a branch whose source collected its checkpoint: its Load %v, %s", x.Load(h.ctx, state), state)
+		}
+
+		var trimmed []uint64
+		h.mem.onLanded(func(c mem.Call) {
+			if c.Op == "trim" {
+				trimmed = append(trimmed, c.Indexes...)
+			}
+		})
+		h.checkpoint(a, 5, 5)
+		a.mu.Lock()
+		collected := a.collected
+		a.mu.Unlock()
+		t.Logf("a collection with the failed fork's pin at 2 below collected: trimmed %v, collected %d, the log %v", trimmed, collected, h.mem.Indexes("t/"))
+		if len(trimmed) > 0 || collected != 3 {
+			t.Errorf("a collection whose pin lowered f below collected trimmed %v and moved collected to %d", trimmed, collected)
 		}
 	})
 }
@@ -216,4 +235,89 @@ func TestABranchKeepsItsPinUntilItHasACheckpoint(t *testing.T) {
 			t.Errorf("the branch's next node cannot serve its write: %v, %s", err, state)
 		}
 	})
+}
+
+func TestABranchReadsItsSourceOnlyThroughThrough(t *testing.T) {
+	for d := 1; d <= 70; d++ {
+		t.Run(fmt.Sprint(d), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := h.open()
+				h.must(a.Acquire(h.ctx, func() {}))
+				h.must(a.Begin(h.ctx, &recorded{}))
+				h.checkpoint(a, 1, 1)
+				var want []int64
+				for rev := int64(2); rev <= int64(d)+1; rev++ {
+					h.must(a.Append(h.ctx, txn(rev)))
+					want = append(want, rev)
+				}
+				root, err := Fork(h.ctx, h.mem, "t/", "x/")
+				h.must(err)
+				for rev := int64(d) + 2; rev <= int64(d)+71; rev++ {
+					h.must(a.Append(h.ctx, txn(rev)))
+				}
+				x, _ := h.openAt("x/")
+				state := &recorded{}
+				h.must(x.Load(h.ctx, state))
+				state.mu.Lock()
+				replayed := slices.Clone(state.replayed)
+				state.mu.Unlock()
+				if root.Through != uint64(d)+1 || x.Loaded() != root.Through || !slices.Equal(replayed, want) {
+					t.Errorf("root %v; the branch loaded to %d and replayed %v, want %v", root, x.Loaded(), replayed, want)
+				}
+			})
+		})
+	}
+}
+
+func TestABranchTrimsNothingThroughThrough(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+		x, _ := h.openAt("x/")
+		h.must(x.Load(h.ctx, &recorded{}))
+		h.must(x.Acquire(h.ctx, func() {}))
+		h.must(x.Begin(h.ctx, &recorded{}))
+		var trimmed []uint64
+		h.mem.onLanded(func(c mem.Call) {
+			if c.Op == "trim" && c.Log == "x/" {
+				trimmed = append(trimmed, c.Indexes...)
+			}
+		})
+		h.must(x.Append(h.ctx, txn(10)))
+		h.checkpoint(x, x.Loaded(), 10)
+		h.must(x.Append(h.ctx, txn(11)))
+		h.checkpoint(x, x.Loaded(), 11)
+		t.Logf("root %v; the branch's term start at 4, checkpoints at 5 and 6: trimmed %v", root, trimmed)
+		if !slices.Equal(trimmed, []uint64{5}) {
+			t.Errorf("the branch's second checkpoint trimmed %v, want [5]", trimmed)
+		}
+	})
+}
+
+func TestForkFindsTheEndOfItsSource(t *testing.T) {
+	for n := uint64(0); n <= 70; n++ {
+		synctest.Test(t, func(t *testing.T) {
+			j := mem.New()
+			const c = 5
+			for i := uint64(c - 2); i <= c+n; i++ {
+				if err := j.Append(t.Context(), "t/", i, []byte("s")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := end(t.Context(), j, "t/", c)
+			if err != nil || got != c+n {
+				t.Errorf("%d entries above checkpoint %d: end %d, %v", n, c, got, err)
+			}
+		})
+	}
 }
