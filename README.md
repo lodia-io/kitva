@@ -101,6 +101,7 @@ It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127
 | `internal/server` | etcd's services, the committer, the watch streams; the tests |
 | `internal/journals` | the URLs of journals and how they are opened; `s3`, `dynamodb`, `file` and `mem` are the journals built in |
 | `journal` | the contract every journal keeps; `journaltest` is its conformance kit, `remote` carries a journal over a Unix socket and `journalpb` is the generated code of `kitva.journal.v1` |
+| `examples/journal-sqlite` | an example provider, a journal in one SQLite file served on a socket, in a Go module of its own |
 | `internal/kitvapb` | the generated code of `proto/kitva/v1`, the format of the log and of a checkpoint |
 | `proto` | `kitva/v1` is Kitva's own, `kitva/journal/v1` is the service of a provider; `etcd` is etcd's API at v3.7.0, stripped by `proto/vendor.py` |
 | `lab` | the lab, and `lab/tool`, a small client of it |
