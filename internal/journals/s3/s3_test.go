@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/xml"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"go.kitva.io/kitva/journal"
+	"go.kitva.io/kitva/journal/journaltest"
 )
 
 type answer struct {
@@ -29,8 +31,13 @@ type fake struct {
 	answers   map[string]answer
 	dropped   map[string]bool
 	denied    map[string]bool
+	untagged  map[string]bool
 	pageSize  int
 	tokenless bool
+	conflicts int
+
+	flight   sync.Mutex
+	matching map[string]int
 }
 
 func newFake(t *testing.T) *fake {
@@ -40,7 +47,9 @@ func newFake(t *testing.T) *fake {
 		answers:  map[string]answer{},
 		dropped:  map[string]bool{},
 		denied:   map[string]bool{},
+		untagged: map[string]bool{},
 		pageSize: 2,
+		matching: map[string]int{},
 	}
 }
 
@@ -66,6 +75,23 @@ func (f *fake) keys() []string {
 	return slices.Sorted(maps.Keys(f.objects))
 }
 
+func (f *fake) snapshot() map[string][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.objects)
+}
+
+func (f *fake) inFlight(key string) (conflict bool, done func()) {
+	f.flight.Lock()
+	defer f.flight.Unlock()
+	f.matching[key]++
+	return f.matching[key] > 1, func() {
+		f.flight.Lock()
+		f.matching[key]--
+		f.flight.Unlock()
+	}
+}
+
 func etag(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
 
 func reply(w http.ResponseWriter, a answer) {
@@ -79,9 +105,15 @@ func reply(w http.ResponseWriter, a answer) {
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	conflict := false
+	if r.Method == http.MethodPut && r.Header.Get("If-Match") != "" {
+		var done func()
+		conflict, done = f.inFlight(key)
+		defer done()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	switch {
 	case key == "" && r.URL.Query().Has("delete"):
 		f.deleteObjects(w, r)
@@ -95,21 +127,26 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, answer{http.StatusNotFound, "NoSuchKey"})
 			return
 		}
-		w.Header().Set("ETag", etag(data))
-		if _, err := w.Write(data); err != nil {
-			f.t.Error(err)
+		if !f.untagged[key] {
+			w.Header().Set("ETag", etag(data))
 		}
+		_, _ = w.Write(data)
 	case r.Method == http.MethodPut:
-		f.put(w, r, key)
+		f.put(w, r, key, conflict)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 
-func (f *fake) put(w http.ResponseWriter, r *http.Request, key string) {
+func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, conflict bool) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
-		f.t.Error(err)
+		reply(w, answer{http.StatusBadRequest, "IncompleteBody"})
+		return
+	}
+	if conflict {
+		f.conflicts++
+		reply(w, answer{http.StatusConflict, "ConditionalRequestConflict"})
 		return
 	}
 	old, ok := f.objects[key]
@@ -135,7 +172,9 @@ func (f *fake) put(w http.ResponseWriter, r *http.Request, key string) {
 		conn.Close()
 		return
 	}
-	w.Header().Set("ETag", etag(data))
+	if !f.untagged[key] {
+		w.Header().Set("ETag", etag(data))
+	}
 }
 
 type object struct {
@@ -143,9 +182,14 @@ type object struct {
 }
 
 func (f *fake) list(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	if a := f.answers[query.Get("prefix")]; a != (answer{}) && query.Has("continuation-token") {
+		reply(w, a)
+		return
+	}
 	var keys []string
 	for key := range f.objects {
-		if strings.HasPrefix(key, r.URL.Query().Get("prefix")) && key > r.URL.Query().Get("continuation-token") {
+		if strings.HasPrefix(key, query.Get("prefix")) && key > query.Get("continuation-token") {
 			keys = append(keys, key)
 		}
 	}
@@ -163,17 +207,20 @@ func (f *fake) list(w http.ResponseWriter, r *http.Request) {
 		page.NextContinuationToken = keys[f.pageSize-1]
 	}
 	w.Header().Set("Content-Type", "application/xml")
-	if err := xml.NewEncoder(w).Encode(page); err != nil {
-		f.t.Error(err)
-	}
+	_ = xml.NewEncoder(w).Encode(page)
 }
 
 func (f *fake) deleteObjects(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		reply(w, answer{http.StatusBadRequest, "IncompleteBody"})
+		return
+	}
 	var req struct {
 		Objects []object `xml:"Object"`
 		Quiet   bool
 	}
-	if err := xml.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := xml.Unmarshal(body, &req); err != nil {
 		f.t.Error(err)
 		return
 	}
@@ -201,9 +248,7 @@ func (f *fake) deleteObjects(w http.ResponseWriter, r *http.Request) {
 		delete(f.objects, o.Key)
 	}
 	w.Header().Set("Content-Type", "application/xml")
-	if err := xml.NewEncoder(w).Encode(result); err != nil {
-		f.t.Error(err)
-	}
+	_ = xml.NewEncoder(w).Encode(result)
 }
 
 const (
@@ -238,11 +283,17 @@ func TestEachCallMapsEachAnswerByItsStatusAndCode(t *testing.T) {
 		{"404 NoSuchKey", answer{http.StatusNotFound, "NoSuchKey"}, []string{"Replace"}, []string{"Get", "Read"}},
 		{"404 NoSuchBucket", answer{http.StatusNotFound, "NoSuchBucket"}, nil, nil},
 		{"404 with no body", answer{http.StatusNotFound, ""}, nil, nil},
+		{"403 AccessDenied", answer{http.StatusForbidden, "AccessDenied"}, nil, nil},
 	}
 	f := newFake(t)
 	for i, a := range answers {
-		f.answers[fmt.Sprintf("%d/object", i)] = a.answer
-		f.answers[entry(fmt.Sprintf("%d/", i), 1)] = a.answer
+		dir := fmt.Sprintf("%d/", i)
+		f.answers[dir+"object"] = a.answer
+		f.answers[entry(dir, 1)] = a.answer
+		f.answers[dir] = a.answer
+		for _, name := range []string{"a", "b", "c"} {
+			f.objects[dir+name] = []byte("v")
+		}
 	}
 	j := f.journal()
 	ctx := t.Context()
@@ -257,6 +308,9 @@ func TestEachCallMapsEachAnswerByItsStatusAndCode(t *testing.T) {
 			{"Replace", func() error { _, err := j.Replace(ctx, key, []byte("v"), `"tag"`); return err }},
 			{"Append", func() error { return j.Append(ctx, log, 1, []byte("v")) }},
 			{"Read", func() error { _, err := j.Read(ctx, log, 1); return err }},
+			{"List", func() error { _, err := j.List(ctx, log); return err }},
+			{"Delete", func() error { return j.Delete(ctx, key) }},
+			{"Trim", func() error { return j.Trim(ctx, log, 1) }},
 		} {
 			t.Run(c.name+" answered "+a.name, func(t *testing.T) {
 				want := notKnown
@@ -271,6 +325,69 @@ func TestEachCallMapsEachAnswerByItsStatusAndCode(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAConditionThatDoesNotHoldIsRefusedByTheStoreAndLeavesWhatItHolds(t *testing.T) {
+	f := newFake(t)
+	j := f.journal()
+	ctx := t.Context()
+	stale, err := j.Create(ctx, "c/k", []byte("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Replace(ctx, "c/k", []byte("second"), stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(ctx, "l/", 1, []byte("entry")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		write func() error
+	}{
+		{"a create of a key that exists", func() error { _, err := j.Create(ctx, "c/k", []byte("new")); return err }},
+		{"an append at an index taken", func() error { return j.Append(ctx, "l/", 1, []byte("new")) }},
+		{"a replace under a stale tag", func() error { _, err := j.Replace(ctx, "c/k", []byte("new"), stale); return err }},
+		{"a replace of a missing key", func() error { _, err := j.Replace(ctx, "c/missing", []byte("new"), stale); return err }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := f.snapshot()
+			if err := c.write(); !errors.Is(err, journal.ErrRefused) {
+				t.Errorf("answered %v, want ErrRefused", err)
+			}
+			if after := f.snapshot(); !maps.EqualFunc(after, before, bytes.Equal) {
+				t.Errorf("the store holds %q, want %q", after, before)
+			}
+		})
+	}
+}
+
+func TestAnAnswerWithoutAnETagIsNotKnown(t *testing.T) {
+	f := newFake(t)
+	f.objects["e/held"] = []byte("v")
+	f.objects["e/replaced"] = []byte("old")
+	f.objects[entry("e/", 1)] = []byte("v")
+	for _, key := range []string{"e/held", "e/created", "e/replaced", entry("e/", 1), entry("e/", 2)} {
+		f.untagged[key] = true
+	}
+	j := f.journal()
+	ctx := t.Context()
+	for _, c := range []struct {
+		name string
+		call func() error
+	}{
+		{"Get", func() error { _, _, err := j.Get(ctx, "e/held"); return err }},
+		{"Create", func() error { _, err := j.Create(ctx, "e/created", []byte("v")); return err }},
+		{"Replace", func() error { _, err := j.Replace(ctx, "e/replaced", []byte("new"), etag([]byte("old"))); return err }},
+		{"Append", func() error { return j.Append(ctx, "e/", 2, []byte("v")) }},
+		{"Read", func() error { _, err := j.Read(ctx, "e/", 1); return err }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := c.call(); kind(err) != notKnown {
+				t.Errorf("got %s (%v), want %s", kind(err), err, notKnown)
+			}
+		})
 	}
 }
 
@@ -428,6 +545,25 @@ func TestListFailsAtATruncatedPageWithoutAContinuationToken(t *testing.T) {
 	j := f.journal()
 	if got, err := j.List(t.Context(), "d/"); kind(err) != notKnown {
 		t.Errorf("got %v, %s (%v), want %s", got, kind(err), err, notKnown)
+	}
+}
+
+func TestTheKitPassesOnTwoClientsOfAStoreThatAnswersAConcurrentReplace409(t *testing.T) {
+	f := newFake(t)
+	f.pageSize = 1000
+	clients := []journal.Journal{f.journal(), f.journal()}
+	journaltest.Run(t, func() journal.Journal {
+		j := clients[0]
+		clients = clients[1:]
+		return j
+	})
+	if keys := f.keys(); len(keys) != 0 {
+		t.Errorf("the kit left %d objects: %v", len(keys), keys)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.conflicts == 0 {
+		t.Error("no replace met another of its key in flight, so none was answered 409")
 	}
 }
 

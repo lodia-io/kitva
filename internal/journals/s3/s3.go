@@ -64,7 +64,8 @@ func noSuchKey(err error) bool {
 	return ok && status(err) == http.StatusNotFound && api.ErrorCode() == "NoSuchKey"
 }
 
-// Get takes a 404 that names the key as not found; every other error is not known.
+// Get takes a 404 that names the key as not found; every other error is not known, and so is an answer without an
+// ETag, which S3 never gives.
 func (b *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {
 	out, err := b.client.GetObject(ctx, &awss3.GetObjectInput{Bucket: &b.bucket, Key: &key})
 	if noSuchKey(err) {
@@ -74,11 +75,16 @@ func (b *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer out.Body.Close()
+	tag := aws.ToString(out.ETag)
+	if tag == "" {
+		return nil, "", fmt.Errorf("s3: a get of %s answered without an ETag", key)
+	}
 	data, err := io.ReadAll(out.Body)
-	return data, aws.ToString(out.ETag), err
+	return data, tag, err
 }
 
-// put takes a 412 as a refusal; every other error is not known.
+// put takes a 412 as a refusal; every other error is not known, and so is an answer without an ETag, which S3 never
+// gives.
 func (b *Journal) put(ctx context.Context, in *awss3.PutObjectInput, data []byte) (string, error) {
 	in.Bucket, in.Body = &b.bucket, bytes.NewReader(data)
 	out, err := b.client.PutObject(ctx, in)
@@ -87,6 +93,9 @@ func (b *Journal) put(ctx context.Context, in *awss3.PutObjectInput, data []byte
 	}
 	if err != nil {
 		return "", err
+	}
+	if aws.ToString(out.ETag) == "" {
+		return "", fmt.Errorf("s3: a write of %s answered without an ETag", aws.ToString(in.Key))
 	}
 	return aws.ToString(out.ETag), nil
 }

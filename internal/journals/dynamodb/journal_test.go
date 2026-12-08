@@ -16,6 +16,7 @@ import (
 
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/journal"
+	"go.kitva.io/kitva/journal/journaltest"
 )
 
 func big(c byte) []byte { return bytes.Repeat([]byte{c}, itemMax+1) }
@@ -182,6 +183,7 @@ func TestAnAnswerNotKnownIsNeitherRefusedNorNotFound(t *testing.T) {
 		attempts int
 	}{
 		{"a transaction conflict", fault{typ: "TransactionConflictException"}, false, 1},
+		{"a missing table", fault{typ: "ResourceNotFoundException"}, false, 1},
 		{"a throttle", fault{typ: "ProvisionedThroughputExceededException"}, true, 10},
 		{"a dropped answer", fault{drop: true}, false, 1},
 	}
@@ -499,22 +501,72 @@ func TestAnEntryAndAnObjectOfTheSameNameNeverMeet(t *testing.T) {
 	}
 }
 
-func TestAListHoldsNoEntry(t *testing.T) {
-	j, _, _ := open(t)
+func TestAListHoldsTheObjectsOfEveryPageAndNoEntry(t *testing.T) {
+	j, f, _ := open(t)
 	ctx := t.Context()
 	for i := uint64(1); i <= 2; i++ {
 		if err := j.Append(ctx, "t/", i, []byte("entry")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := j.Create(ctx, "t/lock", []byte("lock")); err != nil {
-		t.Fatal(err)
+	var want []string
+	for i := range 2*f.page + 1 {
+		want = append(want, fmt.Sprintf("t/k%d", i))
+		if _, err := j.Create(ctx, want[i], []byte("object")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if keys, err := j.List(ctx, "t/log/"); err != nil || len(keys) != 0 {
 		t.Errorf("List of t/log/: %v, %v", keys, err)
 	}
-	if keys, err := j.List(ctx, "t/"); err != nil || !slices.Equal(keys, []string{"t/lock"}) {
-		t.Errorf("List of t/: %v, %v", keys, err)
+	queries := f.count("Query")
+	if keys, err := j.List(ctx, "t/"); err != nil || !slices.Equal(keys, want) {
+		t.Errorf("List of t/: %v, %v, want %v", keys, err, want)
+	}
+	if n := f.count("Query") - queries; n != 3 {
+		t.Errorf("List of t/ read %d pages, want 3", n)
+	}
+}
+
+func TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody(t *testing.T) {
+	j, _, bucket := open(t)
+	ctx := t.Context()
+	key := strings.Repeat("d", 2048-2) + "/" + strings.Repeat("n", 1024)
+	small := bytes.Repeat([]byte("s"), itemMax)
+	tag, err := j.Create(ctx, key, small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := bodies(t, bucket); len(left) != 0 {
+		t.Errorf("a value of itemMax left %v in the bucket, want it in the item", left)
+	}
+	if data, _, err := j.Get(ctx, key); err != nil || !bytes.Equal(data, small) {
+		t.Errorf("Get found %d bytes, %v", len(data), err)
+	}
+	large := bytes.Repeat([]byte("l"), itemMax+1)
+	if _, err := j.Replace(ctx, key, large, tag); err != nil {
+		t.Fatal(err)
+	}
+	if left := bodies(t, bucket); len(left) != 1 {
+		t.Errorf("a value of itemMax and a byte left %v in the bucket, want one body", left)
+	}
+	if data, _, err := j.Get(ctx, key); err != nil || !bytes.Equal(data, large) {
+		t.Errorf("Get found %d bytes, %v", len(data), err)
+	}
+}
+
+func TestTheKitPassesOnTwoClientsOfTheFakeAndLeavesTheTableEmpty(t *testing.T) {
+	a, f, bucket := open(t)
+	clients := []journal.Journal{a, f.journal(t, bucket)}
+	journaltest.Run(t, func() journal.Journal {
+		j := clients[0]
+		clients = clients[1:]
+		return j
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.items) != 0 {
+		t.Errorf("the kit left %d items in the table", len(f.items))
 	}
 }
 
