@@ -1,6 +1,11 @@
 package mem
 
-import "testing"
+import (
+	"testing"
+
+	"go.kitva.io/kitva/journal"
+	"go.kitva.io/kitva/journal/journaltest"
+)
 
 func TestWritingIntoWhatAReadReturnedChangesNothingStored(t *testing.T) {
 	m := New()
@@ -26,4 +31,9 @@ func TestWritingIntoWhatAReadReturnedChangesNothingStored(t *testing.T) {
 	if string(object) != "abc" || string(entry) != "abc" {
 		t.Errorf("after writing into the slices Get and Read returned, the object holds %q and the entry %q", object, entry)
 	}
+}
+
+func TestTheKitPassesOnTheMemoryJournal(t *testing.T) {
+	m := New()
+	journaltest.Run(t, func() journal.Journal { return m })
 }
