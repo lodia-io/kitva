@@ -20,14 +20,29 @@ import (
 )
 
 // Load brings the state up to the end of the log as the bucket holds it now: the newest checkpoint on the
-// first call, then every segment after it.
+// first call, and again once the lock's floor has passed where a call started reading, then every segment after
+// it.
 func (l *Ledger) Load(ctx context.Context, state State) error {
-	if !l.restored {
+	if err := l.start(ctx, state); err != nil {
+		return err
+	}
+	return l.follow(ctx, state)
+}
+
+// start restores the newest checkpoint if Load must, and notes where this call starts reading, which the next
+// read of the lock checks against its floor.
+func (l *Ledger) start(ctx context.Context, state State) error {
+	if !l.restored || l.again {
 		if err := l.restore(ctx, state); err != nil {
 			return err
 		}
-		l.restored = true
+		l.restored, l.again = true, false
 	}
+	l.from = min(l.from, l.loaded.Load())
+	return nil
+}
+
+func (l *Ledger) follow(ctx context.Context, state State) error {
 	for {
 		prefix := l.Prefix
 		if l.root != nil && l.loaded.Load() < l.root.Through {
@@ -91,6 +106,15 @@ func (l *Ledger) Load(ctx context.Context, state State) error {
 }
 
 func (l *Ledger) restore(ctx context.Context, state State) error {
+	if l.restored {
+		state.Restore(&kitvapb.CheckpointHeader{}, nil)
+		l.loaded.Store(0)
+		l.seen = 0
+		l.mu.Lock()
+		l.starts, l.sinceCkptN, l.sinceCkptB = map[uint64]bool{}, 0, 0
+		l.mu.Unlock()
+		l.Log.InfoContext(ctx, "the lock's floor passed what this node read; it drops its state and restores again")
+	}
 	keys, err := l.list(ctx, l.Prefix+"checkpoint/", "")
 	if err != nil {
 		return err
@@ -140,14 +164,27 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 // taken it, and starts renewing it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
 	for {
-		if err := l.Load(ctx, state); err != nil {
+		if err := l.start(ctx, state); err != nil {
+			return err
+		}
+		from := l.loaded.Load()
+		err := l.follow(ctx, state)
+		l.mu.Lock()
+		floor := l.lock.Floor
+		l.mu.Unlock()
+		if from < floor {
+			l.again = true
+			l.Log.InfoContext(ctx, "the lock's floor is past where this writer read from; it restores before its term starts", "floor", floor, "from", from)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		if l.seen > l.term.Load() {
 			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
 			return ErrFenced
 		}
-		err := l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
+		err = l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
 		if err == nil {
 			l.mu.Lock()
 			l.starts[l.loaded.Load()] = true

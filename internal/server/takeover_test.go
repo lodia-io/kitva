@@ -430,3 +430,53 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		t.Fatalf("the branch after a restart: %d", n)
 	}
 }
+
+func TestANodeWhoseFirstLoadMeetsAGapServes(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	put := func(from, to int) {
+		for i := from; i <= to; i++ {
+			if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkpoint := func() {
+		for a.Checkpoint(short(t)) != nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	put(1, 5)
+	checkpoint()
+	reached, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := &gate{Bucket: mem, onCall: func(_ int, op, key string) {
+		if op == "list" && key == "t/log/" {
+			once.Do(func() {
+				close(reached)
+				<-release
+			})
+		}
+	}}
+	s := startNode(t, held, "t/", nil)
+	<-reached
+	put(6, 10)
+	checkpoint()
+	put(11, 15)
+	checkpoint()
+	segments, _ := mem.List(t.Context(), "t/log/", "")
+	t.Logf("S restored the first checkpoint; the log is now %v", segments)
+	close(release)
+	select {
+	case err := <-s.done:
+		t.Fatalf("S ended after its first Load met the gap: %v", err)
+	case <-time.After(time.Second):
+	}
+	a.stopInOrder(t)
+	s.waitServing(t)
+	got, err := s.client.Get(short(t), "/k/", clientv3.WithPrefix())
+	if err != nil || len(got.Kvs) != 15 {
+		t.Fatalf("S serves %d keys: %v", len(got.Kvs), err)
+	}
+}

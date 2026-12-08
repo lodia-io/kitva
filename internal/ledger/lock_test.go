@@ -50,3 +50,39 @@ func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 		}
 	})
 }
+
+func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		pass := sw.on("list", "t/log/", hold)
+		taken := h.acquire(s, state)
+		<-pass.reached
+
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		b.Release(h.ctx)
+		c, _ := h.open()
+		h.must(c.Acquire(h.ctx, func() {}))
+		h.must(c.Begin(h.ctx, &recorded{}))
+		c.Abandon()
+		h.must(held.land())
+		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.lockOf("t/"), h.list("t/log/"))
+
+		pass.open()
+		h.must(<-taken)
+		h.must(s.Begin(h.ctx, state))
+		t.Logf("S begins at %d: %s", s.Loaded(), state)
+		if !state.has(3) {
+			t.Errorf("S serves without revision 3: a write of the lock lost the floor")
+		}
+	})
+}

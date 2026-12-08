@@ -22,6 +22,7 @@ import (
 
 type recorded struct {
 	mu       sync.Mutex
+	restores int
 	restored int64
 	replayed []int64
 }
@@ -29,6 +30,7 @@ type recorded struct {
 func (r *recorded) Restore(header *kitvapb.CheckpointHeader, _ []*mvccpb.KeyValue) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.restores++
 	r.restored, r.replayed = header.Revision, nil
 }
 
@@ -42,17 +44,26 @@ func (r *recorded) Replay(segment *kitvapb.Segment) {
 	}
 }
 
+func (r *recorded) has(rev int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return rev <= r.restored || slices.Contains(r.replayed, rev)
+}
+
 func (r *recorded) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return fmt.Sprintf("restored %d, replayed %v", r.restored, r.replayed)
+	return fmt.Sprintf("%d restores, restored %d, replayed %v", r.restores, r.restored, r.replayed)
 }
 
 func txn(rev int64) []*kitvapb.Record {
 	return []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: rev}}}}
 }
 
-var errLost = errors.New("the answer was lost")
+var (
+	errLost = errors.New("the answer was lost")
+	errCut  = errors.New("the bucket cannot be reached")
+)
 
 type mode int
 
@@ -60,6 +71,7 @@ const (
 	hold mode = iota
 	strand
 	lose
+	fail
 )
 
 type plan struct {
@@ -73,6 +85,8 @@ type plan struct {
 	release     chan struct{}
 	releaseOnce sync.Once
 	used        bool
+	mu          sync.Mutex
+	landing     func()
 }
 
 func every(p *plan) { p.every = true }
@@ -90,6 +104,18 @@ func (p *plan) matches(op, key string) bool {
 }
 
 func (p *plan) open() { p.releaseOnce.Do(func() { close(p.release) }) }
+
+func (p *plan) land() error {
+	p.mu.Lock()
+	f := p.landing
+	p.landing = nil
+	p.mu.Unlock()
+	if f == nil {
+		return errors.New("nothing is stranded")
+	}
+	f()
+	return nil
+}
 
 type wire struct {
 	bucket.Bucket
@@ -151,6 +177,11 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 			}()
 			return ctx.Err()
 		}
+	case strand:
+		p.mu.Lock()
+		p.landing = late
+		p.mu.Unlock()
+		return errLost
 	case lose:
 		if err := call(); err != nil {
 			return err
@@ -161,7 +192,7 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 		}
 		return errLost
 	default:
-		return errLost
+		return errCut
 	}
 }
 
@@ -306,6 +337,33 @@ func (h *harness) close() {
 func (h *harness) list(prefix string) []string {
 	keys, _ := h.mem.List(context.Background(), prefix, "")
 	return keys
+}
+
+func (h *harness) acquire(l *Ledger, state State) chan error {
+	taken := make(chan error, 1)
+	go func() { taken <- l.Acquire(h.ctx, func() { _ = l.Load(h.ctx, state) }) }()
+	return taken
+}
+
+func (h *harness) sourceUpToA() *Ledger {
+	h.t.Helper()
+	a, _ := h.open()
+	h.must(a.Acquire(h.ctx, func() {}))
+	h.must(a.Begin(h.ctx, &recorded{}))
+	h.must(a.Append(h.ctx, txn(2)))
+	h.checkpoint(a, 2, 2)
+	a.Release(h.ctx)
+	return a
+}
+
+func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {
+	h.t.Helper()
+	held := bw.on("create", key("t/", "log", 3), strand, meanwhile(func() { h.must(a.Append(h.ctx, txn(3))) }))
+	h.must(b.Begin(h.ctx, &recorded{}))
+	if b.Loaded() != 4 {
+		h.t.Fatalf("B's term start is at %d, want 4", b.Loaded())
+	}
+	return held
 }
 
 func (h *harness) checkpoint(l *Ledger, at uint64, rev int64) {

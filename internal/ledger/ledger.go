@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,6 +58,10 @@ type Ledger struct {
 	term     atomic.Uint64
 	// seen is the highest term among the checkpoint and the segments loaded.
 	seen uint64
+	// from is the lowest loaded a call of Load started reading from since the last read of the lock, MaxUint64
+	// for none; again makes the next call restore the newest checkpoint.
+	from  uint64
+	again bool
 
 	mu         sync.Mutex
 	lock       *kitvapb.Lock
@@ -92,7 +97,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), starts: map[uint64]bool{}, renewed: make(chan struct{}), lost: make(chan struct{})}
+	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, renewed: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err
 	}
