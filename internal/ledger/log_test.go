@@ -424,3 +424,25 @@ func TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe(t *testing.T) {
 		}
 	})
 }
+
+func TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		ww.on("append", key("t/", "log", 2), lose).open()
+		err := w.Append(h.ctx, txn(2))
+		fenced := false
+		select {
+		case <-w.Lost():
+			fenced = true
+		default:
+		}
+		t.Logf("W's append at 2, its answer lost after it landed: %v; fenced %v; W at %d; the log %v", err, fenced, w.Loaded(), h.mem.Indexes("t/"))
+		if err != nil || fenced || w.Loaded() != 2 {
+			t.Errorf("W took its own segment at 2 for another writer's: Append %v, fenced %v, at %d", err, fenced, w.Loaded())
+		}
+	})
+}

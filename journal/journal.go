@@ -31,14 +31,15 @@ var (
 //  7. Tags MUST NOT be empty, are opaque, and are passed back byte for byte. Other bytes MUST give another tag; the
 //     same bytes MAY keep it. A caller MUST take an empty tag, from a write or from Get, as an answer not known.
 //  8. List returns, in any order, every object directly under dir, a prefix that ends in a slash, whose create was
-//     answered before the call, and none whose delete was. Kitva lists only directories with no deeper levels, so a
-//     journal MAY list one level or all.
+//     answered or that a read returned before the call, and none whose delete was answered. Kitva lists only
+//     directories with no deeper levels, so a journal MAY list one level or all.
 //  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
 //     writes never both succeed against the same state, and a write answered is seen by every later call from any
 //     process.
 //  10. Every write MUST be durable, within the failure domain the journal states, once any call has observed it,
-//     answered or returned by a read. A store that can show a commit before it is durable, asynchronous replication
-//     with failover, lifecycle expiry and last-writer-wins replication are outside this contract.
+//     answered or returned by a read. A store that can show a commit before it is durable is outside this contract
+//     unless the journal reads only what is durable; so are asynchronous replication with failover, lifecycle expiry
+//     and last-writer-wins replication.
 //  11. Objects and entries are apart. Kitva names no object under <log>log/ for any log it writes, so a journal MAY
 //     keep a log's entries there; an entry is reached only through Append, Read and Trim, and MUST NOT appear in a
 //     List of a directory Kitva lists. A log's indexes are independent of other logs'.

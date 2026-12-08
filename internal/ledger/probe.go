@@ -70,6 +70,14 @@ func (l *Ledger) probe(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if _, err := p.holds(a, []byte("4")); err != nil {
+		return err
+	}
+	if _, _, err := p.get(missing); err == nil {
+		return brokenRule("%s is there though every write of it was refused", missing)
+	} else if !errors.Is(err, journal.ErrNotFound) {
+		return err
+	}
 
 	for _, k := range []string{lower, upper} {
 		if _, err := p.create(k, []byte(k)); err != nil {

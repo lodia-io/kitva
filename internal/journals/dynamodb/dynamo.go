@@ -103,7 +103,11 @@ func (b *Journal) put(ctx context.Context, key string, data []byte, cond string,
 	var large string
 	if len(data) > itemMax {
 		large = "large/" + key + "/" + tag
-		if _, err := b.large.Create(ctx, large, data); err != nil {
+		_, err := b.large.Create(ctx, large, data)
+		if errors.Is(err, journal.ErrRefused) {
+			return "", fmt.Errorf("dynamodb: the bucket refused %s, the body of %s: %v", large, key, err) //nolint:errorlint // not ErrRefused: the table never evaluated the item's condition
+		}
+		if err != nil {
 			return "", err
 		}
 		item["s3"] = &types.AttributeValueMemberS{Value: large}

@@ -80,7 +80,8 @@ type Ledger struct {
 	// want is the floor a collection asks the renewals for; renewed is closed and replaced at each renewal.
 	want    uint64
 	renewed chan struct{}
-	// collected is how far this writer's collections finished, which the next renewal writes into the lock.
+	// collected is how far collections finished, from the lock this ledger took and its own collections since, and
+	// at least through on a branch; the next renewal writes it into the lock.
 	collected uint64
 
 	collecting sync.Mutex

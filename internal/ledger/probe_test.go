@@ -88,6 +88,20 @@ func openOn(t *testing.T, j journal.Journal) error {
 
 var errUnknown = errors.New("the store answered 503")
 
+func appliedThoughRefused(r *rogue, applies func(key, tag string) bool) func(context.Context, string, []byte, string) (string, error) {
+	return func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+		newTag, err := r.Journal.Replace(ctx, key, data, tag)
+		if errors.Is(err, journal.ErrRefused) && applies(key, tag) {
+			if _, now, gerr := r.Journal.Get(ctx, key); gerr == nil {
+				_, _ = r.Journal.Replace(ctx, key, data, now)
+			} else {
+				_, _ = r.Journal.Create(ctx, key, data)
+			}
+		}
+		return newTag, err
+	}
+}
+
 func TestTheProbeFindsEachBrokenRule(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -148,6 +162,23 @@ func TestTheProbeFindsEachBrokenRule(t *testing.T) {
 				}
 				return r.Journal.Replace(ctx, key, data, tag)
 			}
+		}},
+		{"a replace of a missing key answered not found", func(r *rogue) {
+			r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+				if _, _, err := r.Journal.Get(ctx, key); errors.Is(err, journal.ErrNotFound) {
+					return "", journal.ErrNotFound
+				}
+				return r.Journal.Replace(ctx, key, data, tag)
+			}
+		}},
+		{"a replace under a tag the object no longer has applied though refused", func(r *rogue) {
+			r.onReplace = appliedThoughRefused(r, func(key, tag string) bool { return strings.HasSuffix(key, "objects/a") && tag != `"0"` })
+		}},
+		{`a replace under "0" applied though refused`, func(r *rogue) {
+			r.onReplace = appliedThoughRefused(r, func(_, tag string) bool { return tag == `"0"` })
+		}},
+		{"a replace of a missing key applied though refused", func(r *rogue) {
+			r.onReplace = appliedThoughRefused(r, func(key, _ string) bool { return strings.HasSuffix(key, "objects/missing") })
 		}},
 		{"names that differ only in case", func(r *rogue) {
 			r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
@@ -253,11 +284,13 @@ func TestTheProbePassesWhereItsOwnWritesExplainAnAnswer(t *testing.T) {
 		name   string
 		answer error
 		ops    []string
+		on     string
 	}{
-		{"a create refused after it landed", journal.ErrRefused, []string{"create"}},
-		{"a replace refused after it landed", journal.ErrRefused, []string{"replace"}},
-		{"an append refused after it landed", journal.ErrRefused, []string{"append"}},
-		{"the first answer of each call lost", errUnknown, []string{"get", "create", "replace", "list", "delete", "append", "read", "trim"}},
+		{"a create refused after it landed", journal.ErrRefused, []string{"create"}, ""},
+		{"a replace refused after it landed", journal.ErrRefused, []string{"replace"}, ""},
+		{"an append refused after it landed", journal.ErrRefused, []string{"append"}, ""},
+		{"the first answer of each call lost", errUnknown, []string{"get", "create", "replace", "list", "delete", "append", "read", "trim"}, ""},
+		{"a create whose answer was lost settled by reading and then listed", errUnknown, []string{"create"}, "case/K"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -268,7 +301,7 @@ func TestTheProbePassesWhereItsOwnWritesExplainAnAnswer(t *testing.T) {
 					if call.Op == "append" {
 						logs = append(logs, call.Log)
 					}
-					if !slices.Contains(c.ops, call.Op) || answered[call.Op] {
+					if !slices.Contains(c.ops, call.Op) || answered[call.Op] || !strings.HasSuffix(strings.Join(call.Keys, ","), c.on) {
 						return nil
 					}
 					answered[call.Op] = true

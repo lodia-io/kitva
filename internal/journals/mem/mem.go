@@ -72,7 +72,7 @@ func (m *Journal) Get(_ context.Context, key string) (data []byte, tag string, e
 		if !ok {
 			return journal.ErrNotFound
 		}
-		data, tag = o.data, o.tag
+		data, tag = slices.Clone(o.data), o.tag
 		return nil
 	})
 	return data, tag, err
@@ -144,7 +144,7 @@ func (m *Journal) Read(_ context.Context, log string, index uint64) (data []byte
 		if !ok {
 			return journal.ErrNotFound
 		}
-		data = e
+		data = slices.Clone(e)
 		return nil
 	})
 	return data, err

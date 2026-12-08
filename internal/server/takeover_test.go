@@ -21,12 +21,14 @@ import (
 func writers(t *testing.T, j journal.Journal, prefix string, upTo uint64) map[string]int {
 	t.Helper()
 	out := map[string]int{}
-	for n := uint64(1); n <= upTo; n++ {
+	for n := uint64(1); ; n++ {
 		data, err := j.Read(t.Context(), prefix, n)
-		if errors.Is(err, journal.ErrNotFound) {
+		switch {
+		case errors.Is(err, journal.ErrNotFound) && n <= upTo:
 			continue
-		}
-		if err != nil {
+		case errors.Is(err, journal.ErrNotFound):
+			return out
+		case err != nil:
 			t.Fatal(err)
 		}
 		seg := &kitvapb.Segment{}
@@ -35,7 +37,6 @@ func writers(t *testing.T, j journal.Journal, prefix string, upTo uint64) map[st
 		}
 		out[seg.Writer]++
 	}
-	return out
 }
 
 func bump(ctx context.Context, c *clientv3.Client, rev int64, value int) (int64, error) {

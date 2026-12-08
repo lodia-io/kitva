@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -320,4 +321,34 @@ func TestForkFindsTheEndOfItsSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestABranchWhoseSourceLacksAnIndexThroughThroughDoesNotServe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		h.must(a.Append(h.ctx, txn(4)))
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+		h.must(h.mem.Trim(h.ctx, "t/", 3))
+		h.mem.mu.Lock()
+		h.mem.broken = slices.DeleteFunc(h.mem.broken, func(b string) bool { return strings.HasPrefix(b, key("t/", "log", 3)+" trimmed") })
+		h.mem.mu.Unlock()
+
+		x, _ := h.openAt("x/")
+		state := &recorded{}
+		loaded := x.Load(h.ctx, state)
+		h.must(x.Acquire(h.ctx, func() {}))
+		begun := x.Begin(h.ctx, state)
+		t.Logf("root %v; the source's log %v; the branch's floor %d; Load: %v; Begin: %v; the branch at %d: %s", root, h.mem.Indexes("t/"), h.mem.lockOf("x/").Floor, loaded, begun, x.Loaded(), state)
+		if loaded == nil || begun == nil {
+			t.Errorf("the branch's node goes on though its source lacks index 3, at or below through %d: Load %v, Begin %v", root.Through, loaded, begun)
+		}
+	})
 }
