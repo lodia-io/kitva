@@ -31,7 +31,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   A refusal is settled by reading the lock: the renewal's own bytes mean the answer was lost and the lock is as read, anything else means it stops.
 - **No clock is shared.**
   The holder counts from the moment it first sent a renewal, a waiting instance from the moment it first saw that renewal's tag, which is later; each uses its own monotonic clock, and no time is written into the lock.
-- **The fence on every write is the conditional create of the next segment** ([the log](the-log-and-the-revision.md)), and the lock fences what the log cannot: a collection deletes only under the lock, a new term serves only once the lock confirms it, and every reader trusts the lock's floor.
+- **The fence on every write is the conditional create of the next segment** ([the log](the-log-and-the-revision.md)), and the lock fences what the log cannot: a collection deletes only up to a floor the lock carries, a new term serves only once the lock confirms it, and every reader trusts the lock's floor.
   `Begin` creates the term's first segment before the instance serves, so that an earlier writer's next create fails; if that index is taken, the new writer reads the segment, applies it, and tries the next, and one of a higher term means it has been replaced itself and stops.
 - **A stop in order** ends the renewals and writes the lock once more with `released`, and the next writer takes it at once.
 - **Never delete or rewrite the lock by hand.**
@@ -50,7 +50,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Kitva compares each side's own monotonic durations, so the holder's window ends before the taker's wait does, by the margin, whatever the wall clocks say.
 - **A renewal's validity counts from its first send**, since a waiting instance may have seen its tag from then; counting from a retry that a read settled would let the old holder answer reads past the moment the new one takes the lock.
 - **One renewal is one request**: 30 a minute at the defaults, where a renewal that reads and then writes is twice that.
-  The floor adds nothing to that, and nothing to a write or to a standby's poll: a collection waits for the next renewal instead.
+  The floor adds nothing to that, and nothing to a write or to a standby's poll: a collection waits for the next renewal instead, unless the lock carries its floor already.
 
 ## Rejected
 
@@ -63,7 +63,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 
 - **A takeover after a kill waits for the lock's validity** and little more; at the defaults, 6 s, plus one renewal's round trip for `Begin`'s confirmation.
   A longer validity cuts an idle instance's 30 renewals a minute and lengthens the wait; it is the operator's trade.
-- **A collection waits for the next renewal**, at most `-lock-renew`.
+- **A collection waits for the next renewal**, at most `-lock-renew`, unless the lock carries its floor already.
 - **A standby that fell behind the floor restores the newest checkpoint** instead of failing at the gap; a restore after a take right after a refused one runs in `Begin`, under the new lock, so one slower than the lock's validity loses that takeover to another node and nothing else.
 - **Reads depend on assumptions that writes do not**: that the two clocks run at about the same rate, and that a holder does not stall between checking its window and sending an answer for longer than the margin, a sixth of the validity.
   A pause of the whole machine breaks them, since Go's monotonic clock does not count it: suspend, hibernation, a QEMU/KVM stop of a guest that keeps time on kvm-clock, a CRIU restore; the reader can then serve past its window by the length of the pause.

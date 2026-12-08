@@ -9,9 +9,9 @@ Built; `internal/ledger` holds the log, `internal/server/server.go` the committe
   A record is what a transaction did (its revision and its events, as `mvccpb.Event` without `prev_kv`), a lease granted, a lease revoked, or the start of a term.
   The log is the watch stream, stored.
 - **Segment `n+1` is created only after segment `n` exists, with `If-None-Match: *`.**
-  The log has no holes and no forks, whoever writes it, and the revisions in it are one sequence.
+  Above the lock's floor the log has no holes and no forks, whoever writes it, and the revisions in it are one sequence.
   A writer whose next index is taken has been replaced.
-  No answer, acknowledgement or start rests on any value at an index but the first one written there: an index above the lock's floor keeps its first value, and a create that lands late can put a segment back only at an index a collection deleted, at or below the floor, where no start reads; a reader that reads it starts over before it serves, and a standby before it takes the lock ([the lock](the-lock.md)).
+  No answer, acknowledgement or start rests on any value at an index but the first one written there: an index above the lock's floor keeps its first value, and a create that lands late can put a segment back only at an index a collection deleted, at or below the floor, where no start reads; a reader that reads it starts over before it serves, and a standby before it takes the lock ([the lock](the-lock.md)); two branches whose names flatten alike are the exception ([checkpoints and branches](checkpoints-and-branches.md)).
 - **A new writer's first act is to create the next segment**, so a takeover is itself a write to the log.
 - **One committer goroutine assigns revisions.**
   A transaction that changes something takes the newest revision plus one, as etcd does; one that changes nothing takes none.

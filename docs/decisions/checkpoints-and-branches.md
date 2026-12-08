@@ -41,7 +41,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 
 - **The pin's gap is closed.**
   The pin is written after the source's objects are listed, and a collection that runs between the two lists the pins only once its floor is in the lock, so either it sees the pin or `Fork` sees its floor.
-  How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key.
+  How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key, so one branch's checkpoint deletes the other's pin, and the source may then collect what that branch still reads and the branch serve without writes the source acknowledged.
 - **Each term's first segment stays for good**: a few hundred bytes per takeover.
   S3 Express takes no `StartAfter` and `file://` reads its whole directory, so there every listing of `log/` reads them all.
 - **A checkpoint is built in memory and sent as one `PUT`**: a state of 1 GiB needs 1 GiB more for the moment, and S3's limit for one `PUT` is 5 GiB ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UploadingObjects.html)).
