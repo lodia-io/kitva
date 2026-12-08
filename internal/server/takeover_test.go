@@ -446,7 +446,14 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 		}
 	}
 
-	checkpoint(x)
+	x.stopInOrder(t)
+	y := startNode(t, mem, "x/", nil)
+	y.waitServing(t)
+	if n, _ := counter(t, y.client); n != 1000 {
+		t.Fatalf("the branch after a restart: %d", n)
+	}
+
+	checkpoint(y)
 	if pins, _ := mem.List(t.Context(), "t/pins/", ""); len(pins) != 0 {
 		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
 	}
@@ -456,11 +463,11 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	if _, _, err := mem.Get(t.Context(), through); err == nil {
 		t.Fatalf("the source kept %s once the branch no longer needed it", through)
 	}
-	x.stopInOrder(t)
-	y := startNode(t, mem, "x/", nil)
-	y.waitServing(t)
-	if n, _ := counter(t, y.client); n != 1000 {
-		t.Fatalf("the branch after a restart: %d", n)
+	y.stopInOrder(t)
+	z := startNode(t, mem, "x/", nil)
+	z.waitServing(t)
+	if n, _ := counter(t, z.client); n != 1000 {
+		t.Fatalf("the branch after a restart from its own checkpoint: %d", n)
 	}
 }
 
