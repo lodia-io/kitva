@@ -355,5 +355,5 @@ case "${1:-}" in
         --key-schema AttributeName=d,KeyType=HASH AttributeName=n,KeyType=RANGE >/dev/null
       aws dynamodb wait table-exists "${T[@]}"
     fi ;;
-  *) sed -n '2,29p' "$0" >&2; exit 2 ;;
+  *) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" >&2; exit 2 ;;
 esac

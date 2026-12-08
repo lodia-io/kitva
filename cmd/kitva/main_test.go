@@ -213,6 +213,14 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	}
 }
 
+func TestRunStoppedWhileItWaitsForItsJournalReturnsNil(t *testing.T) {
+	r := start(t, "-journal", "unix://"+socketPath(t))
+	eventually(t, "an unready /readyz", r, func() bool { return r.ready() == http.StatusServiceUnavailable })
+	if err := r.stop(t); err != nil {
+		t.Errorf("run, stopped while it waits for its journal: %v", err)
+	}
+}
+
 func TestRunWaitsForADirectoryThatDoesNotExistYet(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "journal")
 	r := start(t, "-journal", "file://"+root+"?prefix=t/")

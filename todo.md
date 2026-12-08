@@ -34,6 +34,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Nothing sweeps `large/`.
 - A 2xx with no body from something that is not the store reads as the store's answer: an absent item, an empty listing, and a write that landed.
 - A run of the kit leaves in the bucket the bodies its cancelled writes staged, 96 MiB on the fake.
+- A body's delete that runs after its call was cancelled has no deadline of its own, so a bucket that takes the request and never answers holds the call.
 - The lab's `bucket_list` in `lab/run.py` reads the table's items by attribute name, unchecked against the layout of an entry's item, and the lab runs on DynamoDB only in AWS.
 
 ## The directory journal
@@ -63,6 +64,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## The example provider
 
 - A file replaced at its path under a running `journal-sqlite` is served under the identity taken at start, since `database/sql` may open its next connection to the new file.
-- A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, and a `Delete` or a `Trim` of more than 32,766 names answer not known.
+- A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, a `Delete` of more than 32,766 keys and a `Trim` of more than 32,765 indexes answer not known.
 - The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
 - Its CI job has not run: the sync's cost on Linux, the runner's two cores and `modernc.org/sqlite` under the race detector there are untried.

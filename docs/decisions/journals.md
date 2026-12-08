@@ -11,6 +11,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   Kitva's objects are `<prefix>lock`, `<prefix>root`, `<prefix>checkpoint/<20 digits>`, `<prefix>pins/<name>` and the probe's `<prefix>probe/<id>/objects/…`.
   Its logs are the one its own prefix names, the probe's `<prefix>probe/<id>/`, and a branch's reads of its source's log up to `through`.
   A prefix is empty or ends in a slash.
+  A key is segments joined by slashes, each one or more of the ASCII letters, the digits, `.`, `_` and `-`, none starting with a dot: Kitva sends no other name, each is a name of its own, in the case of a letter too, and no byte of one is a pattern.
 - **The log is apart from the objects**, so that a journal lays entries out for its store: S3 and the directory keep an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own.
   Kitva names no object under `<log>log/` for any log it writes.
 - **A call has three outcomes.**
@@ -49,7 +50,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 | memory, for tests | `mem://?prefix=t1/` | |
 | a provider of its own | `unix:///run/kitva/journal.sock?prefix=t1/` | |
 
-  The prefix is empty or ends in a slash, and a prefix that does not is refused.
+  The prefix is empty or ends in a slash, and a prefix that does not is refused; so is one with a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-`, a name no journal is asked to hold and the directory journal cannot.
   A URL is refused when it would reach the wrong journal: an unknown scheme; a path on `s3://`, `dynamodb://` or `mem://`, which would name a prefix that a reader may drop, so that `s3://tenants/t1/` and `s3://tenants/t2/` share one; a host or an empty path on `file://` and `unix://`, whose path is the directory or the socket; a parameter the scheme does not take; a repeated parameter; a query that cannot be read; a fragment, which can swallow the query; user information; an opaque URL; and `dynamodb://` without `bucket`.
   An `endpoint` names a store that is not AWS and is reached by path style.
   S3 Express needs no scheme of its own: the SDK routes a directory bucket by the `--x-s3` suffix of its name.

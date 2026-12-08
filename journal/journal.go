@@ -14,6 +14,11 @@ var (
 
 // Journal holds Kitva's objects and logs. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 //
+// A key is segments joined by slashes, and a directory and a log's name are empty or segments each followed by a
+// slash. A segment is one or more of the ASCII letters, the digits, '.', '_' and '-', and does not start with a '.'.
+// Kitva sends no other name, and each is a name of its own: rule 9 holds for two that differ in any byte, in the
+// case of a letter too, and no byte of a name is a pattern.
+//
 //  1. Outcomes. A call that returns nil MUST have taken effect. A call MUST return ErrRefused only when the store
 //     evaluated the call's condition against committed state and it did not hold. Get and Read MUST return
 //     ErrNotFound only when the store answered that the key or index is absent from committed state, and other

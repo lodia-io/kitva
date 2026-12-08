@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -37,6 +38,8 @@ type URL struct {
 	// Params holds the other parameters the URL carries, none of them empty.
 	Params map[string]string
 }
+
+var validPrefix = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$`)
 
 // Parse checks raw, a URL as `kitva run --journal` takes it:
 //
@@ -86,6 +89,9 @@ func Parse(raw string) (*URL, error) {
 	}
 	if j.Prefix != "" && !strings.HasSuffix(j.Prefix, "/") {
 		return refuse("the prefix %q does not end in a slash", j.Prefix)
+	}
+	if j.Prefix != "" && !validPrefix.MatchString(j.Prefix) {
+		return refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
 	}
 	switch u.Scheme {
 	case "s3", "dynamodb":
