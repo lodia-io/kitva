@@ -1,7 +1,7 @@
 # A lock renewed with `If-Match` decides who tries to write and carries the floor that bounds every delete
 
 Decided 2026-12-07, changed 2026-12-08.
-Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Release`), and `internal/ledger/log.go` the checks and the confirmation in `Load` and `Begin`.
+Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
 

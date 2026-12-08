@@ -62,8 +62,8 @@ type Ledger struct {
 	term     atomic.Uint64
 	// seen is the highest term among the checkpoint and the segments loaded.
 	seen uint64
-	// from is the lowest loaded a call of Load started reading from since the last read of the lock, MaxUint64
-	// for none; again makes the next call restore the newest checkpoint.
+	// from is the lowest loaded a call of Load started reading from since the last read of the lock that
+	// succeeded, MaxUint64 for none; again makes the next call restore the newest checkpoint.
 	from  uint64
 	again bool
 

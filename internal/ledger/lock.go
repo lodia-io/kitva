@@ -37,8 +37,8 @@ func (l *Ledger) writeLock(ctx context.Context, lock *kitvapb.Lock, tag string) 
 // that is held only after it has watched it stay unrenewed for as long as the lock says it is valid. It takes a
 // term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
 // terms. While it waits it calls waiting, which may bring the state closer to the log's end. A read of the lock
-// whose floor is past where a call of Load started reading since the last read makes the next Load restore, and
-// takes nothing.
+// whose floor is past where a call of Load started reading since the last read that succeeded makes the next Load
+// restore, and takes nothing.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var seen, waitingFor string
 	var since time.Time

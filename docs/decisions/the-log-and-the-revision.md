@@ -11,7 +11,7 @@ Built; `internal/ledger` holds the log, `internal/server/server.go` the committe
 - **Segment `n+1` is created only after segment `n` exists, with `If-None-Match: *`.**
   The log has no holes and no forks, whoever writes it, and the revisions in it are one sequence.
   A writer whose next index is taken has been replaced.
-  Every index anyone reads holds one value for good: a create that lands late can put a segment back at an index a collection deleted, at or below the lock's floor, where no start and no reader reads ([the lock](the-lock.md)).
+  Every index anyone reads holds one value for good: a create that lands late can put a segment back at an index a collection deleted, at or below the lock's floor, where no start reads, and a reader that reads it starts over before it serves or takes the lock ([the lock](the-lock.md)).
 - **A new writer's first act is to create the next segment**, so a takeover is itself a write to the log.
 - **One committer goroutine assigns revisions.**
   A transaction that changes something takes the newest revision plus one, as etcd does; one that changes nothing takes none.

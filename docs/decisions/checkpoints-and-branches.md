@@ -52,6 +52,6 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 ## Code
 
 - `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
-- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's checkpoint.
+- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before.
 - `internal/server/server.go` — `checkpoint`, the rule for when one is written; `cmd/kitva/main.go` — `fork`, `POST /checkpoint`.
 - `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.

@@ -327,7 +327,8 @@ func (s *Server) expired() []*proposal {
 	return batch
 }
 
-// Checkpoint writes a checkpoint now; it returns once the bucket holds it.
+// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once the collection is over,
+// and its error may be the collection's, with the checkpoint written.
 func (s *Server) Checkpoint(ctx context.Context) error {
 	if s.Ledger == nil {
 		return errors.New("kitva: nothing is kept, so there is nothing to checkpoint")

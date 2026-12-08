@@ -19,38 +19,43 @@ The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.g
   Each property that carries safety is checked by breaking the code, one line at a time, and the break must fail a test: no term segment, a held lock taken at once, reads outside the lock's window, an answer before the upload, a renewal that writes the same bytes, a taken index ignored, a collection past the checkpoint, a replay without `prev_kv`, a progress answer one revision ahead, a lease's keys deleted in another order.
   A mutant that survives is named, not ignored.
   Ten of eleven failed a test when run by hand.
-- **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one, each fail a test under `-race`:
+- **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one and for each other way to break it, each fail a test under `-race`:
 
 | Mutant | The tests it fails |
 | --- | --- |
-| 1. A collected term start | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept` |
-| 2a. A header without the term starts: not written | `TestATermStartIsKeptAfterARestartFromAHeader` |
-| 2b. A header without the term starts: not read by `restore` | `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 1. A collected term start | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept` |
+| 2a. A header without the term starts: not written | `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 2b. A header without the term starts: not read by `restore` | `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 2c. A header without the term starts: the one at its own index | `TestATermStartAtTheCheckpointsIndexIsKept` |
 | 3a. No term start noted by `Load` | `TestATermStartLearnedByFollowingIsKept` |
-| 3b. No term start noted by `Begin` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartIsKeptAfterARestartFromAHeader` |
-| 4. A delete before its renewal | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCollectorDeletesNothing`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestASuccessorPausedInBeginDoesNotServe`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 3b. No term start noted by `Begin` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 4. A delete before its renewal | `TestABranchKeepsItsPinUntilItHasACheckpoint`, `TestABranchStandbyRestoresPastARefillInItsSource`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCollectorDeletesNothing`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 5. `collect` going on after any renewal that succeeds once it raised the floor | `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor` |
-| 6. A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend` |
-| 7. A retry that is not byte for byte | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend` |
-| 8a. A write of the lock that drops the floor: in `Acquire` | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 6. A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
+| 7. A retry that is not byte for byte | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
+| 8a. A write of the lock that drops the floor: in `Acquire` | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 8b. A write of the lock that drops the floor: in a renewal | `TestEveryWriteOfTheLockCarriesTheFloor` |
-| 8c. A write of the lock that drops the floor: in `Release` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 8c. A write of the lock that drops the floor: in `Release` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 9. The pins listed before the renewal | `TestAForkRightAfterThePinsAreListedFails` |
 | 10. A branch that deletes its pin before it raises its floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
-| 11. `Begin` serving before its renewal | `TestASuccessorPausedInBeginDoesNotServe` |
+| 11. `Begin` serving before its renewal | `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe` |
+| 11b. `Begin` serving after a renewal whose answer is not known | `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 12. A pass kept below the floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 13. A check that covers only the last pass | `TestAStandbyRestoresPastARefillBeforeAFailedRead` |
 | 14. A node's first `Load` left unchecked | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillInItsFirstLoad` |
 | 15. A pass that read nothing left unchecked | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
 | 16. A take at the read that found the floor above | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
-| 17. `Begin`'s check removed | `TestATakeRightAfterARefusedOneRestoresInBegin` |
+| 17. `Begin`'s check removed | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins` |
+| 17b. `Begin` returning its load's error before its check | `TestATakeRightAfterARefusedOneWithNoRefillBegins` |
 | 18. `Begin` comparing the `loaded` its load reached | `TestATakeRightAfterARefusedOneRestoresInBegin` |
 | 19. `Fork`'s check removed | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 20. `Fork` comparing the floor with `through` | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 21. `Fork` going on with a source that has no lock | `TestAForkOfASourceWithoutALockFails` |
 | 22. A branch's checkpoint that deletes no pin | `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
+| 22b. A branch that deletes its pin before it has a checkpoint of its own | `TestABranchKeepsItsPinUntilItHasACheckpoint` |
 | 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadMeetsAGapServes` |
-| 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend` |
+| 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
+| 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
 ## Why
 
@@ -82,8 +87,8 @@ The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.g
 - `internal/server/takeover_test.go` — the takeover, kill, checkpoint and branch tests; `internal/server/harness_test.go` — nodes that start, stop and die, and the bucket's faults.
 - `internal/bucket/memory.go` — the bucket in memory, with `Before` and `After` hooks that fail a call or lose its answer.
 - `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared bucket's check of the floor.
-- `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestAStaleCollectorDeletesNothing`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`.
-- `internal/ledger/lock_test.go` — `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`.
-- `internal/ledger/log_test.go` — `TestASuccessorPausedInBeginDoesNotServe`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`.
-- `internal/ledger/branch_test.go` — `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkOfASourceWithoutALockFails`, `TestABranchOfASourceWithATakeoverBegins`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`.
+- `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartLearnedByFollowingIsKept`, `TestAStaleCollectorDeletesNothing`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`.
+- `internal/ledger/lock_test.go` — `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend`.
+- `internal/ledger/log_test.go` — `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`.
+- `internal/ledger/branch_test.go` — `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkOfASourceWithoutALockFails`, `TestABranchOfASourceWithATakeoverBegins`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestABranchKeepsItsPinUntilItHasACheckpoint`.
 - `lab/` — the scenarios against a real `kube-apiserver`, a kubelet and a bucket.
