@@ -36,8 +36,8 @@ const staging = ".tmp"
 // '!' and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a '!', a byte at
 // or above 0x80, a NUL, an empty segment or one that starts with a dot is refused.
 //
-// Before it answers from an absence (not found, an empty list of a missing directory, a delete or a trim that found
-// nothing, a replace refused for a missing key), it checks that the root is still the directory at the path New
+// Before it answers from an absence (not found, a list, which says what a directory does not hold, a delete or a
+// trim that found nothing, a replace refused for a missing key), it checks that the root is still the directory at the path New
 // opened, and answers an error when it is not; a root renamed away goes on answering what its own tree holds.
 type Journal struct {
 	root   *os.Root
@@ -425,6 +425,9 @@ func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
 	defer f.Close()
 	entries, err := f.ReadDir(-1)
 	if err != nil {
+		return nil, err
+	}
+	if err := j.inPlace(); err != nil {
 		return nil, err
 	}
 	var keys []string

@@ -29,7 +29,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## The DynamoDB journal
 
 - Nothing of its layout, its trims' adaptive mode or its spellings of errors has run against AWS.
-- A body is left in the bucket, named by no item, when a `DeleteItem`'s answer is lost after it landed, when a large write's `PutItem` never landed, and when the delete of a replaced body fails.
+- A body is left in the bucket, named by no item, when a `DeleteItem`'s answer is lost after it landed, when a large write's `PutItem` never landed, when a `Replace`'s answer is lost after it landed, when the delete of a replaced body fails, and when the process dies between an item's write or delete and the delete of the body it replaced or named.
   A body whose delete fails three times is named in the error and left.
   Nothing sweeps `large/`.
 - A 2xx with no body from something that is not the store reads as the store's answer: an absent item, an empty listing, and a write that landed.

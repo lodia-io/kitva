@@ -468,6 +468,47 @@ func TestABodyWhoseCreateTheBucketRefusesIsNotKnown(t *testing.T) {
 	}
 }
 
+func TestABodyTheBucketCannotGiveIsNotKnown(t *testing.T) {
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			j, _, bucket := open(t)
+			if _, err := k.write(t.Context(), j, 1, big('b')); err != nil {
+				t.Fatal(err)
+			}
+			bucket.Before = func(call mem.Call) error {
+				if call.Op == "get" {
+					return errors.New("the bucket answered 503")
+				}
+				return nil
+			}
+			if _, err := k.read(t.Context(), j, 1); !notKnown(err) {
+				t.Errorf("a read whose body the bucket could not give answered %v, want not known", err)
+			}
+		})
+	}
+}
+
+func TestABodyWhoseCreateIsNotKnownWritesNoItem(t *testing.T) {
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			j, f, bucket := open(t)
+			bucket.Before = func(call mem.Call) error {
+				if call.Op == "create" {
+					return errors.New("the bucket answered 503")
+				}
+				return nil
+			}
+			puts := f.count("PutItem")
+			if _, err := k.write(t.Context(), j, 1, big('b')); !notKnown(err) {
+				t.Errorf("a write whose body the bucket may not hold answered %v, want not known", err)
+			}
+			if n := f.count("PutItem") - puts; n != 0 {
+				t.Errorf("%d items written for a body the bucket may not hold", n)
+			}
+		})
+	}
+}
+
 func TestAnEntryAndAnObjectOfTheSameNameNeverMeet(t *testing.T) {
 	j, _, _ := open(t)
 	ctx := t.Context()

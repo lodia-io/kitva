@@ -563,6 +563,7 @@ func TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown(t *testing.T) {
 		_, calls["create"] = j.Create(ctx, "t1/b", []byte("2"))
 		_, calls["replace"] = j.Replace(ctx, "t1/a", []byte("3"), tag)
 		_, calls["list"] = j.List(ctx, "t1/")
+		_, calls["list of the root"] = j.List(ctx, "")
 		calls["delete"] = j.Delete(ctx, "t1/a")
 		calls["append"] = j.Append(ctx, "t1/", 2, []byte("4"))
 		_, calls["read"] = j.Read(ctx, "t1/", 1)
