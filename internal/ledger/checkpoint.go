@@ -74,8 +74,8 @@ var (
 // them, except what a branch has pinned and the terms' first segments. It deletes only once the lock carries a
 // floor at or above what it deletes, so it waits for a renewal unless the lock carries it already; a branch that
 // has a checkpoint of its own raises its floor to through the same way before it deletes the pin at its key in the
-// source, which a branch whose name flattens alike shares. One collection runs at a time; it returns once the
-// ledger is fenced or stopped or ctx ends.
+// source, which a branch whose name flattens alike shares. One collection runs at a time; while it waits for a
+// renewal, it returns once the ledger is fenced or stopped or ctx ends.
 func (l *Ledger) Collect(ctx context.Context) error {
 	l.mu.Lock()
 	begun := l.done != nil

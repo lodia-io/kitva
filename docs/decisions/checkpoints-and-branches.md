@@ -10,7 +10,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 - **When one is written.**
   Once the log after the last has 4,096 segments (`-checkpoint-segments`), or 64 MiB (`-checkpoint-bytes`) and no less than the state holds, and on `POST /checkpoint` on the admin port.
 - **Garbage collection.**
-  The two newest checkpoints are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start.
+  The two newest checkpoints are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start, but on a branch with one checkpoint of its own, which deleted its pin at that checkpoint.
   Everything older is deleted after each checkpoint, 100 objects to a request, but each term's first segment, which an earlier writer's late create must still meet; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
 - **Nothing is deleted before the lock carries a floor at or above it.**
   A collection asks the renewals for the older checkpoint's index as the lock's floor, waits until a renewal that carries it has taken effect, unless the lock carries it already, and only then lists the pins and deletes, so a writer that was replaced deletes nothing above the floor its lock already carried ([the lock](the-lock.md)).
@@ -44,7 +44,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   The pin is written after the source's objects are listed, and a collection that runs between the two lists the pins only once its floor is in the lock, so either it sees the pin or `Fork` sees its floor.
   How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key, so one branch's checkpoint deletes the other's pin, and the source may then collect what that branch still reads: the branch may serve without writes the source acknowledged, and once the pinned checkpoint is collected it never starts again, so the writes it acknowledged itself are lost.
 - **Each term's first segment stays for good**: a few hundred bytes per takeover.
-  S3 Express takes no `StartAfter` and `file://` reads its whole directory, so there every listing of `log/` reads them all.
+  S3 Express takes no `StartAfter`, so there every listing of `log/` reads them all.
 - **A checkpoint is built in memory and sent as one `PUT`**: a state of 1 GiB needs 1 GiB more for the moment, and S3's limit for one `PUT` is 5 GiB ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UploadingObjects.html)).
   A multipart upload from a stream is the fix.
 - **A checkpoint is neither compressed nor incremental.**
