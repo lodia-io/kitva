@@ -1,4 +1,4 @@
-package dynamodb
+package dynamodb_test
 
 import (
 	"bytes"
@@ -6,28 +6,36 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"go.kitva.io/kitva/internal/journals/s3"
+	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/journal"
 )
 
 func TestDynamoLargeObject(t *testing.T) {
-	table, name := os.Getenv("KITVA_TEST_DYNAMODB_TABLE"), os.Getenv("KITVA_TEST_S3_BUCKET")
-	if table == "" || name == "" {
-		t.Skip("KITVA_TEST_DYNAMODB_TABLE and KITVA_TEST_S3_BUCKET name a table and a bucket")
+	raw := os.Getenv("KITVA_TEST_JOURNAL")
+	if !strings.HasPrefix(raw, "dynamodb://") {
+		t.Skip("KITVA_TEST_JOURNAL names a table and its bucket as dynamodb://<table>?bucket=<bucket>")
 	}
-	bucket, err := s3.New(t.Context(), "", name)
+	u, err := journals.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := New(t.Context(), table, bucket)
+	table, err := journals.Open(t.Context(), u)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := fmt.Sprintf("test/%d/", time.Now().UnixNano())
-	big := bytes.Repeat([]byte("x"), itemMax+1)
+	b := table.Journal
+	large, err := journals.Open(t.Context(), &journals.URL{Scheme: "s3", Name: u.Params["bucket"],
+		Params: map[string]string{"endpoint": u.Params["bucket_endpoint"], "region": u.Params["region"]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := large.Journal
+	dir := fmt.Sprintf("%stest/%d/", u.Prefix, time.Now().UnixNano())
+	big := bytes.Repeat([]byte("x"), 400<<10)
 
 	tag, err := b.Create(t.Context(), dir+"a", big)
 	if err != nil {

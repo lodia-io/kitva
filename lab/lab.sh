@@ -20,14 +20,15 @@
 #        lab.sh branch <id>               a branch of PREFIX as the bucket holds it now, under PREFIX-<id>
 #        lab.sh s3 <curl arguments>       a signed request to the bucket
 #        lab.sh clean
-#        PREFIX names the tenant's prefix in the bucket (default t1); SPLIT=0 puts Leases and Events into the
+#        PREFIX names the tenant's prefix in the journal (default t1); SPLIT=0 puts Leases and Events into the
 #        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the lock's renewal interval in
 #        seconds (default 2), and the lock is valid for three of them; HELD=1 starts a site without a controller
 #        manager and a scheduler; PEERINFO=1 sends the record the API server keeps of itself every ten seconds to
 #        the scratch as well; S3_BUCKET names a bucket on AWS in S3_REGION (default eu-central-1) in place of
 #        RustFS, reached with the machine's own credentials, and the lab owns every key in it but test/;
 #        DYNAMODB_TABLE beside it keeps the objects in that table instead, the lab's own, and in the bucket only
-#        those too large for an item
+#        those too large for an item; JOURNAL=file keeps the journal in the Docker named volume sl-journal, which
+#        every ledger and every fork mounts at /journal, in place of a bucket, and makes silence refuse
 set -euo pipefail
 LAB="$(cd "$(dirname "$0")" && pwd)"
 WORK="$LAB/.work"
@@ -44,20 +45,36 @@ LWI=${LWI:-2}
 SCRATCH=${SCRATCH:-kitva}
 S3_BUCKET=${S3_BUCKET:-}
 DYNAMODB_TABLE=${DYNAMODB_TABLE:-}
+JOURNAL=${JOURNAL:-}
 S3_REGION=${S3_REGION:-eu-central-1}
 BUCKET=${S3_BUCKET:-tenants}
 S3_KEY=lladmin
 S3_SECRET=lladmin12345
 
-# How Kitva's container reaches the bucket: RustFS on the lab's network, or AWS with the machine's role.
-if [ -n "$S3_BUCKET" ]; then
+# How Kitva's container reaches its journal: RustFS on the lab's network, AWS with the machine's role, or a volume.
+J_MOUNT=""
+if [ "$JOURNAL" = file ]; then
+  S3_ENV=""
+  J_MOUNT="-v sl-journal:/journal"
+elif [ -n "$S3_BUCKET" ]; then
   S3_ENV="-e AWS_REGION=$S3_REGION -e AWS_DEFAULT_REGION=$S3_REGION"
   case "$S3_BUCKET" in *--x-s3) S3_ENV="$S3_ENV -e AWS_S3_EXPRESS=true" ;; esac
-  S3_FLAGS="--s3-bucket $BUCKET${DYNAMODB_TABLE:+ --dynamodb-table $DYNAMODB_TABLE}"
 else
   S3_ENV="-e AWS_ACCESS_KEY_ID=$S3_KEY -e AWS_SECRET_ACCESS_KEY=$S3_SECRET -e AWS_REGION=us-east-1"
-  S3_FLAGS="--s3-endpoint http://sl-bucket:9000 --s3-bucket $BUCKET"
 fi
+
+# The journal's URL for a prefix of it.
+journal_url() {
+  if [ "$JOURNAL" = file ]; then
+    echo "file:///journal?prefix=$1/"
+  elif [ -n "$S3_BUCKET" ] && [ -n "$DYNAMODB_TABLE" ]; then
+    echo "dynamodb://$DYNAMODB_TABLE?bucket=$BUCKET&prefix=$1/"
+  elif [ -n "$S3_BUCKET" ]; then
+    echo "s3://$BUCKET?prefix=$1/"
+  else
+    echo "s3://$BUCKET?endpoint=http://sl-bucket:9000&prefix=$1/"
+  fi
+}
 
 client_cert() {
   local name=$1 subj=$2
@@ -155,7 +172,9 @@ EOF
     docker run -d --name sl-door --network $NET --network-alias api.ll -p 127.0.0.1:27910:6443 \
       -v "$WORK/bin:/tool:ro" -v "$WORK/ctl:/ctl:ro" --entrypoint /tool/door $ETCD_IMAGE >/dev/null
   fi
-  if [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
+  if [ "$JOURNAL" = file ]; then
+    docker volume create sl-journal >/dev/null
+  elif [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
     docker run -d --name sl-bucket --network $NET -p 127.0.0.1:27911:9000 -e RUSTFS_ACCESS_KEY=$S3_KEY -e RUSTFS_SECRET_KEY=$S3_SECRET \
       -v sl-bucket:/data $S3_IMAGE >/dev/null
     for n in a b c; do docker network connect $NET-$n sl-bucket; done
@@ -170,8 +189,8 @@ ledger_up() {
   local s=$1 prefix=$2
   docker run -d --name "sl-$s-ledger" --network "$NET-$s" \
     -p "127.0.0.1:$(port "$s" 0):3379" -p "127.0.0.1:$(port "$s" 1):9090" \
-    $S3_ENV $KITVA_IMAGE run --listen :3379 --admin :9090 $S3_FLAGS \
-    --s3-prefix "$prefix/" --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
+    $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :3379 --admin :9090 --journal "$(journal_url "$prefix")" \
+    --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
 }
 
 control_up() {
@@ -300,6 +319,10 @@ case "${1:-}" in
     docker rm -f "sl-$2-sched" "sl-$2-kcm" >/dev/null 2>&1 || true
     docker stop -t 10 "sl-$2-ledger" >/dev/null ;;
   silence)
+    if [ "$JOURNAL" = file ]; then
+      echo "silence cuts a network, which a volume does not cross: run it on a bucket" >&2
+      exit 1
+    fi
     docker network disconnect $NET "sl-$2-apiserver" >/dev/null 2>&1 || true
     if [ -n "$S3_BUCKET" ]; then
       # Docker's networks are all in 172.16.0.0/12 here: everything past them, S3 and the instance's
@@ -314,7 +337,7 @@ case "${1:-}" in
   door) printf 'sl-%s-apiserver:6443\n' "$2" > "$WORK/ctl/backend" ;;
   node-up) node_up ;;
   branch)
-    docker run --rm --network $NET $S3_ENV $KITVA_IMAGE fork $S3_FLAGS --from "$PREFIX/" --to "$PREFIX-$2/" ;;
+    docker run --rm --network $NET $S3_ENV $J_MOUNT $KITVA_IMAGE fork --from "$(journal_url "$PREFIX")" --to "$(journal_url "$PREFIX-$2")" ;;
   s3) shift; s3 "$@" ;;
   clean)
     docker ps -a --format '{{.Names}}' | grep '^sl-' | xargs -r docker rm -f -v >/dev/null 2>&1 || true

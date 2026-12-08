@@ -18,6 +18,7 @@ usage: run.py lost <label>       the serving site dies, with everything it held;
 import base64
 import datetime
 import http.client
+import io
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ import ssl
 import statistics
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.request
@@ -250,9 +252,29 @@ def bucket_list_s3(prefix, region):
     return [(o["Key"], o["Size"]) for o in (json.loads(raw or "{}").get("Contents") or [])]
 
 
+def bucket_list_file(prefix):
+    """Names and sizes of the files under a prefix of the volume a file:// journal lives on, read through a container
+    that is created and never started: docker cp reads a volume of a container that does not run."""
+    name = "sl-journal-list"
+    sh("docker", "rm", "-f", name, check=False)
+    sh("docker", "create", "--name", name, "-v", "sl-journal:/journal:ro", os.environ.get("KITVA_IMAGE", "kitva:dev"))
+    try:
+        base = prefix.rstrip("/")
+        copied = subprocess.run(["docker", "cp", f"{name}:/journal/{base}", "-"], capture_output=True, timeout=900)
+    finally:
+        sh("docker", "rm", "-f", name, check=False)
+    if copied.returncode != 0:
+        return []
+    parent = base.rpartition("/")[0]
+    with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as tar:
+        return [((parent + "/" if parent else "") + m.name, m.size) for m in tar.getmembers() if m.isfile()]
+
+
 def bucket_list(prefix):
-    """Keys and sizes under a prefix of the bucket."""
+    """Keys and sizes under a prefix of the journal."""
     region = os.environ.get("S3_REGION", "eu-central-1")
+    if os.environ.get("JOURNAL") == "file":
+        return bucket_list_file(prefix)
     if os.environ.get("DYNAMODB_TABLE"):
         large = dict(bucket_list_s3("large/" + prefix, region))
         raw = sh("aws", "dynamodb", "scan", "--table-name", os.environ["DYNAMODB_TABLE"], "--region", region, "--output", "json",

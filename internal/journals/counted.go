@@ -1,4 +1,4 @@
-// Package journals holds the journals built into Kitva, and what counts their requests.
+// Package journals names a journal by a URL and opens it, and counts the requests it is asked.
 package journals
 
 import (
@@ -19,6 +19,8 @@ import (
 var Bounds = []float64{0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5}
 
 // Counted counts the requests a journal was asked, by kind, how long each took, and how each that failed failed.
+// A Get or a Read that finds nothing has not failed: not found is an answer, and a standby's poll reads the next
+// index, which is absent, every time.
 type Counted struct {
 	journal.Journal
 	Gets, Creates, Replaces, Lists, Deletes, Appends, Reads, Trims atomic.Int64
@@ -33,8 +35,6 @@ func Status(err error) string {
 	switch {
 	case errors.Is(err, journal.ErrRefused):
 		return "412"
-	case errors.Is(err, journal.ErrNotFound):
-		return "404"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -64,7 +64,7 @@ func (c *Counted) observe(op string, start time.Time, err error) {
 		i++
 	}
 	counts[i]++
-	if err != nil {
+	if err != nil && !errors.Is(err, journal.ErrNotFound) {
 		c.failed[[2]string{op, Status(err)}]++
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/journal"
 )
@@ -90,7 +92,7 @@ var kinds = []kind{
 }
 
 func TestNewRefusesATableWithoutABucket(t *testing.T) {
-	if j, err := New(t.Context(), "kitva", nil); err == nil {
+	if j, err := New(t.Context(), "kitva", "", "", nil); err == nil {
 		t.Fatalf("New built %v", j)
 	}
 }
@@ -593,5 +595,32 @@ func TestAThrottledTrimWaitsForTheAdaptiveModeBeforeItIsSentAgain(t *testing.T) 
 	defer mu.Unlock()
 	if len(sent) != 2 || sent[1].Sub(sent[0]) < 500*time.Millisecond {
 		t.Errorf("the trim was sent at %v, want twice, the second at least 500ms after the throttle", sent)
+	}
+}
+
+func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	j, err := New(t.Context(), "kitva", "http://127.0.0.1:1", "eu-north-1", mem.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
+		if o := c.Options(); o.Region != "eu-north-1" || o.BaseEndpoint == nil || *o.BaseEndpoint != "http://127.0.0.1:1" {
+			t.Errorf("%s: region %q, endpoint %v", name, o.Region, o.BaseEndpoint)
+		}
+	}
+	j, err = New(t.Context(), "kitva", "", "", mem.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
+		if o := c.Options(); o.Region != "us-east-1" || o.BaseEndpoint != nil {
+			t.Errorf("%s: region %q, endpoint %v, want the environment's region and AWS's endpoint", name, o.Region, o.BaseEndpoint)
+		}
 	}
 }

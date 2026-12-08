@@ -63,6 +63,8 @@ func New(root string) (*Journal, error) {
 	return &Journal{root: r, ready: map[string]bool{}}, nil
 }
 
+func (j *Journal) Close() error { return j.root.Close() }
+
 func tag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

@@ -14,9 +14,8 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 
-	"go.kitva.io/kitva/internal/journals/dynamodb"
+	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/internal/journals/mem"
-	"go.kitva.io/kitva/internal/journals/s3"
 	"go.kitva.io/kitva/internal/ledger"
 	"go.kitva.io/kitva/journal"
 )
@@ -27,8 +26,8 @@ var (
 	testScale = 1
 )
 
-// KITVA_TEST_S3_BUCKET runs the tests on that bucket, each under a prefix of its own, with the lock's times
-// multiplied by KITVA_TEST_SCALE: a bucket a network away answers in tens of milliseconds.
+// KITVA_TEST_JOURNAL runs the tests on the journal that URL names, each under a prefix of its own below the URL's,
+// with the lock's times multiplied by KITVA_TEST_SCALE: a store a network away answers in tens of milliseconds.
 func init() {
 	if s, err := strconv.Atoi(os.Getenv("KITVA_TEST_SCALE")); err == nil && s > 1 {
 		testScale = s
@@ -38,32 +37,19 @@ func init() {
 
 func testBucket(t *testing.T) journal.Journal {
 	t.Helper()
-	name := os.Getenv("KITVA_TEST_S3_BUCKET")
-	if name == "" {
+	raw := os.Getenv("KITVA_TEST_JOURNAL")
+	if raw == "" {
 		return mem.New()
 	}
-	bucket, err := s3.New(t.Context(), os.Getenv("KITVA_TEST_S3_ENDPOINT"), name)
+	u, err := journals.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &prefixed{Journal: bucket, root: fmt.Sprintf("test/%d/%s/", time.Now().UnixNano(), t.Name())}
-	if table := os.Getenv("KITVA_TEST_DYNAMODB_TABLE"); table != "" {
-		if b.Journal, err = dynamodb.New(t.Context(), table, bucket); err != nil {
-			t.Fatal(err)
-		}
-		// A table lists no deeper than a directory, so a test's items stay until the table goes.
-		return b
+	opened, err := journals.Open(t.Context(), u)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		keys, err := bucket.List(context.Background(), b.root)
-		if err == nil {
-			err = bucket.Delete(context.Background(), keys...)
-		}
-		if err != nil {
-			t.Logf("%s stays in the bucket: %v", b.root, err)
-		}
-	})
-	return b
+	return &prefixed{Journal: opened.Journal, root: fmt.Sprintf("%stest/%d/%s/", u.Prefix, time.Now().UnixNano(), t.Name())}
 }
 
 type prefixed struct {

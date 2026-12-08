@@ -166,7 +166,7 @@ func open(t *testing.T) (*Journal, *fake, *mem.Journal) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "kitva")
 	t.Setenv("AWS_REGION", "eu-north-1")
 	bucket := mem.New()
-	j, err := New(t.Context(), "kitva", bucket)
+	j, err := New(t.Context(), "kitva", "", "", bucket)
 	if err != nil {
 		t.Fatal(err)
 	}

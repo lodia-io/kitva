@@ -24,3 +24,6 @@ jobs:
         with:
           version: v2.15.0
       - run: make test
+      - run: |
+          mkdir "$RUNNER_TEMP/journal"
+          KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" make test

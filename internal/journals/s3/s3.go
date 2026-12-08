@@ -29,9 +29,10 @@ type Journal struct {
 	bucket string
 }
 
-// New reads credentials and the region as the AWS SDK does; endpoint, when set, names an S3-compatible store.
-func New(ctx context.Context, endpoint, bucket string) (*Journal, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
+// New reads credentials and the region as the AWS SDK does, unless region is set; endpoint, when set, names an
+// S3-compatible store, which is reached by path style.
+func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error) {
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {
 		return nil, err
 	}

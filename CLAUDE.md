@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Kitva is an etcd v3 API server for Kubernetes whose state lives in an object store: a log of segments created with `If-None-Match: *`, a lock renewed with `If-Match`, and checkpoints, held in memory and kept in S3, S3 Express or DynamoDB.
+Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal: a log of segments appended if absent, a lock replaced under its tag, and checkpoints, held in memory and kept in S3, S3 Express, DynamoDB, a directory, or a provider of its own on a Unix socket.
 It is a draft, in Go, module `go.kitva.io/kitva`.
 
 ## Where truth lives
@@ -12,7 +12,7 @@ It is a draft, in Go, module `go.kitva.io/kitva`.
 ## Commands
 
 - `make test` — the unit tests under the race detector, the differential test against an embedded etcd among them.
-- `make generate` — `internal/kitvapb` from `proto/kitva` with `buf` and the `protoc-gen-go` tool of `go.mod`; commit the result.
+- `make generate` — `internal/kitvapb` and `journal/journalpb` from `proto/kitva` with `buf` and the `protoc-gen-go` and `protoc-gen-go-grpc` tools of `go.mod`; commit the result.
 - `golangci-lint run` — the lint CI runs, configured by `.golangci.yml`.
 - `make image` — the image `kitva:dev`; the lab in `lab/` runs it (`python3 lab/run.py lost r1`).
 

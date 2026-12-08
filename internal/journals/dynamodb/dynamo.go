@@ -34,18 +34,27 @@ type Journal struct {
 	large  journal.Journal
 }
 
-// New reads credentials and the region as the AWS SDK does; bucket holds what an item cannot, through its objects.
-func New(ctx context.Context, table string, bucket journal.Journal) (*Journal, error) {
+// New reads credentials and the region as the AWS SDK does, unless region is set; endpoint, when set, names a
+// DynamoDB-compatible service. bucket holds what an item cannot, through its objects.
+func New(ctx context.Context, table, endpoint, region string, bucket journal.Journal) (*Journal, error) {
 	if bucket == nil {
 		return nil, errors.New("dynamodb: a table needs a bucket for what an item cannot hold")
 	}
-	cfg, err := config.LoadDefaultConfig(ctx)
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 	if err != nil {
 		return nil, err
 	}
-	client := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) { o.Retryer = retry.NewStandard(retries) })
+	var base *string
+	if endpoint != "" {
+		base = aws.String(endpoint)
+	}
+	client := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) {
+		o.BaseEndpoint = base
+		o.Retryer = retry.NewStandard(retries)
+	})
 	// Trims yield to every other call: in the adaptive mode a client slows its own sending when the table throttles it.
 	trims := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) {
+		o.BaseEndpoint = base
 		o.Retryer = retry.NewAdaptiveMode(func(a *retry.AdaptiveModeOptions) { a.StandardOptions = append(a.StandardOptions, retries) })
 	})
 	return &Journal{client: client, trims: trims, table: table, large: bucket}, nil
