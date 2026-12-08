@@ -1,0 +1,198 @@
+syntax = "proto3";
+
+package kitva.journal.v1;
+
+option go_package = "go.kitva.io/kitva/journal/journalpb";
+
+// Journal is a store Kitva keeps its state in, served by a provider on a Unix socket: objects, each a whole value
+// under a key, and logs of entries addressed by a log's name and an index from 1. A provider keeps the rules
+// written on the interface of the Go package go.kitva.io/kitva/journal, cited here by number, and these:
+//
+// Statuses. OK is done. ALREADY_EXISTS answers a Create or an Append refused, FAILED_PRECONDITION a Replace
+// refused, NOT_FOUND a Get or a Read of what is absent, each only when the store said so of committed state
+// (rule 1), and only from those calls. Kitva takes any other status, from any call, as an answer not known: the
+// write may still take effect, later. So a provider never sends one of these three for an answer it does not
+// know (rule 2), and sends UNAVAILABLE for those.
+//
+// One store. Every request but Info's names, in store, the store Info answered when Kitva connected. A provider
+// whose store is another runs none of them, the reads too, and answers UNAVAILABLE.
+//
+// Bodies. A body crosses as a stream: a header that carries its length, then chunks of at most 1 MiB that add up
+// to it. A body that ends short of its length or runs past it, or an OK answer with no header, is not known on
+// either side: a provider runs no write whose body is, and Kitva takes no read whose body is.
+service Journal {
+  // Info names the provider and its store.
+  rpc Info(InfoRequest) returns (InfoResponse);
+
+  // Get reads an object: a header with its tag and length, then its bytes.
+  rpc Get(GetRequest) returns (stream GetResponse);
+  // Create writes an object only if its key is absent.
+  rpc Create(stream CreateRequest) returns (CreateResponse);
+  // Replace writes an object only if it has the tag; a missing key is refused (rule 4).
+  rpc Replace(stream ReplaceRequest) returns (ReplaceResponse);
+  // List names the objects under a directory.
+  rpc List(ListRequest) returns (ListResponse);
+  // Delete removes objects; what is absent is deleted already (rule 5).
+  rpc Delete(DeleteRequest) returns (DeleteResponse);
+
+  // Append writes an entry of a log only if its index is absent.
+  rpc Append(stream AppendRequest) returns (AppendResponse);
+  // Read reads an entry: a header with its length, then its bytes.
+  rpc Read(ReadRequest) returns (stream ReadResponse);
+  // Trim removes entries of a log; what is absent is trimmed already (rule 5).
+  rpc Trim(TrimRequest) returns (TrimResponse);
+}
+
+message InfoRequest {}
+
+message InfoResponse {
+  // name and version name the provider in Kitva's log.
+  string name = 1;
+  string version = 2;
+  // store identifies the store the provider serves: everything that decides where the data lives, a database and
+  // its table, a bucket and the provider's own prefix. It stays the same across restarts with the same settings
+  // and changes when the store does. One kept in the data is joined with the settings that select it, since a
+  // copy of the data carries it too.
+  string store = 3;
+}
+
+message GetRequest {
+  // store is Info's store; see the service.
+  string store = 1;
+  string key = 2;
+}
+
+// GetResponse is a header first, then chunks.
+message GetResponse {
+  oneof part {
+    GetHeader header = 1;
+    // chunk is the next at most 1 MiB of the object's bytes.
+    bytes chunk = 2;
+  }
+}
+
+message GetHeader {
+  // tag names this content to Replace: not empty, opaque, other bytes give another (rule 7).
+  string tag = 1;
+  // length is how many bytes the chunks carry.
+  uint64 length = 2;
+}
+
+// CreateRequest is a header first, then chunks.
+message CreateRequest {
+  oneof part {
+    CreateHeader header = 1;
+    // chunk is the next at most 1 MiB of the object's bytes.
+    bytes chunk = 2;
+  }
+}
+
+message CreateHeader {
+  // store is Info's store; see the service.
+  string store = 1;
+  string key = 2;
+  // length is how many bytes the chunks carry.
+  uint64 length = 3;
+}
+
+message CreateResponse {
+  // tag is one Replace accepts until another write lands (rule 7).
+  string tag = 1;
+}
+
+// ReplaceRequest is a header first, then chunks.
+message ReplaceRequest {
+  oneof part {
+    ReplaceHeader header = 1;
+    // chunk is the next at most 1 MiB of the object's bytes.
+    bytes chunk = 2;
+  }
+}
+
+message ReplaceHeader {
+  // store is Info's store; see the service.
+  string store = 1;
+  string key = 2;
+  // tag is the condition: the object's tag, byte for byte, as Get, Create or Replace answered it.
+  string tag = 3;
+  // length is how many bytes the chunks carry.
+  uint64 length = 4;
+}
+
+message ReplaceResponse {
+  // tag is one Replace accepts until another write lands (rule 7).
+  string tag = 1;
+}
+
+message ListRequest {
+  // store is Info's store; see the service.
+  string store = 1;
+  // dir ends in a slash. The answer holds, in any order, the keys of the objects directly under it, and may hold
+  // deeper ones; never an entry (rules 8 and 11).
+  string dir = 2;
+}
+
+message ListResponse {
+  repeated string keys = 1;
+}
+
+message DeleteRequest {
+  // store is Info's store; see the service.
+  string store = 1;
+  // keys are deleted; a key the store failed to delete fails the call (rule 5).
+  repeated string keys = 2;
+}
+
+message DeleteResponse {}
+
+// AppendRequest is a header first, then chunks.
+message AppendRequest {
+  oneof part {
+    AppendHeader header = 1;
+    // chunk is the next at most 1 MiB of the entry's bytes.
+    bytes chunk = 2;
+  }
+}
+
+message AppendHeader {
+  // store is Info's store; see the service.
+  string store = 1;
+  // log names the log; its indexes are its own (rule 11).
+  string log = 2;
+  uint64 index = 3;
+  // length is how many bytes the chunks carry.
+  uint64 length = 4;
+}
+
+message AppendResponse {}
+
+message ReadRequest {
+  // store is Info's store; see the service.
+  string store = 1;
+  string log = 2;
+  uint64 index = 3;
+}
+
+// ReadResponse is a header first, then chunks.
+message ReadResponse {
+  oneof part {
+    ReadHeader header = 1;
+    // chunk is the next at most 1 MiB of the entry's bytes.
+    bytes chunk = 2;
+  }
+}
+
+message ReadHeader {
+  // length is how many bytes the chunks carry.
+  uint64 length = 1;
+}
+
+message TrimRequest {
+  // store is Info's store; see the service.
+  string store = 1;
+  string log = 2;
+  // indexes are trimmed; one the store failed to trim fails the call (rule 5).
+  repeated uint64 indexes = 3;
+}
+
+message TrimResponse {}
