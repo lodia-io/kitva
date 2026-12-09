@@ -8,7 +8,9 @@
 // other; a journal in memory returns the same value both times. The kit writes only under
 // <prefix>journaltest/<random>/ and removes what it wrote, but for two things it cannot reach: a write, cancelled or
 // answered not known, that lands after the kit has ended, and whatever a journal stages outside that directory for a
-// write that is never answered. A call whose answer is not known is sent again, four sends at most, as Kitva's probe
+// write that is never answered. A journal that panics ends the kit there: its panic goes on to the caller, or ends
+// the process when it comes in a goroutine a check started, and the kit removes nothing after it, so what it wrote
+// stays under that directory. A call whose answer is not known is sent again, four sends at most, as Kitva's probe
 // does; one still not known ends its check with error, never with a rule. A write whose answer was not known may
 // still land later, on a name its check has since removed or written again, and what it leaves there can look like a
 // rule broken: what a check finds after such an answer is an error that holds the finding, never a rule, so that
@@ -24,7 +26,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"sync"
 	"testing"
 
 	"go.kitva.io/kitva/journal"
@@ -102,9 +103,10 @@ func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
 func (k *kit) run(ctx context.Context, c check) []string {
 	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, large: k.large, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
 	k.ran = append(k.ran, e)
-	defer e.cleanup()
 	k.try(c, e)
-	return e.failures
+	found := e.failures
+	e.cleanup()
+	return found
 }
 
 func (k *kit) try(c check, e *env) {
@@ -132,15 +134,6 @@ func (k *kit) sweep() [][]string {
 // Run runs every check as a subtest of t.
 func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 	k := newKit("", open, opts)
-	sweep := sync.OnceFunc(func() {
-		for _, left := range k.sweep() {
-			for _, f := range left {
-				t.Error(f)
-			}
-		}
-	})
-	// A check whose journal panics ends Run before its last line; testing still runs this.
-	t.Cleanup(sweep)
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {
 			for _, f := range k.run(t.Context(), c) {
@@ -148,7 +141,11 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 			}
 		})
 	}
-	sweep()
+	for _, left := range k.sweep() {
+		for _, f := range left {
+			t.Error(f)
+		}
+	}
 }
 
 // Test runs every check against the journals open returns, writing under prefix, which is at most
@@ -156,13 +153,11 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 func Test(ctx context.Context, prefix string, open func() journal.Journal, opts ...Option) []Result {
 	k := newKit(prefix, open, opts)
 	results := make([]Result, len(checks))
-	defer func() {
-		for i, left := range k.sweep() {
-			results[i].Failed = append(results[i].Failed, left...)
-		}
-	}()
 	for i, c := range checks {
 		results[i] = Result{Name: c.name, Failed: k.run(ctx, c)}
+	}
+	for i, left := range k.sweep() {
+		results[i].Failed = append(results[i].Failed, left...)
 	}
 	return results
 }

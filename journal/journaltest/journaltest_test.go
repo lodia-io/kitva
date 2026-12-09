@@ -1604,29 +1604,18 @@ func TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck(t *testing.
 	}
 }
 
-func landsAtOutcomesAndPanicsThere(m *mem.Journal, landed *atomic.Int32) func() journal.Journal {
-	var mu sync.Mutex
-	held := map[string][]byte{}
-	return openRogue(m, func(r *rogue, _ int) {
-		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			if ctx.Err() != nil {
-				held[key] = data
-				return "", ctx.Err()
-			}
-			if strings.Contains(key, "/outcomes/") {
-				for k, d := range held {
-					if _, err := r.Journal.Create(ctx, k, d); err == nil {
-						landed.Add(1)
-					}
-				}
-				clear(held)
-			}
-			return r.Journal.Create(ctx, key, data)
+func panicsAtOutcomes(m *mem.Journal, after *atomic.Int32) func() journal.Journal {
+	var panicked atomic.Bool
+	m.Before = func(mem.Call) error {
+		if panicked.Load() {
+			after.Add(1)
 		}
+		return nil
+	}
+	return openRogue(m, func(r *rogue, _ int) {
 		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
 			if strings.Contains(key, "/outcomes/") && !r.missing(ctx, key) {
+				panicked.Store(true)
 				panic("the journal's own fault")
 			}
 			return r.Journal.Get(ctx, key)
@@ -1634,44 +1623,34 @@ func landsAtOutcomesAndPanicsThere(m *mem.Journal, landed *atomic.Int32) func() 
 	})
 }
 
-func TestTestRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics(t *testing.T) {
-	m := mem.New()
-	logs := recordLogs(m)
-	var landed atomic.Int32
+func TestTestCallsAJournalNoMoreAfterItsPanic(t *testing.T) {
+	var after atomic.Int32
 	func() {
 		defer func() {
 			if recover() == nil {
 				t.Error("the journal's panic did not reach the caller")
 			}
 		}()
-		Test(t.Context(), "", landsAtOutcomesAndPanicsThere(m, &landed), Listed(40), small)
+		Test(t.Context(), "", panicsAtOutcomes(mem.New(), &after), Listed(40), small)
 	}()
-	if landed.Load() == 0 {
-		t.Fatal("no cancelled write landed after its check's cleanup")
-	}
-	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
-		t.Errorf("the kit left %v and %d entries behind", keys, entries)
+	if n := after.Load(); n > 0 {
+		t.Errorf("the kit made %d calls on a journal after its panic", n)
 	}
 }
 
-func TestRunRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics(t *testing.T) {
+func TestRunCallsAJournalNoMoreAfterItsPanic(t *testing.T) {
 	if os.Getenv(child) != "" {
-		m := mem.New()
-		logs := recordLogs(m)
-		var landed atomic.Int32
-		t.Cleanup(func() {
-			keys, entries := leftBehind(context.Background(), m, *logs)
-			fmt.Printf("landed %d, left %d keys and %d entries\n", landed.Load(), len(keys), entries)
-		})
-		Run(t, landsAtOutcomesAndPanicsThere(m, &landed), Listed(40), small)
+		var after atomic.Int32
+		t.Cleanup(func() { fmt.Printf("calls after the panic: %d\n", after.Load()) })
+		Run(t, panicsAtOutcomes(mem.New(), &after), Listed(40), small)
 		return
 	}
 	out, failed := inAChild(t)
 	if !failed || !strings.Contains(out, "panic: the journal's own fault") {
 		t.Fatalf("the journal's panic did not end the child:\n%s", out)
 	}
-	if !strings.Contains(out, "landed 1, left 0 keys and 0 entries\n") {
-		t.Errorf("the kit left what a cancelled write of cancelled-calls wrote at outcomes:\n%s", out)
+	if !strings.Contains(out, "calls after the panic: 0\n") {
+		t.Errorf("the kit called a journal after its panic:\n%s", out)
 	}
 }
 
@@ -1828,30 +1807,6 @@ func TestTheRacesOfSettledWritesPassWhereEachWriteLandsAndAnswersNotKnown(t *tes
 				t.Errorf("%s: %q, want none: a read after each answer settles who wrote", name, failed)
 			}
 		})
-	}
-}
-
-func TestACheckWhoseJournalPanicsStillRemovesWhatItWrote(t *testing.T) {
-	m := mem.New()
-	logs := recordLogs(m)
-	open := openRogue(m, func(r *rogue, _ int) {
-		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
-			if !r.missing(ctx, key) {
-				panic("the journal's own fault")
-			}
-			return r.Journal.Get(ctx, key)
-		}
-	})
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("the journal's panic did not reach the caller")
-			}
-		}()
-		runCheck(t, "outcomes", open)
-	}()
-	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
-		t.Errorf("the kit left %v and %d entries behind", keys, entries)
 	}
 }
 
