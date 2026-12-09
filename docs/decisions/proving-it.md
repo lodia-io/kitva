@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 66, `y30` to `y70`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 86, `y30` to `y88`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -164,8 +164,6 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y55. The last sweep reporting again what a check found | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
 | y56a. `Test` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
 | y56b. `Run` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
-| y56c. `Run` deleting once more only when its test ends | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
-| y57. A check removing nothing when its journal panics | `TestACheckWhoseJournalPanicsStillRemovesWhatItWrote` |
 | y58a. `settle` noting a write not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
 | y58b. `raise` noting a replace not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
 | y59. `Run` logging what the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
@@ -183,12 +181,34 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y66c. `again` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
 | y66d. `settle` reading at once after a write not known | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
 | y67. A call sent though its context ended | `TestEveryCheckEndsWithErrorOnceItsContextHasEnded` |
-| y68a. `Test` deleting once more only at its end | `TestTestRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
-| y68b. `Run` deleting once more only at its end | `TestRunRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
 | y69a. `again` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
 | y69b. `settle` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
 | y69c. `raise` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
-| y70. A call whose context ended in its pause reported as not known after four sends | `TestACallWhoseContextEndsInItsPauseEndsItsCheckWithThatEnd` |
+| y70. A call whose context ended in its pause reported as not known after four sends | `TestACallWhoseContextEndsInItsPauseEndsItsCheckAtOnceWithThatEnd` |
+| y71a. A check removing what it wrote after its journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y71b. `Test` deleting once more after a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y71c. `Run` deleting once more after a journal's panic | `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y72. `readers-beside-replaces` waiting for its readers after a journal's panic | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y73. `spawn` recovering a journal's panic | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y74a. A check dropping a panic of its own cleanup | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y74b. The last sweep going on past a panic | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y75. `Run` deleting once more only when no check failed | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y76. `Run` deleting once more by `defer` | `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y77a. `again` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77b. `again` pausing 40 ms first | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77c. `settle` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77d. `raise` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y78. A pause outlasting its context | `TestACallWhoseContextEndsInItsPauseEndsItsCheckAtOnceWithThatEnd` |
+| y79. `readers-beside-replaces` waiting for its readers after a `Goexit` | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y80. The last sweep going on past a panic and passing it on at its end | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y81. A check whose cleanup panics deleting every check once more | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y82. The first pause being 40 ms | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y83. A panic in a goroutine a check started passed on in the check's own | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y84. `Run`'s last sweep going on past a panic | `TestAJournalsPanicInRunsLastSweepReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y85. `spawn` deleting its check's keys before it passes a panic on | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y86. `try` passing on an error of the kit's own for a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 
 ## Why
 
