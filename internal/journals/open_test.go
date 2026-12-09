@@ -76,8 +76,8 @@ func TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold(t *testing.T) {
 func TestParseRefusesAPrefixLongerThanASegmentMayBe(t *testing.T) {
 	for _, journal := range []string{"s3://tenants?", "dynamodb://tenants?bucket=bodies&", "file:///var/lib/kitva?", "mem://?", "unix:///run/kitva/journal.sock?"} {
 		for _, prefix := range []string{strings.Repeat("t", 100) + "/", strings.Repeat("t", 50) + "/" + strings.Repeat("u", 49) + "/", strings.Repeat("t/", 200)} {
-			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a prefix of %d bytes", len(prefix))) {
-				t.Errorf("%sprefix of %d bytes: %+v, %v, want a refusal that names its length", journal, len(prefix), u, err)
+			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a prefix of %d bytes, more than 100", len(prefix))) {
+				t.Errorf("%sprefix of %d bytes: %+v, %v, want a refusal that names its length and the most it may be", journal, len(prefix), u, err)
 			}
 		}
 		for _, prefix := range []string{strings.Repeat("t", 99) + "/", strings.Repeat("T", 49) + "/" + strings.Repeat("u", 49) + "/"} {

@@ -235,20 +235,20 @@ func trimsMark(absent bool) func(r *rogue, _ int) {
 	}
 }
 
-func first255(name string) string {
-	if len(name) <= 255 {
+func nameCut(name string) string {
+	if len(name) < journal.MaxName {
 		return name
 	}
 	if strings.HasSuffix(name, "/") {
-		return name[:254] + "/"
+		return name[:journal.MaxName-2] + "/"
 	}
-	return name[:255]
+	return name[:journal.MaxName-1]
 }
 
 func segmentsCut(name string) string {
 	segments := strings.Split(name, "/")
 	for i, s := range segments {
-		segments[i] = s[:min(len(s), 64)]
+		segments[i] = s[:min(len(s), journal.MaxSegment-1)]
 	}
 	return strings.Join(segments, "/")
 }
@@ -836,26 +836,56 @@ var rows = []row{
 		}
 	}, false},
 
-	{"a key taken by its first 255 bytes", "names-of-300-bytes", "length", keysCut(first255), false},
-	{"each segment of a key taken by its first 64 bytes", "names-of-300-bytes", "length", keysCut(segmentsCut), false},
-	{"a log's name taken by its first 255 bytes", "names-of-300-bytes", "length", logsCut(first255), false},
-	{"each segment of a log's name taken by its first 64 bytes", "names-of-300-bytes", "length", logsCut(segmentsCut), false},
-	{"a create of a key past 255 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+	{"a key taken by its first 299 bytes", "names-of-300-bytes", "length", keysCut(nameCut), false},
+	{"each segment of a key taken by its first 99 bytes", "names-of-300-bytes", "length", keysCut(segmentsCut), false},
+	{"a log's name taken by its first 299 bytes", "names-of-300-bytes", "length", logsCut(nameCut), false},
+	{"each segment of a log's name taken by its first 99 bytes", "names-of-300-bytes", "length", logsCut(segmentsCut), false},
+	{"a create of a key of 300 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
 		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
-			if len(key) > 255 {
+			if len(key) == journal.MaxName {
 				return "", journal.ErrRefused
 			}
 			return r.Journal.Create(ctx, key, data)
 		}
 	}, false},
-	{"an append to a log whose name is past 255 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+	{"a replace of a key of 300 bytes refused", "names-of-300-bytes", "rule 7", func(r *rogue, _ int) {
+		r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+			if len(key) == journal.MaxName {
+				return "", journal.ErrRefused
+			}
+			return r.Journal.Replace(ctx, key, data, tag)
+		}
+	}, false},
+	{"a list that cuts a key of 300 bytes", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+		r.onList = func(ctx context.Context, dir string) ([]string, error) {
+			keys, err := r.Journal.List(ctx, dir)
+			for i, k := range keys {
+				keys[i] = nameCut(k)
+			}
+			return keys, err
+		}
+	}, false},
+	{"a delete that leaves a key of 300 bytes", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			return r.Journal.Delete(ctx, slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return len(k) == journal.MaxName })...)
+		}
+	}, true},
+	{"an append to a log whose name is 300 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
 		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
-			if len(log) > 255 {
+			if len(log) == journal.MaxName {
 				return journal.ErrRefused
 			}
 			return r.Journal.Append(ctx, log, index, data)
 		}
 	}, false},
+	{"a trim that leaves an entry of a log whose name is 300 bytes", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			if len(log) == journal.MaxName {
+				return nil
+			}
+			return r.Journal.Trim(ctx, log, indexes...)
+		}
+	}, true},
 
 	{"a second create accepted", "second-writes", "rules 1 and 9", func(r *rogue, _ int) {
 		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
@@ -2172,6 +2202,29 @@ func ofTheContract(name string, dir bool) bool {
 	return true
 }
 
+var hundredUpper = regexp.MustCompile(`^[A-Z]{100}$`)
+
+func TestALongNameIsExactUnderADirectoryOfAnyLength(t *testing.T) {
+	for d := 2; d < 198; d++ {
+		dir := strings.Repeat("d", d%2) + strings.Repeat("d/", d/2)
+		for _, n := range []int{300, 299} {
+			name := long(dir, n) + "X"
+			segments := strings.Split(strings.TrimPrefix(name, dir), "/")
+			if len(name) != n || !hundredUpper.MatchString(segments[len(segments)-1]) || !ofTheContract(name, false) {
+				t.Fatalf("under a directory of %d bytes a name of %d: %d bytes, segments of %v", d, n, len(name), lengths(segments))
+			}
+		}
+	}
+}
+
+func lengths(segments []string) []int {
+	out := make([]int, len(segments))
+	for i, s := range segments {
+		out[i] = len(s)
+	}
+	return out
+}
+
 func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
 	for _, prefix := range []string{"", "p/", strings.Repeat("p", 99) + "/"} {
 		t.Run(fmt.Sprintf("a prefix of %d bytes", len(prefix)), func(t *testing.T) {
@@ -2179,6 +2232,7 @@ func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
 			var mu sync.Mutex
 			var strange []string
 			var key, log, part int
+			var upperKey, upperLog bool
 			m.Before = func(c mem.Call) error {
 				mu.Lock()
 				defer mu.Unlock()
@@ -2197,6 +2251,9 @@ func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
 				for _, name := range append(slices.Clone(c.Keys), c.Log) {
 					for s := range strings.SplitSeq(name, "/") {
 						part = max(part, len(s))
+						if hundredUpper.MatchString(s) {
+							upperKey, upperLog = upperKey || name != c.Log, upperLog || name == c.Log
+						}
 					}
 				}
 				return nil
@@ -2209,6 +2266,9 @@ func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
 			}
 			if key != 300 || log != 300 || part != 100 {
 				t.Errorf("the kit's longest key is %d bytes, its longest log's name %d and its longest segment %d, want 300, 300 and 100", key, log, part)
+			}
+			if !upperKey || !upperLog {
+				t.Errorf("a segment of 100 upper-case letters in a key: %v, in a log's name: %v, want both", upperKey, upperLog)
 			}
 		})
 	}

@@ -204,7 +204,8 @@ func namesInCase(e *env) {
 }
 
 // long returns a name of n bytes under dir, less the one byte its caller adds to its last segment, which is then as
-// long as a segment may be. Its letters are upper case, which a store that folds case writes longer.
+// long as a segment may be. Its letters are upper case, as its caller's byte is, which a store that folds case
+// writes longer.
 func long(dir string, n int) string {
 	var b strings.Builder
 	b.WriteString(dir)
@@ -224,10 +225,9 @@ func long(dir string, n int) string {
 func namesOf300Bytes(e *env) {
 	a, b := e.a, e.b
 	key := long(e.dir, journal.MaxName)
-	x, y := key+"x", key+"y"
+	x, y := key+"X", key+"Y"
 	dx, dy := e.data("x"), e.data("y")
 	tag := e.createAs("length", a, x, dx)
-	e.absent(b, y)
 	e.createAs("length", b, y, dy)
 	e.holds(b, x, dx)
 	e.holds(a, y, dy)
@@ -245,10 +245,9 @@ func namesOf300Bytes(e *env) {
 	e.holds(a, y, dy)
 
 	log := long(e.dir+"l/", journal.MaxName-1)
-	lx, ly := log+"x/", log+"y/"
+	lx, ly := log+"X/", log+"Y/"
 	ex, ey := e.data("x"), e.data("y")
 	e.appendAs("length", a, lx, 1, ex)
-	e.entryAbsent(b, ly, 1)
 	e.appendAs("length", b, ly, 1, ey)
 	e.entryHolds(b, lx, 1, ex)
 	e.entryHolds(a, ly, 1, ey)

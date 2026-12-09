@@ -95,7 +95,7 @@ func Parse(raw string) (*URL, error) {
 		return refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
 	}
 	if len(j.Prefix) > journal.MaxSegment {
-		return refuse("a prefix of %d bytes, more than the %d a fork can name in one segment", len(j.Prefix), journal.MaxSegment)
+		return refuse("a prefix of %d bytes, more than %d", len(j.Prefix), journal.MaxSegment)
 	}
 	switch u.Scheme {
 	case "s3", "dynamodb":
