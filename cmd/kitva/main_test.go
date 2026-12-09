@@ -79,43 +79,6 @@ func (o overwriting) Create(ctx context.Context, key string, data []byte) (strin
 	return o.Journal.Create(ctx, key, data)
 }
 
-type landsOnceLate struct {
-	journal.Journal
-	mu   sync.Mutex
-	seen bool
-	held []byte
-}
-
-func (l *landsOnceLate) Create(ctx context.Context, key string, data []byte) (string, error) {
-	l.mu.Lock()
-	hold := !l.seen && strings.HasSuffix(key, "/seen-through-the-other/k0")
-	if hold {
-		l.seen, l.held = true, data
-	}
-	l.mu.Unlock()
-	if hold {
-		return "", errors.New("the store answered 503")
-	}
-	return l.Journal.Create(ctx, key, data)
-}
-
-func (l *landsOnceLate) Delete(ctx context.Context, keys ...string) error {
-	err := l.Journal.Delete(ctx, keys...)
-	for _, k := range keys {
-		if !strings.HasSuffix(k, "/seen-through-the-other/k0") {
-			continue
-		}
-		l.mu.Lock()
-		held := l.held
-		l.held = nil
-		l.mu.Unlock()
-		if held != nil {
-			_, _ = l.Journal.Create(context.Background(), k, held)
-		}
-	}
-	return err
-}
-
 type running struct {
 	cancel   context.CancelFunc
 	finished chan struct{}
@@ -444,18 +407,6 @@ func TestJournalTestReportsWhatAProviderThatBreaksARuleFails(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "ok    another-store on "+socket+"\n") {
 		t.Errorf("the check of the store's identity is not reported:\n%s", out.String())
-	}
-}
-
-func TestJournalTestReportsWhatATryRunAgainFound(t *testing.T) {
-	socket := socketPath(t)
-	provide(t, socket, &landsOnceLate{Journal: mem.New()})
-	var out bytes.Buffer
-	if err := journalCommand(t.Context(), quiet, &out, []string{"test", "-journal", "unix://" + socket}); err != nil {
-		t.Fatalf("journal test: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "ok    seen-through-the-other\n      try 1: rule 9: a get of seen-through-the-other/k0 finds ") {
-		t.Errorf("what the first try of seen-through-the-other found is not reported:\n%s", out.String())
 	}
 }
 

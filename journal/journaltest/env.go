@@ -24,7 +24,8 @@ const (
 )
 
 // env is what one check runs in: the two clients, the directory it may write under, and the failures it found.
-// A call that answers what no rule allows records a failure and ends the goroutine that made it.
+// A call that answers what no rule allows records a failure and ends the goroutine that made it. A failure found
+// after a write whose answer was not known is recorded as an error: that write may have landed since.
 type env struct {
 	ctx    context.Context
 	a, b   journal.Journal
@@ -67,6 +68,9 @@ func (e *env) fail(format string, args ...any) {
 
 func (e *env) failAs(rule, format string, args ...any) {
 	failure := rule + ": " + fmt.Sprintf(format, args...)
+	if rule != "error" && e.late.Load() {
+		failure = "error: after a write whose answer was not known: " + failure
+	}
 	e.mu.Lock()
 	if !slices.Contains(e.failures, failure) {
 		e.failures = append(e.failures, failure)

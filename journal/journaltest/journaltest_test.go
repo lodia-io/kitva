@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -1179,7 +1178,7 @@ func recordLogs(m *mem.Journal) *[]string {
 	return logs
 }
 
-func tryCheck(t *testing.T, k *kit, name string) (failed, retried []string) {
+func tryCheck(t *testing.T, k *kit, name string) []string {
 	i := slices.IndexFunc(checks, func(c check) bool { return c.name == name })
 	if i < 0 {
 		t.Fatalf("no check %s", name)
@@ -1188,8 +1187,7 @@ func tryCheck(t *testing.T, k *kit, name string) (failed, retried []string) {
 }
 
 func runCheck(t *testing.T, name string, open func() journal.Journal) []string {
-	failed, _ := tryCheck(t, newKit("", open, nil), name)
-	return failed
+	return tryCheck(t, newKit("", open, nil), name)
 }
 
 func rowNamed(t *testing.T, name string) row {
@@ -1469,14 +1467,49 @@ func TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere(t *testing
 		return nil
 	}
 	k := newKit("p/", func() journal.Journal { return m }, nil)
-	failed, _ := k.run(t.Context(), checks[slices.IndexFunc(checks, func(c check) bool { return c.name == "second-writes" })])
+	if failed := tryCheck(t, k, "second-writes"); len(failed) > 0 {
+		t.Errorf("second-writes: %q, want none before the last check", failed)
+	}
 	want := fmt.Sprintf("cleanup: 1 keys and 1 entries may be left under %ssecond-writes/: %v", k.root, errUnknown)
-	if !slices.Equal(failed, []string{want}) {
-		t.Errorf("second-writes: %q, want %q", failed, want)
+	if left := k.sweep(); len(left) != 1 || !slices.Equal(left[0], []string{want}) {
+		t.Errorf("after the last check: %q, want %q", left, want)
+	}
+}
+
+func TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck(t *testing.T) {
+	const name = "second-writes"
+	m := mem.New()
+	m.Before = func(c mem.Call) error {
+		under := func(n string) bool { return strings.Contains(n, "/"+name+"/") }
+		if c.Op == "delete" && slices.ContainsFunc(c.Keys, under) || c.Op == "trim" && under(c.Log) {
+			return errUnknown
+		}
+		return nil
+	}
+	for _, r := range Test(t.Context(), "p/", func() journal.Journal { return m }, Listed(40), small) {
+		switch {
+		case r.Name != name && len(r.Failed) > 0:
+			t.Errorf("%s: %q, want none", r.Name, r.Failed)
+		case r.Name == name && (len(r.Failed) != 1 || !strings.HasPrefix(r.Failed[0], "cleanup: 1 keys and 1 entries may be left under p/journaltest/") || !strings.Contains(r.Failed[0], "/"+name+"/: ")):
+			t.Errorf("%s: %q, want one cleanup failure that names its directory", name, r.Failed)
+		}
 	}
 }
 
 func TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck(t *testing.T) {
+	t.Run("Test", func(t *testing.T) {
+		removedAfterTheLastCheck(t, func(t *testing.T, open func() journal.Journal) {
+			for _, f := range failures(Test(t.Context(), "", open, Listed(40))) {
+				t.Error(f)
+			}
+		})
+	})
+	t.Run("Run", func(t *testing.T) {
+		removedAfterTheLastCheck(t, func(t *testing.T, open func() journal.Journal) { Run(t, open, Listed(40)) })
+	})
+}
+
+func removedAfterTheLastCheck(t *testing.T, kit func(t *testing.T, open func() journal.Journal)) {
 	m := mem.New()
 	logs := recordLogs(m)
 	var mu sync.Mutex
@@ -1527,9 +1560,7 @@ func TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck
 			return err
 		}
 	})
-	for _, f := range failures(Test(t.Context(), "", open, Listed(40))) {
-		t.Error(f)
-	}
+	t.Run("kit", func(t *testing.T) { kit(t, open) })
 	if landed == 0 {
 		t.Error("no cancelled write landed after its check's cleanup")
 	}
@@ -1751,115 +1782,44 @@ func landingOnRemoval() func(r *rogue, _ int) {
 	}
 }
 
-func inTheFirstTry(check string, breaks func(r *rogue, client int)) func(r *rogue, client int) {
-	return func(r *rogue, client int) {
-		breaks(r, client)
-		create, replace, appendEntry := r.onCreate, r.onReplace, r.onAppend
-		first := func(name string) bool { return strings.Contains(name, "/"+check+"/") }
-		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
-			if first(key) {
-				return create(ctx, key, data)
-			}
-			return r.Journal.Create(ctx, key, data)
-		}
-		r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
-			if first(key) {
-				return replace(ctx, key, data, tag)
-			}
-			return r.Journal.Replace(ctx, key, data, tag)
-		}
-		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
-			if first(log) {
-				return appendEntry(ctx, log, index, data)
-			}
-			return r.Journal.Append(ctx, log, index, data)
-		}
-	}
-}
-
-func recordDirs(m *mem.Journal, root *string) func() []string {
-	var mu sync.Mutex
-	dirs := map[string]bool{}
-	m.Before = func(c mem.Call) error {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, name := range append(slices.Clone(c.Keys), c.Log) {
-			if rest, ok := strings.CutPrefix(name, *root); ok && rest != "" {
-				dir, _, _ := strings.Cut(rest, "/")
-				dirs[dir] = true
-			}
-		}
-		return nil
-	}
-	return func() []string {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Sorted(maps.Keys(dirs))
-	}
-}
-
-func TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere(t *testing.T) {
+func TestACheckThatFailsAfterAWriteNotKnownEndsWithErrorAndWhatItFound(t *testing.T) {
 	const name = "seen-through-the-other"
-	m := mem.New()
-	logs := recordLogs(m)
-	var root string
-	dirs := recordDirs(m, &root)
-	k := newKit("", openRogue(m, inTheFirstTry(name, landingOnRemoval())), nil)
-	root = k.root
-	failed, retried := tryCheck(t, k, name)
-	if len(failed) > 0 {
-		t.Errorf("%s: %q, want none: its second try met no write not known", name, failed)
-	}
-	if len(retried) == 0 || slices.ContainsFunc(retried, func(f string) bool { return !strings.HasPrefix(f, "try 1: rule 9: ") }) {
-		t.Errorf("%s reports %q of its tries run again, want what the first found under rule 9", name, retried)
-	}
-	if got, want := dirs(), []string{name, name + "-2"}; !slices.Equal(got, want) {
-		t.Errorf("the kit wrote under %q, want %q", got, want)
-	}
-	if failed := k.sweep(); len(failed) > 0 {
-		t.Errorf("the sweep: %q", failed)
-	}
-	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
-		t.Errorf("the kit left %v and %d entries behind", keys, entries)
-	}
-}
-
-func TestACheckThatFailsWithEveryWriteAnsweredRunsOnce(t *testing.T) {
-	row := rowNamed(t, "a create answered nil that wrote nothing")
-	m := mem.New()
-	var root string
-	dirs := recordDirs(m, &root)
-	k := newKit("", openRogue(m, row.breaks), nil)
-	root = k.root
-	failed, retried := tryCheck(t, k, row.check)
-	if len(failed) == 0 || slices.ContainsFunc(failed, func(f string) bool { return !strings.HasPrefix(f, row.rule+": ") }) {
-		t.Errorf("%s: %q, want %s", row.check, failed, row.rule)
-	}
-	if len(retried) > 0 {
-		t.Errorf("%s reports %q of tries run again, want none", row.check, retried)
-	}
-	if got, want := dirs(), []string{row.check}; !slices.Equal(got, want) {
-		t.Errorf("the kit wrote under %q, want %q", got, want)
-	}
-}
-
-func TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound(t *testing.T) {
-	const name = "seen-through-the-other"
-	m := mem.New()
-	var root string
-	dirs := recordDirs(m, &root)
-	k := newKit("", openRogue(m, landingOnRemoval()), nil)
-	root = k.root
-	failed, retried := tryCheck(t, k, name)
-	want := "error: in each of 3 tries, after a write whose answer was not known: rule 9: a get of " + name + "-3/k0 finds "
+	failed := runCheck(t, name, openRogue(mem.New(), landingOnRemoval()))
+	want := "error: after a write whose answer was not known: rule 9: a get of " + name + "/k0 finds "
 	if len(failed) != 1 || !strings.HasPrefix(failed[0], want) {
 		t.Errorf("%s: %q, want one failure that starts %q", name, failed, want)
 	}
-	if len(retried) != 2 || !strings.HasPrefix(retried[0], "try 1: rule 9: a get of "+name+"/k0 finds ") || !strings.HasPrefix(retried[1], "try 2: rule 9: a get of "+name+"-2/k0 finds ") {
-		t.Errorf("%s reports %q of its tries run again, want what the first and the second found", name, retried)
+}
+
+func TestACheckThatFailsAfterAReadNotKnownEndsWithItsRule(t *testing.T) {
+	row := rowNamed(t, "a create answered nil that wrote nothing")
+	first := firstTime()
+	var notKnown atomic.Int32
+	failed := runCheck(t, row.check, openRogue(mem.New(), func(r *rogue, client int) {
+		row.breaks(r, client)
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			if first(key) {
+				notKnown.Add(1)
+				return nil, "", errUnknown
+			}
+			return r.Journal.Get(ctx, key)
+		}
+	}))
+	if len(failed) == 0 || slices.ContainsFunc(failed, func(f string) bool { return !strings.HasPrefix(f, row.rule+": ") }) {
+		t.Errorf("%s: %q, want %s", row.check, failed, row.rule)
 	}
-	if got, want := dirs(), []string{name, name + "-2", name + "-3"}; !slices.Equal(got, want) {
-		t.Errorf("the kit wrote under %q, want %q", got, want)
+	if notKnown.Load() == 0 {
+		t.Error("no get was answered not known")
+	}
+}
+
+func TestAWriteStillNotKnownAfterItsLastSendEndsItsCheckWithThatError(t *testing.T) {
+	const name = "settled-refusals"
+	failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, _ int) {
+		r.onCreate = func(context.Context, string, []byte) (string, error) { return "", errUnknown }
+	}))
+	if len(failed) != 1 || !strings.HasPrefix(failed[0], "error: a create of "+name+"/") || !strings.Contains(failed[0], " is not known after 4 sends: ") {
+		t.Errorf("%s: %q, want one error that names the create still not known", name, failed)
 	}
 }
 
@@ -1981,36 +1941,11 @@ func landingAfterItsOpposite(op string) func(r *rogue, _ int) {
 func TestOutcomesEndsWithErrorWhereOneKindOfItsWritesNotKnownLandsLater(t *testing.T) {
 	for _, op := range []string{"create", "replace", "append", "delete", "trim"} {
 		t.Run(op, func(t *testing.T) {
-			failed, retried := tryCheck(t, newKit("", openRogue(mem.New(), landingAfterItsOpposite(op)), nil), "outcomes")
-			t.Logf("outcomes: %q", failed)
-			if len(failed) != 1 || !strings.HasPrefix(failed[0], "error: in each of 3 tries, after a write whose answer was not known: rule ") {
+			failed := runCheck(t, "outcomes", openRogue(mem.New(), landingAfterItsOpposite(op)))
+			if len(failed) != 1 || !strings.HasPrefix(failed[0], "error: after a write whose answer was not known: rule ") {
 				t.Errorf("outcomes: %q, want one error that names a rule: the first send of each %s lands after the kit has written its name again or removed it", failed, op)
 			}
-			if len(retried) != 2 {
-				t.Errorf("outcomes reports %q of its tries run again, want two", retried)
-			}
 		})
-	}
-}
-
-func TestACheckWhoseContextEndsAfterAWriteNotKnownIsNotRunAgain(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	first := firstTime()
-	k := newKit("", openRogue(mem.New(), func(r *rogue, _ int) {
-		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
-			if first() {
-				cancel()
-				return "", errUnknown
-			}
-			return r.Journal.Create(ctx, key, data)
-		}
-	}), nil)
-	failed, retried := k.run(ctx, checks[slices.IndexFunc(checks, func(c check) bool { return c.name == "settled-refusals" })])
-	if len(failed) != 1 || !strings.HasPrefix(failed[0], "error: ") || !strings.Contains(failed[0], context.Canceled.Error()) {
-		t.Errorf("settled-refusals: %q, want one error that names the context's end", failed)
-	}
-	if len(retried) > 0 {
-		t.Errorf("settled-refusals reports %q of tries run again, want none once its context has ended", retried)
 	}
 }
 
@@ -2036,9 +1971,8 @@ func TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater(t *testing.T) {
 	var errs atomic.Int32
 	for _, r := range runs {
 		wg.Go(func() {
-			failed, _ := newKit("", openRogue(mem.New(), r.breaks), []Option{Listed(40), small}).run(t.Context(), r.check)
-			for _, f := range failed {
-				if !strings.HasPrefix(f, "error: in each of 3 tries, after a write whose answer was not known: ") {
+			for _, f := range newKit("", openRogue(mem.New(), r.breaks), []Option{Listed(40), small}).run(t.Context(), r.check) {
+				if !strings.HasPrefix(f, "error: after a write whose answer was not known: ") {
 					t.Errorf("%s: %s", r.name, f)
 				}
 				errs.Add(1)
@@ -2051,7 +1985,7 @@ func TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater(t *testing.T) {
 	}
 }
 
-func TestATryWithAWriteNotKnownIsSweptAfterTheLastCheck(t *testing.T) {
+func TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck(t *testing.T) {
 	m := mem.New()
 	logs := recordLogs(m)
 	var mu sync.Mutex
@@ -2081,17 +2015,24 @@ func TestATryWithAWriteNotKnownIsSweptAfterTheLastCheck(t *testing.T) {
 			return r.Journal.Append(ctx, log, index, data)
 		}
 	}), nil)
-	if failed, retried := tryCheck(t, k, "settled-refusals"); len(failed) > 0 || len(retried) > 0 {
-		t.Fatalf("settled-refusals: %q after %q, want neither: no write landed late yet", failed, retried)
+	ran := []string{"settled-refusals", "create-race", "append-race"}
+	for _, name := range ran {
+		if failed := tryCheck(t, k, name); len(failed) > 0 {
+			t.Fatalf("%s: %q, want none: no write landed late yet", name, failed)
+		}
 	}
 	for _, land := range held {
 		land()
 	}
-	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) == 0 || entries == 0 {
-		t.Fatalf("the writes not known left %v and %d entries, want some of each: they landed after the check's cleanup", keys, entries)
+	keys, _ := leftBehind(t.Context(), m, *logs)
+	for i, name := range ran {
+		under := func(n string) bool { return strings.Contains(n, "/"+name+"/") }
+		if !slices.ContainsFunc(keys, under) && (i != 2 || !slices.ContainsFunc(*logs, func(l string) bool { return under(l) && len(m.Indexes(l)) > 0 })) {
+			t.Fatalf("the writes not known of %s left nothing, want some: they landed after the check's cleanup", name)
+		}
 	}
-	if failed := k.sweep(); len(failed) > 0 {
-		t.Errorf("the sweep: %q", failed)
+	if left := k.sweep(); len(left) != len(ran) || slices.ContainsFunc(left, func(l []string) bool { return len(l) > 0 }) {
+		t.Errorf("the sweep: %q, want nothing left of %d checks", left, len(ran))
 	}
 	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
 		t.Errorf("the kit left %v and %d entries behind", keys, entries)
@@ -2122,7 +2063,7 @@ func landedNotKnown(parts func(key string, data []byte, tag string) []any) func(
 }
 
 func TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck(t *testing.T) {
-	const after = "error: in each of 3 tries, after a write whose answer was not known: "
+	const after = "error: after a write whose answer was not known: "
 	each := func(key string, data []byte, tag string) []any { return []any{key, string(data), tag} }
 	for _, c := range []struct {
 		name   string
@@ -2215,8 +2156,7 @@ func TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck(t *testing.T) 
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			failed, retried := tryCheck(t, newKit("", openRogue(mem.New(), c.breaks()), []Option{Listed(40), small}), c.check)
-			t.Logf("%s: %q after %q", c.check, failed, retried)
+			failed := tryCheck(t, newKit("", openRogue(mem.New(), c.breaks()), []Option{Listed(40), small}), c.check)
 			if !slices.ContainsFunc(failed, func(f string) bool { return strings.HasPrefix(f, c.want) }) {
 				t.Errorf("%s: %q, want a failure that starts %q", c.check, failed, c.want)
 			}
@@ -2327,7 +2267,7 @@ func TestListedSetsHowManyObjectsTheListingCreates(t *testing.T) {
 	}
 	for _, c := range checks {
 		if c.name == "listing" {
-			if failed, _ := newKit("", func() journal.Journal { return m }, []Option{Listed(40)}).run(t.Context(), c); len(failed) > 0 {
+			if failed := newKit("", func() journal.Journal { return m }, []Option{Listed(40)}).run(t.Context(), c); len(failed) > 0 {
 				t.Errorf("the listing check failed: %v", failed)
 			}
 		}
