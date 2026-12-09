@@ -1645,7 +1645,7 @@ func TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck(t *testing.T) {
 				Test(t.Context(), "", endsAtOutcomes(mem.New(), &removed, c.end), Listed(40), small)
 				returned = true
 			}()
-			if r := <-ended; returned || (r == nil) != (c.how == "by a Goexit") {
+			if r := <-ended; returned || r != map[bool]any{true: nil, false: "the journal's own fault"}[c.how == "by a Goexit"] {
 				t.Errorf("Test returned %v and its caller recovered %v", returned, r)
 			}
 			if n := removed.Load(); n > 0 {
@@ -1674,11 +1674,20 @@ func TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck(t *testing.T) {
 	}
 }
 
-func TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcess(t *testing.T) {
+func TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt(t *testing.T) {
 	if os.Getenv(child) != "" {
-		open := openRogue(mem.New(), func(r *rogue, _ int) {
+		var panicked atomic.Bool
+		m := mem.New()
+		m.Before = func(call mem.Call) error {
+			if panicked.Load() && (call.Op == "delete" || call.Op == "trim") {
+				fmt.Println("the kit removed something after the journal's panic")
+			}
+			return nil
+		}
+		open := openRogue(m, func(r *rogue, _ int) {
 			r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
 				if strings.Contains(key, "/listing/many/") {
+					panicked.Store(true)
 					panic("the journal's own fault")
 				}
 				return r.Journal.Create(ctx, key, data)
@@ -1692,12 +1701,12 @@ func TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcess(t *testing.T) {
 		fmt.Println(Test(t.Context(), "", open, Listed(40), small))
 		return
 	}
-	if out, failed := inAChild(t, "1"); !failed || !strings.Contains(out, "panic: the journal's own fault") || strings.Contains(out, "the caller of Test recovered") {
+	if out, failed := inAChild(t, "1"); !failed || !strings.Contains(out, "panic: the journal's own fault") || strings.Contains(out, "the caller of Test recovered") || strings.Contains(out, "the kit removed something") {
 		t.Errorf("the child failed %v, want it ended by the journal's panic in the goroutine it came in:\n%s", failed, out)
 	}
 }
 
-func TestReadersBesideReplacesWaitsForNoReaderAfterAJournalEndsItsWriterUnderItsOwnLock(t *testing.T) {
+func TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock(t *testing.T) {
 	for _, c := range []struct {
 		how string
 		end func()
@@ -1707,8 +1716,16 @@ func TestReadersBesideReplacesWaitsForNoReaderAfterAJournalEndsItsWriterUnderIts
 	} {
 		t.Run(c.how, func(t *testing.T) {
 			var mu sync.Mutex
-			var replaces atomic.Int32
-			open := openRogue(mem.New(), func(r *rogue, _ int) {
+			var replaces, removed atomic.Int32
+			var ended atomic.Int64
+			m := mem.New()
+			m.Before = func(call mem.Call) error {
+				if ended.Load() != 0 && (call.Op == "delete" || call.Op == "trim") {
+					removed.Add(1)
+				}
+				return nil
+			}
+			open := openRogue(m, func(r *rogue, _ int) {
 				r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
 					mu.Lock()
 					defer mu.Unlock()
@@ -1717,6 +1734,7 @@ func TestReadersBesideReplacesWaitsForNoReaderAfterAJournalEndsItsWriterUnderIts
 				r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
 					if strings.Contains(key, "/readers-beside-replaces/") && replaces.Add(1) == 10 {
 						mu.Lock()
+						ended.Store(time.Now().UnixNano())
 						c.end()
 					}
 					return r.Journal.Replace(ctx, key, data, tag)
@@ -1729,14 +1747,57 @@ func TestReadersBesideReplacesWaitsForNoReaderAfterAJournalEndsItsWriterUnderIts
 			}()
 			select {
 			case r := <-got:
-				if (r == nil) != (c.how == "by a Goexit") {
-					t.Errorf("the check's caller recovered %v", r)
+				if waited := time.Since(time.Unix(0, ended.Load())); waited > time.Second {
+					t.Errorf("the check's caller had it back %v after the journal ended its writer", waited)
+				}
+				if want := map[bool]any{true: nil, false: "the journal's own fault"}[c.how == "by a Goexit"]; r != want {
+					t.Errorf("the check's caller recovered %v, want %v", r, want)
 				}
 			case <-time.After(10 * time.Second):
 				t.Error("the check did not end in 10 s: it waits for readers its journal's lock holds")
 			}
+			if n := removed.Load(); n > 0 {
+				t.Errorf("the kit made %d deletes and trims after the journal ended its writer", n)
+			}
 			mu.Unlock()
 		})
+	}
+}
+
+func TestAJournalsPanicInRunsLastSweepReachesTheCallerAndNothingIsRemovedAfterIt(t *testing.T) {
+	if os.Getenv(child) != "" {
+		var lastRan, panicked atomic.Bool
+		var removed atomic.Int32
+		var once sync.Once
+		last := checks[len(checks)-1].name
+		m := mem.New()
+		m.Before = func(call mem.Call) error {
+			if strings.Contains(call.Log, "/"+last+"/") || slices.ContainsFunc(call.Keys, func(k string) bool { return strings.Contains(k, "/"+last+"/") }) {
+				lastRan.Store(true)
+			}
+			if panicked.Load() && (call.Op == "delete" || call.Op == "trim") {
+				removed.Add(1)
+			}
+			return nil
+		}
+		open := openRogue(m, func(r *rogue, _ int) {
+			r.onDelete = func(ctx context.Context, keys ...string) error {
+				if lastRan.Load() && slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(k, "/second-writes/") }) {
+					once.Do(func() {
+						panicked.Store(true)
+						panic("the journal's own fault")
+					})
+				}
+				return r.Journal.Delete(ctx, keys...)
+			}
+		})
+		t.Cleanup(func() { fmt.Printf("removed after the journal's panic: %d\n", removed.Load()) })
+		Run(t, open, Listed(40), small)
+		return
+	}
+	out, failed := inAChild(t, "1")
+	if !failed || !strings.Contains(out, "panic: the journal's own fault") || !strings.Contains(out, "removed after the journal's panic: 0\n") {
+		t.Errorf("the child failed %v, want it ended by the journal's panic with nothing removed after it:\n%s", failed, out)
 	}
 }
 
@@ -1777,8 +1838,8 @@ func TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt(t *t
 				}
 			})
 			defer func() {
-				if recover() == nil {
-					t.Error("the journal's panic did not reach the caller")
+				if r := recover(); r != "the journal's own fault" {
+					t.Errorf("the caller recovered %v, want the journal's panic", r)
 				}
 				if n := removed.Load(); n > 0 {
 					t.Errorf("the kit made %d deletes and trims after the journal's panic", n)
