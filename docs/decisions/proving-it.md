@@ -58,7 +58,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 21. `Fork` going on with a source that has no lock | `TestAForkOfASourceWithoutALockFails` |
 | 22. A branch's checkpoint that deletes no pin | `TestABranchSharesNothingItWrites`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
 | 22b. A branch that deletes its pin before it has a checkpoint of its own | `TestABranchKeepsItsPinUntilItHasACheckpoint` |
-| 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadLosesItsCheckpointServes`, `TestASecondNodeBesideALivingOneNeverWrites` |
+| 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadLosesItsCheckpointServes` |
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
@@ -79,7 +79,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | n9b. The gRPC client mapping `DEADLINE_EXCEEDED` to a refusal | `TestACallPastItsDeadlineIsNotKnown`, `TestTheClientTakesACodeOnlyFromTheCallThatOwnsIt` |
 | n10a. The directory journal replacing without the `flock` | `TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact`, `TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEitherRoot`, `TestTheKitPassesOnADirectory` |
 | n10b. The directory journal replacing under a `flock` on the root | `TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact`, `TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEitherRoot` |
-| n11. The directory journal creating with `O_EXCL` on the key instead of a link | `TestACreateIsSeenWholeOrNotAtAll`, `TestACreateOrAReplaceWhoseStagingFileAnotherOpenSweptIsNotKnown`, `TestAWriterKilledMidWriteLeavesEveryAcknowledgedWriteWholeAndListsNoStagingFile`, `TestTheKitPassesOnADirectory` |
+| n11. The directory journal creating with `O_EXCL` on the key instead of a link | `TestACreateIsSeenWholeOrNotAtAll`, `TestACreateOrAReplaceWhoseStagingFileAnotherOpenSweptIsNotKnown`, `TestTheKitPassesOnADirectory` |
 | n12. The probe skipping the replace of a missing key | `TestTheProbeFindsEachBrokenRule` |
 | n13. The S3 journal taking a 404 without `NoSuchKey` as not found | `TestEachCallMapsEachAnswerByItsStatusAndCode` |
 | n14. `Serve` sending the code of a status wrapped in a journal's error | `TestAJournalsErrorCrossesAsASentinelOnlyFromTheCallThatOwnsIt` |
@@ -206,7 +206,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y83. A panic in a goroutine a check started passed on in the check's own | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
 | y84. `Run`'s last sweep going on past a panic | `TestAJournalsPanicInRunsLastSweepReachesTheCallerAndNothingIsRemovedAfterIt` |
 | y85. `spawn` deleting its check's keys before it passes a panic on | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
-| y86. `try` passing on an error of the kit's own for a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y86. `try` passing on an error of the kit's own for a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 
