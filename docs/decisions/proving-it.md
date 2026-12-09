@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 62, `y30` to `y68`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 66, `y30` to `y70`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -178,13 +178,17 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y63b. `Run` stopping at the first line the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
 | y64. The cleanup ending with its check's context | `TestRunRemovesWhatItWroteFromAJournalThatAnswersAnEndedContextWithItsError` |
 | y65. `settle` reading nothing after a write not known | `TestTheRacesOfSettledWritesPassWhereEachWriteLandsAndAnswersNotKnown` |
-| y66a. `settle` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
-| y66b. `raise` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
-| y66c. `again` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
-| y66d. `settle` reading at once after a write not known | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
+| y66a. `settle` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66b. `raise` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66c. `again` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66d. `settle` reading at once after a write not known | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
 | y67. A call sent though its context ended | `TestEveryCheckEndsWithErrorOnceItsContextHasEnded` |
 | y68a. `Test` deleting once more only at its end | `TestTestRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
 | y68b. `Run` deleting once more only at its end | `TestRunRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
+| y69a. `again` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y69b. `settle` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y69c. `raise` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y70. A call whose context ended in its pause reported as not known after four sends | `TestACallWhoseContextEndsInItsPauseEndsItsCheckWithThatEnd` |
 
 ## Why
 
