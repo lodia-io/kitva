@@ -1629,7 +1629,7 @@ func endsAtOutcomes(m *mem.Journal, removed *atomic.Int32, end func()) func() jo
 	})
 }
 
-func TestTestRemovesNothingAfterAJournalEndsItsGoroutine(t *testing.T) {
+func TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck(t *testing.T) {
 	for _, c := range []struct {
 		how string
 		end func()
@@ -1655,7 +1655,7 @@ func TestTestRemovesNothingAfterAJournalEndsItsGoroutine(t *testing.T) {
 	}
 }
 
-func TestRunRemovesNothingAfterAJournalEndsItsGoroutine(t *testing.T) {
+func TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck(t *testing.T) {
 	ends := map[string]func(){
 		"panic": func() { panic("the journal's own fault") },
 		"fatal": func() { t.Fatal("the journal failed its test") },
@@ -1684,48 +1684,63 @@ func TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcess(t *testing.T) {
 				return r.Journal.Create(ctx, key, data)
 			}
 		})
+		defer func() {
+			if r := recover(); r != nil {
+				fmt.Println("the caller of Test recovered", r)
+			}
+		}()
 		fmt.Println(Test(t.Context(), "", open, Listed(40), small))
 		return
 	}
-	if out, failed := inAChild(t, "1"); !failed || !strings.Contains(out, "panic: the journal's own fault") {
-		t.Errorf("the child failed %v, want it ended by the journal's panic:\n%s", failed, out)
+	if out, failed := inAChild(t, "1"); !failed || !strings.Contains(out, "panic: the journal's own fault") || strings.Contains(out, "the caller of Test recovered") {
+		t.Errorf("the child failed %v, want it ended by the journal's panic in the goroutine it came in:\n%s", failed, out)
 	}
 }
 
-func TestAJournalsPanicUnderItsOwnLockBesideReadersReachesTheCaller(t *testing.T) {
-	var mu sync.Mutex
-	var replaces atomic.Int32
-	open := openRogue(mem.New(), func(r *rogue, _ int) {
-		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			return r.Journal.Get(ctx, key)
-		}
-		r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
-			if strings.Contains(key, "/readers-beside-replaces/") && replaces.Add(1) == 10 {
-				mu.Lock()
-				panic("the journal's own fault")
+func TestReadersBesideReplacesWaitsForNoReaderAfterAJournalEndsItsWriterUnderItsOwnLock(t *testing.T) {
+	for _, c := range []struct {
+		how string
+		end func()
+	}{
+		{"by a panic", func() { panic("the journal's own fault") }},
+		{"by a Goexit", runtime.Goexit},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			var mu sync.Mutex
+			var replaces atomic.Int32
+			open := openRogue(mem.New(), func(r *rogue, _ int) {
+				r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					return r.Journal.Get(ctx, key)
+				}
+				r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+					if strings.Contains(key, "/readers-beside-replaces/") && replaces.Add(1) == 10 {
+						mu.Lock()
+						c.end()
+					}
+					return r.Journal.Replace(ctx, key, data, tag)
+				}
+			})
+			got := make(chan any, 1)
+			go func() {
+				defer func() { got <- recover() }()
+				runCheck(t, "readers-beside-replaces", open)
+			}()
+			select {
+			case r := <-got:
+				if (r == nil) != (c.how == "by a Goexit") {
+					t.Errorf("the check's caller recovered %v", r)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("the check did not end in 10 s: it waits for readers its journal's lock holds")
 			}
-			return r.Journal.Replace(ctx, key, data, tag)
-		}
-	})
-	got := make(chan any, 1)
-	go func() {
-		defer func() { got <- recover() }()
-		runCheck(t, "readers-beside-replaces", open)
-	}()
-	select {
-	case r := <-got:
-		if r == nil {
-			t.Error("the journal's panic did not reach the caller")
-		}
-	case <-time.After(10 * time.Second):
-		t.Error("the journal's panic did not reach the caller in 10 s: the check waits for readers its journal's lock holds")
+			mu.Unlock()
+		})
 	}
-	mu.Unlock()
 }
 
-func TestAJournalsPanicInACleanupReachesTheCaller(t *testing.T) {
+func TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt(t *testing.T) {
 	under := func(check string) func(string) bool {
 		return func(name string) bool { return strings.Contains(name, "/"+check+"/") }
 	}
@@ -1737,19 +1752,26 @@ func TestAJournalsPanicInACleanupReachesTheCaller(t *testing.T) {
 		{"the one after the last check", true},
 	} {
 		t.Run(c.cleanup, func(t *testing.T) {
-			var lastRan atomic.Bool
+			var lastRan, panicked atomic.Bool
+			var removed atomic.Int32
 			var once sync.Once
 			m := mem.New()
 			m.Before = func(call mem.Call) error {
 				if last := under(checks[len(checks)-1].name); last(call.Log) || slices.ContainsFunc(call.Keys, last) {
 					lastRan.Store(true)
 				}
+				if panicked.Load() && (call.Op == "delete" || call.Op == "trim") {
+					removed.Add(1)
+				}
 				return nil
 			}
 			open := openRogue(m, func(r *rogue, _ int) {
 				r.onDelete = func(ctx context.Context, keys ...string) error {
 					if lastRan.Load() == c.afterTheLast && slices.ContainsFunc(keys, under("second-writes")) {
-						once.Do(func() { panic("the journal's own fault") })
+						once.Do(func() {
+							panicked.Store(true)
+							panic("the journal's own fault")
+						})
 					}
 					return r.Journal.Delete(ctx, keys...)
 				}
@@ -1757,6 +1779,9 @@ func TestAJournalsPanicInACleanupReachesTheCaller(t *testing.T) {
 			defer func() {
 				if recover() == nil {
 					t.Error("the journal's panic did not reach the caller")
+				}
+				if n := removed.Load(); n > 0 {
+					t.Errorf("the kit made %d deletes and trims after the journal's panic", n)
 				}
 			}()
 			Test(t.Context(), "", open, Listed(40), small)
@@ -1870,7 +1895,7 @@ func TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles(t *testing.T) {
 			}
 			for _, p := range pauses {
 				for i, gap := range p {
-					if want := firstWait << i; gap != want {
+					if want := 20 * time.Millisecond << i; gap != want {
 						t.Errorf("%s sent a call again %v after its send %d, want %v", name, gap, i+1, want)
 					}
 				}

@@ -8,10 +8,11 @@
 // other; a journal in memory returns the same value both times. The kit writes only under
 // <prefix>journaltest/<random>/ and removes what it wrote, but for two things it cannot reach: a write, cancelled or
 // answered not known, that lands after the kit has ended, and whatever a journal stages outside that directory for a
-// write that is never answered. A journal that panics, or that ends the goroutine a call came on as t.Fatal does,
-// ends the kit there, and the kit removes nothing after it, so what it wrote stays under that directory: a panic
-// goes on to Test's caller, and ends the process under Run, whose checks are subtests, and from a goroutine a
-// check started. A call whose answer is not known is sent again, four sends at most, as Kitva's probe
+// write that is never answered. The kit passes a journal's panic on in the goroutine it came in and removes nothing
+// after it, so what it wrote stays under that directory, and a check's other goroutines may still be in a call or
+// make more; so it does after a call that ends the goroutine of a check as t.Fatal does. A journal ends no goroutine
+// a check started: testing allows t.FailNow and t.SkipNow only on the goroutine of their own test, and after one the
+// kit's verdict means nothing. A call whose answer is not known is sent again, four sends at most, as Kitva's probe
 // does; one still not known ends its check with error, never with a rule. A write whose answer was not known may
 // still land later, on a name its check has since removed or written again, and what it leaves there can look like a
 // rule broken: what a check finds after such an answer is an error that holds the finding, never a rule, so that
