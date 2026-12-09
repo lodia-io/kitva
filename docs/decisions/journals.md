@@ -30,7 +30,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   3. A refusal may be the caller's own write, from an attempt whose answer was lost: the caller settles every refusal by reading.
   4. `Replace` of a missing key is refused, so that a renewal cannot put back a lock that was deleted.
   5. `Delete` and `Trim` of something absent succeed and report anything they failed to delete, since a collection moves `collected` past a batch whose trim returned nil, and an index it failed to delete is not visited again.
-  6. A delete reopens its key or index: a later `Create` or `Append` there may succeed, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
+  6. A delete reopens its key or index: the name is absent, as one never written, so a later `Create` or `Append` there succeeds, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
   7. Tags are not empty, are opaque and are passed back byte for byte; other bytes give another tag, and the same bytes may keep it, which is why the lock carries `seq`.
      The tag a `Create` or a `Replace` returns is one `Replace` accepts until another write lands, as the tag of `Get` is.
      An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its renewals chain on the tag and some stores take an empty `If-Match` as no condition at all.
