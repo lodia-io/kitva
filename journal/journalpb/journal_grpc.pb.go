@@ -44,12 +44,18 @@ const (
 // write may still take effect, later. So a provider never sends one of these three for an answer it does not
 // know (rule 2), and sends UNAVAILABLE for those.
 //
+// Names. A key is segments joined by slashes, and a directory and a log's name are empty or segments each followed
+// by a slash. A segment is one or more of the ASCII letters, the digits, '.', '_' and '-', and does not start with a
+// '.'. Kitva sends no other name, and each is a name of its own: rule 9 holds for two that differ in any byte, in
+// the case of a letter too, and no byte of a name is a pattern.
+//
 // One store. Every request but Info's names, in store, the store Info answered when Kitva connected. A provider
 // whose store is another runs none of them, the reads too, and answers UNAVAILABLE.
 //
 // Bodies. A body crosses as a stream: a header that carries its length, then chunks of at most 1 MiB that add up
 // to it. A body that ends short of its length or runs past it, or an OK answer with no header, is not known on
-// either side: a provider runs no write whose body is, and Kitva takes no read whose body is.
+// either side: a provider runs no write whose body is, and Kitva takes no read whose body is. Once a header has
+// arrived, Kitva takes any status that ends the stream, NOT_FOUND too, as not known.
 type JournalClient interface {
 	// Info names the provider and its store.
 	Info(ctx context.Context, in *InfoRequest, opts ...grpc.CallOption) (*InfoResponse, error)
@@ -210,12 +216,18 @@ func (c *journalClient) Trim(ctx context.Context, in *TrimRequest, opts ...grpc.
 // write may still take effect, later. So a provider never sends one of these three for an answer it does not
 // know (rule 2), and sends UNAVAILABLE for those.
 //
+// Names. A key is segments joined by slashes, and a directory and a log's name are empty or segments each followed
+// by a slash. A segment is one or more of the ASCII letters, the digits, '.', '_' and '-', and does not start with a
+// '.'. Kitva sends no other name, and each is a name of its own: rule 9 holds for two that differ in any byte, in
+// the case of a letter too, and no byte of a name is a pattern.
+//
 // One store. Every request but Info's names, in store, the store Info answered when Kitva connected. A provider
 // whose store is another runs none of them, the reads too, and answers UNAVAILABLE.
 //
 // Bodies. A body crosses as a stream: a header that carries its length, then chunks of at most 1 MiB that add up
 // to it. A body that ends short of its length or runs past it, or an OK answer with no header, is not known on
-// either side: a provider runs no write whose body is, and Kitva takes no read whose body is.
+// either side: a provider runs no write whose body is, and Kitva takes no read whose body is. Once a header has
+// arrived, Kitva takes any status that ends the stream, NOT_FOUND too, as not known.
 type JournalServer interface {
 	// Info names the provider and its store.
 	Info(context.Context, *InfoRequest) (*InfoResponse, error)

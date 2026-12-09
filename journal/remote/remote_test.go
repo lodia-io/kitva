@@ -359,6 +359,8 @@ func (s scripted) Get(_ *journalpb.GetRequest, stream grpc.ServerStreamingServer
 			m.GetHeader().Length = p
 		case []byte:
 			m.Part = &journalpb.GetResponse_Chunk{Chunk: p}
+		case error:
+			return p
 		}
 		if err := stream.Send(m); err != nil {
 			return err
@@ -375,6 +377,8 @@ func (s scripted) Read(_ *journalpb.ReadRequest, stream grpc.ServerStreamingServ
 			m.GetHeader().Length = p
 		case []byte:
 			m.Part = &journalpb.ReadResponse_Chunk{Chunk: p}
+		case error:
+			return p
 		}
 		if err := stream.Send(m); err != nil {
 			return err
@@ -396,6 +400,8 @@ func TestAReadWhoseBodyIsNotWholeIsNotKnown(t *testing.T) {
 		{"without a header", nil, "not known"},
 		{"a chunk before the header", []any{ten, uint64(10)}, "not known"},
 		{"a second header", []any{uint64(10), ten, uint64(0)}, "not known"},
+		{"a header and then not found", []any{uint64(10), status.Error(codes.NotFound, "gone")}, "not known"},
+		{"a body cut short by not found", []any{uint64(10), ten[:4], status.Error(codes.NotFound, "gone")}, "not known"},
 	} {
 		socket := socketPath(t)
 		startGRPC(t, socket, func(g *grpc.Server) { journalpb.RegisterJournalServer(g, scripted{parts: s.parts}) })
@@ -678,6 +684,83 @@ func TestDialOfAServerWithoutTheJournalIsUnimplemented(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnimplemented) {
 		t.Errorf("Dial of a server without kitva.journal.v1 answered %v, want ErrUnimplemented", err)
+	}
+}
+
+func TestDialRefusesAProviderThatNamesNoStore(t *testing.T) {
+	socket := socketPath(t)
+	start(t, socket, serving(mem.New(), ""))
+	c, err := Dial(t.Context(), socket)
+	if err == nil {
+		c.Close()
+		t.Fatal("Dial of a provider that names no store answered nil")
+	}
+	if !errors.Is(err, ErrNoStore) {
+		t.Errorf("Dial of a provider that names no store answered %v, want ErrNoStore", err)
+	}
+}
+
+func TestServeReturnsOnlyOnceEveryHandlerHasReturned(t *testing.T) {
+	m := mem.New()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var returned atomic.Bool
+	m.Before = func(c mem.Call) error {
+		if c.Op == "get" {
+			close(entered)
+			<-release
+			returned.Store(true)
+		}
+		return nil
+	}
+	socket := socketPath(t)
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, l, "test", "v0", serving(m, "s")) }()
+	c := dial(t, socket)
+	go func() { _, _, _ = c.Get(context.Background(), "k") }()
+	<-entered
+	cancel()
+	select {
+	case err := <-done:
+		t.Errorf("Serve returned %v while a handler was still in the journal (handler returned: %v)", err, returned.Load())
+		close(release)
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheStoreChecksCleanupEndsWithinItsBound(t *testing.T) {
+	bound := cleanupBound
+	cleanupBound = 200 * time.Millisecond
+	t.Cleanup(func() { cleanupBound = bound })
+	m := mem.New()
+	release := make(chan struct{})
+	m.Before = func(c mem.Call) error {
+		if c.Op == "delete" {
+			<-release
+		}
+		return nil
+	}
+	defer close(release)
+	socket := socketPath(t)
+	start(t, socket, serving(m, "s"))
+	done := make(chan []string, 1)
+	go func() { done <- Test(t.Context(), socket, "t/").Failed }()
+	select {
+	case failed := <-done:
+		if !slices.ContainsFunc(failed, func(f string) bool { return strings.HasPrefix(f, "cleanup: a delete failed") }) {
+			t.Errorf("the check answered %q, want a cleanup whose delete failed", failed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the check had not returned 5 s after its cleanup began to wait on a delete that never answers")
 	}
 }
 

@@ -21,9 +21,13 @@ import (
 	"go.kitva.io/kitva/journal/journalpb"
 )
 
-// ErrUnimplemented is in Dial's error when the server on the socket does not serve kitva.journal.v1, which no wait
-// mends. Any other error of Dial is not known, a provider that is not up yet among them.
-var ErrUnimplemented = errors.New("remote: the server on the socket does not serve kitva.journal.v1")
+// ErrUnimplemented is in Dial's error when the server on the socket does not serve kitva.journal.v1, and ErrNoStore
+// is Dial's error when the provider's Info names no store, which leaves a call nothing to tell its store from another
+// by; no wait mends either. Any other error of Dial is not known, a provider that is not up yet among them.
+var (
+	ErrUnimplemented = errors.New("remote: the server on the socket does not serve kitva.journal.v1")
+	ErrNoStore       = errors.New("remote: the provider's Info names no store")
+)
 
 const chunkSize = 1 << 20
 
@@ -72,6 +76,10 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 		}
 		return nil, fmt.Errorf("remote: info: %w", err)
 	}
+	if info.GetStore() == "" {
+		conn.Close()
+		return nil, ErrNoStore
+	}
 	return &Client{conn: conn, rpc: rpc, provider: Provider{Name: info.GetName(), Version: info.GetVersion(), Store: info.GetStore()}}, nil
 }
 
@@ -105,7 +113,7 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 		return m.GetChunk(), m.GetHeader() != nil, err
 	})
 	if err != nil {
-		return nil, "", answer(err, codes.NotFound, journal.ErrNotFound)
+		return nil, "", unknown(err)
 	}
 	return data, h.GetTag(), nil
 }
@@ -191,7 +199,7 @@ func (c *Client) Read(ctx context.Context, log string, index uint64) ([]byte, er
 		return m.GetChunk(), m.GetHeader() != nil, err
 	})
 	if err != nil {
-		return nil, answer(err, codes.NotFound, journal.ErrNotFound)
+		return nil, unknown(err)
 	}
 	return data, nil
 }

@@ -522,7 +522,7 @@ func TestAgainWithNoLimitGoesOnUntilItSucceedsOrIsCancelled(t *testing.T) {
 
 func TestAgainStopsAtOnceOnAnErrorNoWaitMends(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, permanent := range []error{ledger.ErrBrokenRule, ledger.ErrRoot, remote.ErrUnimplemented} {
+		for _, permanent := range []error{ledger.ErrBrokenRule, ledger.ErrRoot, remote.ErrUnimplemented, remote.ErrNoStore} {
 			tries := 0
 			err := again(t.Context(), quiet, 5, func() error {
 				tries++

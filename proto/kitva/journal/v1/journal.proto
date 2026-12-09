@@ -14,12 +14,18 @@ option go_package = "go.kitva.io/kitva/journal/journalpb";
 // write may still take effect, later. So a provider never sends one of these three for an answer it does not
 // know (rule 2), and sends UNAVAILABLE for those.
 //
+// Names. A key is segments joined by slashes, and a directory and a log's name are empty or segments each followed
+// by a slash. A segment is one or more of the ASCII letters, the digits, '.', '_' and '-', and does not start with a
+// '.'. Kitva sends no other name, and each is a name of its own: rule 9 holds for two that differ in any byte, in
+// the case of a letter too, and no byte of a name is a pattern.
+//
 // One store. Every request but Info's names, in store, the store Info answered when Kitva connected. A provider
 // whose store is another runs none of them, the reads too, and answers UNAVAILABLE.
 //
 // Bodies. A body crosses as a stream: a header that carries its length, then chunks of at most 1 MiB that add up
 // to it. A body that ends short of its length or runs past it, or an OK answer with no header, is not known on
-// either side: a provider runs no write whose body is, and Kitva takes no read whose body is.
+// either side: a provider runs no write whose body is, and Kitva takes no read whose body is. Once a header has
+// arrived, Kitva takes any status that ends the stream, NOT_FOUND too, as not known.
 service Journal {
   // Info names the provider and its store.
   rpc Info(InfoRequest) returns (InfoResponse);
@@ -52,7 +58,7 @@ message InfoResponse {
   // store identifies the store the provider serves: everything that decides where the data lives, a database and
   // its table, a bucket and the provider's own prefix. It stays the same across restarts with the same settings
   // and changes when the store does. One kept in the data is joined with the settings that select it, since a
-  // copy of the data carries it too.
+  // copy of the data carries it too. It is never empty: Kitva refuses a provider whose store is.
   string store = 3;
 }
 
@@ -128,7 +134,8 @@ message ListRequest {
   // store is Info's store; see the service.
   string store = 1;
   // dir ends in a slash. The answer holds, in any order, the keys of the objects directly under it, and may hold
-  // deeper ones; never an entry (rules 8 and 11).
+  // deeper ones (rule 8). An entry is never in the answer for a directory Kitva lists; a provider may keep a log's
+  // entries under <log>log/, where Kitva names no object, and a listing above them may then hold them (rule 11).
   string dir = 2;
 }
 

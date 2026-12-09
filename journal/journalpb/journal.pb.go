@@ -65,7 +65,7 @@ type InfoResponse struct {
 	// store identifies the store the provider serves: everything that decides where the data lives, a database and
 	// its table, a bucket and the provider's own prefix. It stays the same across restarts with the same settings
 	// and changes when the store does. One kept in the data is joined with the settings that select it, since a
-	// copy of the data carries it too.
+	// copy of the data carries it too. It is never empty: Kitva refuses a provider whose store is.
 	Store         string `protobuf:"bytes,3,opt,name=store,proto3" json:"store,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -709,7 +709,8 @@ type ListRequest struct {
 	// store is Info's store; see the service.
 	Store string `protobuf:"bytes,1,opt,name=store,proto3" json:"store,omitempty"`
 	// dir ends in a slash. The answer holds, in any order, the keys of the objects directly under it, and may hold
-	// deeper ones; never an entry (rules 8 and 11).
+	// deeper ones (rule 8). An entry is never in the answer for a directory Kitva lists; a provider may keep a log's
+	// entries under <log>log/, where Kitva names no object, and a listing above them may then hold them (rule 11).
 	Dir           string `protobuf:"bytes,2,opt,name=dir,proto3" json:"dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

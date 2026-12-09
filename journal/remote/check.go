@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"time"
 
 	"go.kitva.io/kitva/journal"
 	"go.kitva.io/kitva/journal/journaltest"
 )
+
+var cleanupBound = time.Minute
 
 // Test checks the provider on socket for the rule of one store: each of the eight calls, sent with another store's
 // identity against an object and an entry that exist, must answer an error that is neither ErrRefused nor
@@ -36,7 +39,8 @@ func Test(ctx context.Context, socket, prefix string) (r journaltest.Result) {
 		return r
 	}
 	defer func() {
-		ctx := context.WithoutCancel(ctx)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupBound)
+		defer cancel()
 		if err := c.Delete(ctx, key, created); err != nil {
 			fail("cleanup: a delete failed: %v", err)
 		}
