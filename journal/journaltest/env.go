@@ -34,28 +34,12 @@ type env struct {
 	listed int
 	large  int
 	seq    atomic.Uint64
+	late   atomic.Bool
 
 	mu       sync.Mutex
 	failures []string
 	keys     map[string]bool
 	entries  map[string]map[uint64]bool
-	late     map[name][]write
-	tags     map[name]map[string][]byte
-	gone     map[name]bool
-}
-
-// name is an object's key, or a log's name and an index from 1.
-type name struct {
-	key   string
-	index uint64
-}
-
-// write is a write of the kit's whose answer was not known, which may land at any later time: a create or an append,
-// whose tag is empty, while its name is absent, and a replace under its tag. No check writes a name after a delete or
-// a trim of it, so one of those that lands late finds nothing to remove.
-type write struct {
-	tag  string
-	data []byte
 }
 
 func (e *env) client(i int) journal.Journal {
@@ -148,73 +132,6 @@ func (e *env) trackEntry(log string, index uint64) {
 	}
 	e.entries[log][index] = true
 	e.mu.Unlock()
-}
-
-func (e *env) answered(n name, w write, tag string, err error) {
-	if unknown(err) {
-		e.mu.Lock()
-		e.late[n] = append(e.late[n], w)
-		e.mu.Unlock()
-	} else if err == nil {
-		e.tagged(n, tag, w.data)
-	}
-}
-
-func (e *env) tagged(n name, tag string, data []byte) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if tag != "" && len(e.late[n]) > 0 {
-		if e.tags[n] == nil {
-			e.tags[n] = map[string][]byte{}
-		}
-		e.tags[n][tag] = data
-	}
-}
-
-func (e *env) removed(n name) {
-	e.mu.Lock()
-	e.gone[n] = true
-	e.mu.Unlock()
-}
-
-// mayHold returns what a name may hold since the kit removed it: the bytes of each write of the kit's whose answer
-// was not known and that can land there, a create or an append on the name absent and a replace on the bytes its
-// tag names.
-func (e *env) mayHold(n name) (held [][]byte) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.gone[n] {
-		return nil
-	}
-	for grew := true; grew; {
-		grew = false
-		for _, w := range e.late[n] {
-			from, ok := e.tags[n][w.tag]
-			if (w.tag == "" || ok && among(held, from)) && !among(held, w.data) {
-				held, grew = append(held, w.data), true
-			}
-		}
-	}
-	return held
-}
-
-func among(all [][]byte, data []byte) bool {
-	return slices.ContainsFunc(all, func(h []byte) bool { return bytes.Equal(h, data) })
-}
-
-// landed reports whether a write that answered nil where a refusal was due is one of those mayHold follows, a replace
-// on the bytes its tag names, and adds it to them.
-func (e *env) landed(n name, w write) bool {
-	e.mu.Lock()
-	from, ok := e.tags[n][w.tag]
-	e.mu.Unlock()
-	if !ok || !among(e.mayHold(n), from) {
-		return false
-	}
-	e.mu.Lock()
-	e.late[n] = append(e.late[n], w)
-	e.mu.Unlock()
-	return true
 }
 
 func (e *env) data(label string) []byte {
@@ -317,6 +234,17 @@ func (e *env) send(what string, call func() error, answers ...error) error {
 	return err
 }
 
+// write is send for a write, and notes one whose answer was not known.
+func (e *env) write(what string, call func() error, answers ...error) error {
+	return e.send(what, func() error {
+		err := call()
+		if unknown(err) {
+			e.late.Store(true)
+		}
+		return err
+	}, answers...)
+}
+
 func (e *env) get(j journal.Journal, key string) (data []byte, tag string, err error) {
 	err = e.send("a get of "+e.rel(key), func() (err error) {
 		data, tag, err = j.Get(e.ctx, key)
@@ -324,9 +252,6 @@ func (e *env) get(j journal.Journal, key string) (data []byte, tag string, err e
 	}, journal.ErrNotFound)
 	if err == nil && tag == "" {
 		e.failAs("rule 7", "a get of %s answered an empty tag", e.rel(key))
-	}
-	if err == nil {
-		e.tagged(name{key: key}, tag, data)
 	}
 	return data, tag, err
 }
@@ -349,9 +274,8 @@ func (e *env) createOnce(j journal.Journal, key string, data []byte) (string, er
 
 func (e *env) create(j journal.Journal, key string, data []byte) (tag string, err error) {
 	e.trackKey(key)
-	err = e.send("a create of "+e.rel(key), func() (err error) {
+	err = e.write("a create of "+e.rel(key), func() (err error) {
 		tag, err = e.createOnce(j, key, data)
-		e.answered(name{key: key}, write{data: data}, tag, err)
 		return err
 	}, journal.ErrRefused)
 	return tag, err
@@ -367,9 +291,8 @@ func (e *env) replaceOnce(j journal.Journal, key string, data []byte, tag string
 
 func (e *env) replace(j journal.Journal, key string, data []byte, tag string) (newTag string, err error) {
 	e.trackKey(key)
-	err = e.send("a replace of "+e.rel(key), func() (err error) {
+	err = e.write("a replace of "+e.rel(key), func() (err error) {
 		newTag, err = e.replaceOnce(j, key, data, tag)
-		e.answered(name{key: key}, write{tag, data}, newTag, err)
 		return err
 	}, journal.ErrRefused)
 	return newTag, err
@@ -377,10 +300,8 @@ func (e *env) replace(j journal.Journal, key string, data []byte, tag string) (n
 
 func (e *env) appendEntry(j journal.Journal, log string, index uint64, data []byte) error {
 	e.trackEntry(log, index)
-	return e.send(fmt.Sprintf("an append of entry %d of %s", index, e.rel(log)), func() error {
-		err := j.Append(e.ctx, log, index, data)
-		e.answered(name{log, index}, write{data: data}, "", err)
-		return err
+	return e.write(fmt.Sprintf("an append of entry %d of %s", index, e.rel(log)), func() error {
+		return j.Append(e.ctx, log, index, data)
 	}, journal.ErrRefused)
 }
 
@@ -393,21 +314,15 @@ func (e *env) list(j journal.Journal, dir string) (keys []string) {
 }
 
 func (e *env) remove(j journal.Journal, keys ...string) {
-	_ = e.send(fmt.Sprintf("a delete of %d keys from %s", len(keys), e.rel(keys[0])), func() error {
+	_ = e.write(fmt.Sprintf("a delete of %d keys from %s", len(keys), e.rel(keys[0])), func() error {
 		return j.Delete(e.ctx, keys...)
 	})
-	for _, k := range keys {
-		e.removed(name{key: k})
-	}
 }
 
 func (e *env) trim(j journal.Journal, log string, indexes ...uint64) {
-	_ = e.send(fmt.Sprintf("a trim of %d entries of %s", len(indexes), e.rel(log)), func() error {
+	_ = e.write(fmt.Sprintf("a trim of %d entries of %s", len(indexes), e.rel(log)), func() error {
 		return j.Trim(e.ctx, log, indexes...)
 	})
-	for _, i := range indexes {
-		e.removed(name{log, i})
-	}
 }
 
 func (e *env) holds(j journal.Journal, key string, want []byte) string {
@@ -421,14 +336,8 @@ func (e *env) holds(j journal.Journal, key string, want []byte) string {
 	return tag
 }
 
-// left reads key and reports whether it holds bytes that mayHold does not explain.
-func (e *env) left(j journal.Journal, key string) ([]byte, bool) {
-	got, _, err := e.get(j, key)
-	return got, err == nil && !among(e.mayHold(name{key: key}), got)
-}
-
 func (e *env) absent(j journal.Journal, key string) {
-	if got, ok := e.left(j, key); ok {
+	if got, _, err := e.get(j, key); err == nil {
 		e.fail("a get of %s finds %s, want not found", e.rel(key), show(got))
 	}
 }
@@ -443,13 +352,8 @@ func (e *env) entryHolds(j journal.Journal, log string, index uint64, want []byt
 	}
 }
 
-func (e *env) entryLeft(j journal.Journal, log string, index uint64) ([]byte, bool) {
-	got, err := e.read(j, log, index)
-	return got, err == nil && !among(e.mayHold(name{log, index}), got)
-}
-
 func (e *env) entryAbsent(j journal.Journal, log string, index uint64) {
-	if got, ok := e.entryLeft(j, log, index); ok {
+	if got, err := e.read(j, log, index); err == nil {
 		e.fail("a read of entry %d of %s finds %s, want not found", index, e.rel(log), show(got))
 	}
 }
@@ -519,7 +423,7 @@ func (e *env) refusedCreate(j journal.Journal, key string, data []byte) {
 }
 
 func (e *env) refusedReplace(j journal.Journal, key string, data []byte, tag, state string) {
-	if _, err := e.replace(j, key, data, tag); err == nil && !e.landed(name{key: key}, write{tag, data}) {
+	if _, err := e.replace(j, key, data, tag); err == nil {
 		e.fail("a replace of %s (%s) answered nil, want refused", e.rel(key), state)
 	}
 }

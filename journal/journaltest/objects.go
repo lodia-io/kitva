@@ -7,7 +7,7 @@ import (
 
 func outcomes(e *env) {
 	a, b := e.a, e.b
-	key, log, never := e.dir+"k", e.dir+"l/", e.dir+"never"
+	key, log := e.dir+"k", e.dir+"l/"
 
 	if _, _, err := e.get(a, key); err == nil {
 		e.fail("a get of the absent %s answered nil, want not found", e.rel(key))
@@ -18,8 +18,8 @@ func outcomes(e *env) {
 	if keys := e.list(a, e.dir+"empty/"); len(keys) > 0 {
 		e.fail("a list of the empty %s holds %s", e.rel(e.dir+"empty/"), some(e.rels(keys)))
 	}
-	e.remove(b, never)
-	e.trim(a, never+"/", 1)
+	e.remove(b, key)
+	e.trim(a, log, 1)
 	e.refusedReplace(a, key, e.data("replace"), `"0"`, "a missing key")
 	e.absent(b, key)
 
@@ -43,6 +43,12 @@ func outcomes(e *env) {
 	e.absent(b, key)
 	e.trim(b, log, 1)
 	e.entryAbsent(a, log, 1)
+
+	fourth, anew := e.data("fourth"), e.data("anew")
+	e.mustCreate(b, key, fourth)
+	e.holds(a, key, fourth)
+	e.mustAppend(a, log, 1, anew)
+	e.entryHolds(b, log, 1, anew)
 }
 
 func settledRefusals(e *env) {

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -172,13 +173,13 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 	}
 	var failed int
 	for _, r := range results {
-		if len(r.Failed) == 0 {
-			fmt.Fprintf(out, "ok    %s\n", r.Name)
-			continue
+		verdict := "ok  "
+		if len(r.Failed) > 0 {
+			failed++
+			verdict = "FAIL"
 		}
-		failed++
-		fmt.Fprintf(out, "FAIL  %s\n", r.Name)
-		for _, f := range r.Failed {
+		fmt.Fprintf(out, "%s  %s\n", verdict, r.Name)
+		for _, f := range slices.Concat(r.Retried, r.Failed) {
 			fmt.Fprintf(out, "      %s\n", f)
 		}
 	}

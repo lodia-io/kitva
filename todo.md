@@ -65,7 +65,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A server on the socket that speaks no gRPC at all reads as not known, so `kitva run` waits on it.
 - `List` over the socket is one message, so a listing past about 4 MiB, gRPC's default limit, is not known; Kitva lists small directories.
 - The reconnect backoff's cap of a second in `remote.Dial` has no test.
-- The kit cannot remove a cancelled write that lands after it has ended.
+- The kit cannot remove a write, cancelled or answered not known, that lands after it has ended.
+- A journal that answers not known in each of a check's three tries gets `error` from the kit and no verdict.
+  A model of every check's calls, as the races have, would give one.
 
 ## The example provider
 

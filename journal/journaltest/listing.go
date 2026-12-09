@@ -106,7 +106,7 @@ func (e *env) whole(rule, what string, got, want, deleted []string) {
 	}
 	for _, k := range deleted {
 		known[k] = true
-		if count[k] > 0 && len(e.mayHold(name{key: k})) == 0 {
+		if count[k] > 0 {
 			listedDeleted = append(listedDeleted, e.rel(k))
 		}
 	}
@@ -114,7 +114,7 @@ func (e *env) whole(rule, what string, got, want, deleted []string) {
 		if n > 1 {
 			twice = append(twice, e.rel(k))
 		}
-		if !known[k] && len(e.mayHold(name{key: k})) == 0 {
+		if !known[k] {
 			strangers = append(strangers, e.rel(k))
 		}
 	}
