@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 )
@@ -421,6 +422,32 @@ func TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe(t *testing.T) {
 		t.Logf("W2's Begin once its read of 4 answered absent: %v; its term start at %d", err, w2.Loaded())
 		if err == nil {
 			t.Errorf("W2 serves after its term start landed at %d, which W3 collected; its next write: %v", w2.Loaded(), w2.Append(h.ctx, txn(6)))
+		}
+	})
+}
+
+func TestAPollAtTheEndOfTheLogReadsOneIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, _ := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		s, sw := h.open()
+		state := &recorded{}
+		var reads atomic.Int64
+		sw.on("read", "t/log/*", hold, every, meanwhile(func() { reads.Add(1) })).open()
+		for k := range 4 {
+			for range k {
+				h.must(w.Append(h.ctx, txn(int64(w.Loaded())+1)))
+			}
+			h.must(s.Load(h.ctx, state))
+			reads.Store(0)
+			h.must(s.Load(h.ctx, state))
+			t.Logf("a poll after %d new segments were loaded: %d reads of the log; S at %d", k, reads.Load(), s.Loaded())
+			if n := reads.Load(); n != 1 || s.Loaded() != w.Loaded() {
+				t.Errorf("a poll at the log's end, at %d of %d, read %d indexes, want 1", s.Loaded(), w.Loaded(), n)
+			}
 		}
 	})
 }

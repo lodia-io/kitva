@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
 func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
@@ -96,11 +98,14 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 			pin.open()
 			err = <-forked
 		}
-		t.Logf("Fork through 5 at checkpoint 2: %v; the source's floor %d; the source %v", err, h.mem.lockOf("t/").Floor, h.list("t/"))
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		t.Logf("Fork through 5 at checkpoint 2: %v; x/root: %v; the source's floor %d; the source %v", err, rootErr, h.mem.lockOf("t/").Floor, h.list("t/"))
 		if err == nil {
 			x, _ := h.openAt("x/")
 			state := &recorded{}
 			t.Errorf("Fork made a branch whose source collected its checkpoint: its Load %v, %s", x.Load(h.ctx, state), state)
+		} else if !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("a fork that failed its floor check left x/root: %v", rootErr)
 		}
 
 		var trimmed []uint64
@@ -164,6 +169,36 @@ func TestABranchOfASourceWithATakeoverBegins(t *testing.T) {
 		h.must(x.Acquire(h.ctx, func() {}))
 		if err := x.Begin(h.ctx, state); err != nil {
 			t.Errorf("the branch's first writer, at term %d, cannot begin: %v", x.Term(), err)
+		}
+	})
+}
+
+func TestABranchWhoseRootReadFailsOnceIsStillABranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		_, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+
+		w := &wire{Journal: h.mem}
+		w.on("get", "x/root", fail)
+		x, err := Open(h.ctx, Config{Journal: w, Prefix: "x/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+		h.must(err)
+		h.ledgers = append(h.ledgers, x)
+		h.wires = append(h.wires, w)
+		state := &recorded{}
+		h.must(x.Load(h.ctx, state))
+		h.must(x.Acquire(h.ctx, func() {}))
+		h.must(x.Begin(h.ctx, state))
+		t.Logf("root %v; the branch's node begins at %d: %s; x/'s log %v", x.root, x.Loaded(), state, h.mem.Indexes("x/"))
+		if !state.has(3) {
+			t.Errorf("the branch's node serves without its source's revision 3 after one failed read of its root: %s", state)
 		}
 	})
 }
@@ -410,6 +445,98 @@ func TestAForkThatCannotReadItsSourcesLogFails(t *testing.T) {
 		}
 		if pins := h.list("t/pins/"); len(pins) != 0 {
 			t.Errorf("Fork pinned %v though it could not find its source's end", pins)
+		}
+	})
+}
+
+func TestAForkThatCannotReadItsSourcesLockFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		fw := &wire{Journal: h.mem}
+		fw.on("get", "t/lock", fail)
+		root, err := Fork(h.ctx, fw, "t/", "x/")
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		t.Logf("Fork with its read of t/lock failing: %v, %v; x/root: %v", root, err, rootErr)
+		if err == nil || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork passed its floor check on a read of the source's lock that failed: %v, %v; x/root: %v", root, err, rootErr)
+		}
+	})
+}
+
+func TestAForkWhosePinIsNotWrittenFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		fw := &wire{Journal: h.mem}
+		fw.on("create", "t/pins/x", fail)
+		root, err := Fork(h.ctx, fw, "t/", "x/")
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		t.Logf("Fork with its pin's create failing: %v, %v; x/root: %v", root, err, rootErr)
+		if err == nil || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork made a branch with no pin in its source: %v, %v; x/root: %v", root, err, rootErr)
+		}
+	})
+}
+
+func TestAForkOntoAPrefixThatHoldsALockFailsAndWritesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		x, _ := h.openAt("x/")
+		state := &recorded{}
+		h.must(x.Acquire(h.ctx, func() {}))
+		h.must(x.Begin(h.ctx, state))
+		h.must(x.Append(h.ctx, txn(102)))
+		x.Release(h.ctx)
+
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		pins := h.list("t/pins/")
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		t.Logf("Fork onto x/, which holds a lock and the log %v: %v, %v; pins %v; x/root: %v", h.mem.Indexes("x/"), root, err, pins, rootErr)
+		if err == nil || !strings.Contains(err.Error(), `"x/"`) {
+			t.Errorf("Fork onto a prefix in use: %v, want an error that names x/", err)
+		}
+		if len(pins) > 0 || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork onto a prefix in use wrote pins %v and x/root %v", pins, rootErr)
+		}
+	})
+}
+
+func TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		fw := &wire{Journal: h.mem}
+		fw.on("get", "x/lock", fail)
+		root, err := Fork(h.ctx, fw, "t/", "x/")
+		pins := h.list("t/pins/")
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		t.Logf("Fork with its read of x/lock failing: %v, %v; pins %v; x/root: %v", root, err, pins, rootErr)
+		if err == nil {
+			t.Errorf("Fork took a read of the branch's lock that failed for no lock: %v", root)
+		}
+		if len(pins) > 0 || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork wrote pins %v and x/root %v though it could not read the branch's lock", pins, rootErr)
+		}
+	})
+}
+
+func TestAForkToAnEmptyPrefixIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		root, err := Fork(h.ctx, h.mem, "t/", "")
+		pins := h.list("t/pins/")
+		_, _, rootErr := h.mem.Get(h.ctx, "root")
+		t.Logf("Fork to the empty prefix: %v, %v; pins %v; root: %v", root, err, pins, rootErr)
+		if err == nil || len(pins) > 0 || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork to the empty prefix: %v, pins %v, root %v; want it refused before it writes", err, pins, rootErr)
 		}
 	})
 }

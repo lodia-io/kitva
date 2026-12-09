@@ -85,7 +85,7 @@ func openTimes(ctx context.Context, log *slog.Logger, u *journals.URL, tries int
 func fork(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("fork", flag.ExitOnError)
 	from := fs.String("from", "", "the journal and prefix to branch from, as -journal of run takes them")
-	to := fs.String("to", "", "the branch: the same journal, under a prefix that must be empty")
+	to := fs.String("to", "", "the branch: the same journal, under a non-empty prefix where no node has taken the lock")
 	_ = fs.Parse(args)
 	source, err := journals.Parse(*from)
 	if err != nil {

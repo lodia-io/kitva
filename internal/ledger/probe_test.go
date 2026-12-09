@@ -328,6 +328,58 @@ func TestTheProbePassesWhereItsOwnWritesExplainAnAnswer(t *testing.T) {
 	}
 }
 
+func TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := mem.New()
+		m.Before = func(c mem.Call) error {
+			if c.Op == "append" {
+				return errUnknown
+			}
+			return nil
+		}
+		err := openOn(t, m)
+		keys, _ := m.List(context.Background(), "t/probe/")
+		t.Logf("Open with every append not known: %v; left behind %v", err, keys)
+		if err == nil || errors.Is(err, ErrBrokenRule) {
+			t.Errorf("Open with every append not known: %v, want an error with no verdict", err)
+		}
+		if len(keys) > 0 {
+			t.Errorf("a probe that ended without a verdict left %v", keys)
+		}
+	})
+}
+
+func TestTheProbeReturnsWithinTheLocksValidityOnceCancelledOnAJournalThatStopsAnswering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &wire{Journal: mem.New()}
+		defer w.openAll()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const ttl = 600 * time.Millisecond
+		var cancelled time.Time
+		w.on("append", "t/probe/*", hold, meanwhile(func() {
+			w.on("*", "t/*", hold, every)
+			cancelled = time.Now()
+			cancel()
+		}))
+		opened := make(chan error, 1)
+		go func() {
+			_, err := Open(ctx, Config{Journal: w, Prefix: "t/", TTL: ttl, Renew: 100 * time.Millisecond, Log: testLog()})
+			opened <- err
+		}()
+		select {
+		case err := <-opened:
+			took := time.Since(cancelled)
+			t.Logf("Open, cancelled at the probe's append on a journal that stops answering: %v, %v after the cancel", err, took)
+			if err == nil || took > ttl {
+				t.Errorf("Open returned %v %v after its cancel, want an error within the lock's validity %v", err, took, ttl)
+			}
+		case <-time.After(time.Minute):
+			t.Errorf("Open had not returned a minute after its cancel on a journal that stops answering")
+		}
+	})
+}
+
 func TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer(t *testing.T) {
 	for _, c := range []struct {
 		name   string

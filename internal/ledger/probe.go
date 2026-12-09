@@ -27,7 +27,8 @@ func (l *Ledger) probe(ctx context.Context) error {
 	dir := log + "objects/"
 	a, missing, lower, upper, big := dir+"a", dir+"missing", dir+"case/k", dir+"case/K", dir+"big"
 	defer func() {
-		ctx := context.WithoutCancel(ctx)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.TTL)
+		defer cancel()
 		_ = j.Delete(ctx, a, missing, lower, upper, big)
 		_ = j.Trim(ctx, log, 1)
 	}()

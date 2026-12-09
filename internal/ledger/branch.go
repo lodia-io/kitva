@@ -17,11 +17,16 @@ func pinKey(parent, child string) string {
 }
 
 // Fork makes child a branch of parent as the journal holds it now: parent's newest checkpoint and the log after
-// it, none of it copied. A pin in parent keeps those objects until the branch has a checkpoint of its own, or until
+// it, none of it copied. Before it writes anything it refuses an empty child, and a child that holds a lock, which
+// every prefix a node has served keeps since a lock is never deleted; a node that starts on child while Fork runs
+// goes unseen. A pin in parent keeps those objects until the branch has a checkpoint of its own, or until
 // another branch whose name flattens alike has one, since the two share the pin. A collection lists the pins only
 // once the source's lock carries its floor, so Fork reads that lock after it pins: a floor above the pinned
 // checkpoint, or no lock and so no floor, fails the fork, and the pin stays.
 func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvapb.Root, error) {
+	if child == "" {
+		return nil, errors.New("ledger: the branch's prefix is empty")
+	}
 	root := &kitvapb.Root{Parent: parent}
 	checkpoints, err := list(ctx, j, parent+"checkpoint/")
 	if err != nil {
@@ -39,6 +44,13 @@ func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvap
 	data, err := protojson.Marshal(root)
 	if err != nil {
 		return nil, err
+	}
+	_, _, err = j.Get(ctx, child+"lock")
+	switch {
+	case err == nil:
+		return nil, fmt.Errorf("ledger: the prefix %q is in use: it holds a lock", child)
+	case !errors.Is(err, journal.ErrNotFound):
+		return nil, fmt.Errorf("ledger: the branch's lock: %w", err)
 	}
 	if _, err := j.Create(ctx, pinKey(parent, child), data); err != nil {
 		return nil, fmt.Errorf("ledger: pin: %w", err)

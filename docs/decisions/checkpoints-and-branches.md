@@ -29,7 +29,9 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   Two branches whose names flatten alike share one pin, which the first of them to have a checkpoint deletes for both (below).
   `Fork` writes the pin, then reads the source's lock: a floor above the pinned checkpoint means a collection may have deleted what the pin names, and a source without a lock has no floor to check, so either fails the fork and leaves the pin behind.
 - **A branch's first writer takes a term above its source's**, the highest its reading of the log has seen, so a branch of a source that had a takeover begins.
-- **`kitva fork -from <url> -to <url>`** makes the branch, in a prefix that is empty; the two URLs name one journal, as `-journal` of `kitva run` does ([journals](journals.md)).
+- **`kitva fork -from <url> -to <url>`** makes the branch; the two URLs name one journal, as `-journal` of `kitva run` does ([journals](journals.md)).
+  Before it writes anything, `Fork` refuses an empty prefix for the branch, whose pin would be `<parent>pins/`, and reads `<branch>lock`: a lock there, or an answer that is not known, fails the fork.
+  A lock is never deleted ([the lock](the-lock.md)), so every prefix where a node has taken the lock holds one; a node that starts on the branch's prefix while the fork runs is not seen.
 
 ## Why
 
@@ -59,6 +61,6 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 ## Code
 
 - `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
-- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before.
+- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before, a branch's prefix that holds a lock or is empty.
 - `internal/server/server.go` — `checkpoint`, the rule for when one is written; `cmd/kitva/main.go` — `fork`, `POST /checkpoint`.
 - `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.
