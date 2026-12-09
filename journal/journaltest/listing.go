@@ -59,11 +59,15 @@ func siblings(e *env) {
 		return keys
 	}
 	a, ab := under(dir+"a/", "x1", "x2"), under(dir+"ab/", "y1", "y2")
-	for i, key := range slices.Concat(ab, a) {
+	underscore, dot, abc := under(dir+"a_c/", "u1"), under(dir+"a.c/", "d1"), under(dir+"abc/", "z1")
+	for i, key := range slices.Concat(ab, a, abc, underscore, dot) {
 		e.mustCreate(e.client(i), key, e.data("sibling"))
 	}
 	e.sameKeys(e.b, dir+"a/", a, nil)
 	e.sameKeys(e.a, dir+"ab/", ab, nil)
+	e.sameKeys(e.b, dir+"a_c/", underscore, nil)
+	e.sameKeys(e.a, dir+"a.c/", dot, nil)
+	e.sameKeys(e.b, dir+"abc/", abc, nil)
 }
 
 func asYouGo(e *env) {
@@ -102,7 +106,7 @@ func (e *env) whole(rule, what string, got, want, deleted []string) {
 	}
 	for _, k := range deleted {
 		known[k] = true
-		if count[k] > 0 {
+		if count[k] > 0 && len(e.mayHold(name{key: k})) == 0 {
 			listedDeleted = append(listedDeleted, e.rel(k))
 		}
 	}
@@ -110,7 +114,7 @@ func (e *env) whole(rule, what string, got, want, deleted []string) {
 		if n > 1 {
 			twice = append(twice, e.rel(k))
 		}
-		if !known[k] {
+		if !known[k] && len(e.mayHold(name{key: k})) == 0 {
 			strangers = append(strangers, e.rel(k))
 		}
 	}

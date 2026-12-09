@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -120,6 +122,51 @@ func digits(index uint64) string {
 
 func isHot(key string) bool {
 	return strings.HasSuffix(key, "/hot")
+}
+
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+func wild(c byte, names ...string) []string {
+	var out []string
+	for _, n := range names {
+		i := strings.IndexByte(n, c)
+		if i < 0 {
+			out = append(out, n)
+			continue
+		}
+		for _, rest := range wild(c, n[i+1:]) {
+			for _, b := range []byte(alphabet) {
+				out = append(out, n[:i]+string(b)+rest)
+			}
+		}
+	}
+	return out
+}
+
+func like(pattern string) *regexp.Regexp {
+	var b strings.Builder
+	for _, c := range pattern {
+		switch c {
+		case '_':
+			b.WriteString(".")
+		case '%':
+			b.WriteString(".*")
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return regexp.MustCompile("^" + b.String() + "$")
+}
+
+func (r *rogue) listMatching(ctx context.Context, re *regexp.Regexp) ([]string, error) {
+	all, err := r.Journal.List(ctx, "")
+	var keys []string
+	for _, k := range all {
+		if re.MatchString(k) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, err
 }
 
 type row struct {
@@ -239,7 +286,7 @@ var rows = []row{
 			return r.Journal.Delete(ctx, keys...)
 		}
 	}, false},
-	{"a delete of several keys stops at the first absent one", "absent-deletes", "rule 5", func(r *rogue, _ int) {
+	{"a delete of several keys stops at the first absent one", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
 		r.onDelete = func(ctx context.Context, keys ...string) error {
 			for i, k := range keys {
 				if r.missing(ctx, k) {
@@ -257,7 +304,7 @@ var rows = []row{
 			return r.Journal.Trim(ctx, log, indexes...)
 		}
 	}, false},
-	{"a trim of several entries stops at the first absent one", "absent-deletes", "rule 5", func(r *rogue, _ int) {
+	{"a trim of several entries stops at the first absent one", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
 		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
 			for i, index := range indexes {
 				if r.entryMissing(ctx, log, index) {
@@ -265,6 +312,71 @@ var rows = []row{
 				}
 			}
 			return r.Journal.Trim(ctx, log, indexes...)
+		}
+	}, false},
+	{"a delete that takes each key as a prefix", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			all, err := r.Journal.List(ctx, "")
+			if err != nil {
+				return err
+			}
+			gone := slices.Clone(keys)
+			for _, k := range all {
+				if slices.ContainsFunc(keys, func(d string) bool { return strings.HasPrefix(k, d) }) {
+					gone = append(gone, k)
+				}
+			}
+			return r.Journal.Delete(ctx, gone...)
+		}
+	}, false},
+	{"a delete that takes _ as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			return r.Journal.Delete(ctx, wild('_', keys...)...)
+		}
+	}, false},
+	{"a delete that takes . as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			return r.Journal.Delete(ctx, wild('.', keys...)...)
+		}
+	}, false},
+	{"a get that takes _ as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			for _, k := range append([]string{key}, wild('_', key)...) {
+				if data, tag, err := r.Journal.Get(ctx, k); !errors.Is(err, journal.ErrNotFound) {
+					return data, tag, err
+				}
+			}
+			return nil, "", journal.ErrNotFound
+		}
+	}, false},
+	{"a trim that takes _ in a log's name as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			for _, l := range wild('_', log) {
+				if err := r.Journal.Trim(ctx, l, indexes...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}, false},
+	{"a trim that takes . in a log's name as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			for _, l := range wild('.', log) {
+				if err := r.Journal.Trim(ctx, l, indexes...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}, false},
+	{"a read that takes _ in a log's name as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+			for _, l := range append([]string{log}, wild('_', log)...) {
+				if data, err := r.Journal.Read(ctx, l, index); !errors.Is(err, journal.ErrNotFound) {
+					return data, err
+				}
+			}
+			return nil, journal.ErrNotFound
 		}
 	}, false},
 
@@ -363,6 +475,16 @@ var rows = []row{
 	{"a listing of a directory that holds a sibling that starts alike", "listing", "rule 8", func(r *rogue, _ int) {
 		r.onList = func(ctx context.Context, dir string) ([]string, error) {
 			return r.Journal.List(ctx, strings.TrimSuffix(dir, "/"))
+		}
+	}, false},
+	{"a listing that takes its directory as a LIKE pattern", "listing", "rule 8", func(r *rogue, _ int) {
+		r.onList = func(ctx context.Context, dir string) ([]string, error) {
+			return r.listMatching(ctx, like(dir+"%"))
+		}
+	}, false},
+	{"a listing that takes its directory as a regular expression", "listing", "rule 8", func(r *rogue, _ int) {
+		r.onList = func(ctx context.Context, dir string) ([]string, error) {
+			return r.listMatching(ctx, regexp.MustCompile("^"+dir))
 		}
 	}, false},
 	{"a listing that holds a key twice", "listing", "rule 8", func(r *rogue, _ int) {
@@ -548,6 +670,30 @@ var rows = []row{
 			return r.Journal.Trim(ctx, "shared/", indexes...)
 		}
 	}, true},
+	{"a trim that takes its log as a prefix", "entries-apart", "rule 11", func(r *rogue, _ int) {
+		name := func(log string, index uint64) string { return "entries/" + log + digits(index) }
+		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+			_, err := r.Journal.Create(ctx, name(log, index), data)
+			return err
+		}
+		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+			data, _, err := r.Journal.Get(ctx, name(log, index))
+			return data, err
+		}
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			keys, err := r.Journal.List(ctx, "entries/"+log)
+			if err != nil {
+				return err
+			}
+			var gone []string
+			for _, k := range keys {
+				if slices.ContainsFunc(indexes, func(i uint64) bool { return strings.HasSuffix(k, digits(i)) }) {
+					gone = append(gone, k)
+				}
+			}
+			return r.Journal.Delete(ctx, gone...)
+		}
+	}, false},
 
 	{"names that differ only in case", "names-in-case", "case", func(r *rogue, _ int) {
 		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
@@ -646,6 +792,30 @@ var rows = []row{
 				return ctx.Err()
 			}
 			return r.Journal.Append(ctx, log, index, data)
+		}
+	}, false},
+	{"a create cancelled whose half lands after the first read of its key", "cancelled-calls", "rule 9", func(r *rogue, _ int) {
+		var mu sync.Mutex
+		pending := map[string][]byte{}
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			if ctx.Err() != nil {
+				mu.Lock()
+				pending[key] = data[:len(data)/2]
+				mu.Unlock()
+				return "", ctx.Err()
+			}
+			return r.Journal.Create(ctx, key, data)
+		}
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			data, tag, err := r.Journal.Get(ctx, key)
+			mu.Lock()
+			half, ok := pending[key]
+			delete(pending, key)
+			mu.Unlock()
+			if ok {
+				_, _ = r.Journal.Create(context.Background(), key, half)
+			}
+			return data, tag, err
 		}
 	}, false},
 	{"a create cancelled that answers refused", "cancelled-calls", "rule 2", func(r *rogue, _ int) {
@@ -1230,6 +1400,224 @@ func TestTheKitPassesWhereItsOwnWritesExplainARefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func landingLate(latency, delay time.Duration, ops ...string) func(r *rogue, _ int) {
+	first := firstTime()
+	return func(r *rogue, _ int) {
+		bg := context.Background()
+		late := func(ctx context.Context, parts ...any) bool {
+			time.Sleep(latency)
+			return ctx.Err() == nil && first(parts...)
+		}
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			time.Sleep(latency)
+			return r.Journal.Get(ctx, key)
+		}
+		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+			time.Sleep(latency)
+			return r.Journal.Read(ctx, log, index)
+		}
+		r.onList = func(ctx context.Context, dir string) ([]string, error) {
+			time.Sleep(latency)
+			return r.Journal.List(ctx, dir)
+		}
+		for _, op := range ops {
+			switch op {
+			case "create":
+				r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+					if late(ctx, op, key, string(data)) {
+						time.AfterFunc(delay, func() { _, _ = r.Journal.Create(bg, key, data) })
+						return "", errUnknown
+					}
+					return r.Journal.Create(ctx, key, data)
+				}
+			case "replace":
+				r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+					if late(ctx, op, key, string(data), tag) {
+						time.AfterFunc(delay, func() { _, _ = r.Journal.Replace(bg, key, data, tag) })
+						return "", errUnknown
+					}
+					return r.Journal.Replace(ctx, key, data, tag)
+				}
+			case "append":
+				r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+					if late(ctx, op, log, index, string(data)) {
+						time.AfterFunc(delay, func() { _ = r.Journal.Append(bg, log, index, data) })
+						return errUnknown
+					}
+					return r.Journal.Append(ctx, log, index, data)
+				}
+			case "delete":
+				r.onDelete = func(ctx context.Context, keys ...string) error {
+					if late(ctx, op, keys) {
+						time.AfterFunc(delay, func() { _ = r.Journal.Delete(bg, keys...) })
+						return errUnknown
+					}
+					return r.Journal.Delete(ctx, keys...)
+				}
+			case "trim":
+				r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+					if late(ctx, op, log, indexes) {
+						time.AfterFunc(delay, func() { _ = r.Journal.Trim(bg, log, indexes...) })
+						return errUnknown
+					}
+					return r.Journal.Trim(ctx, log, indexes...)
+				}
+			}
+		}
+	}
+}
+
+func passesWhereWritesLandLater(t *testing.T, check string, from, to, step time.Duration, ops ...string) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	failed := map[time.Duration][]string{}
+	for d := from; d <= to; d += step {
+		wg.Go(func() {
+			f := runCheck(t, check, openRogue(mem.New(), landingLate(2*time.Millisecond, d, ops...)))
+			mu.Lock()
+			failed[d] = f
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	for _, d := range slices.Sorted(maps.Keys(failed)) {
+		for _, f := range failed[d] {
+			t.Errorf("%s, where the first send of each %s answers not known and lands %v later: %s", check, strings.Join(ops, " and "), d, f)
+		}
+	}
+}
+
+func TestOutcomesPassesWhereItsDeletesAndTrimsNotKnownLandAfterItsNextCalls(t *testing.T) {
+	passesWhereWritesLandLater(t, "outcomes", 40*time.Millisecond, 100*time.Millisecond, 5*time.Millisecond, "delete", "trim")
+}
+
+func TestSeenThroughTheOtherPassesWhereItsCreatesAndAppendsNotKnownLandAfterItsDeletes(t *testing.T) {
+	passesWhereWritesLandLater(t, "seen-through-the-other", 26*time.Millisecond, 66*time.Millisecond, 2*time.Millisecond, "create", "append")
+}
+
+func landingOnRemoval() func(r *rogue, _ int) {
+	var mu sync.Mutex
+	first := firstTime()
+	pending := map[string][]func(){}
+	hold := func(ctx context.Context, name string, land func(), parts ...any) bool {
+		if ctx.Err() != nil || !first(parts...) {
+			return false
+		}
+		mu.Lock()
+		pending[name] = append(pending[name], land)
+		mu.Unlock()
+		return true
+	}
+	land := func(name string) {
+		mu.Lock()
+		landings := pending[name]
+		delete(pending, name)
+		mu.Unlock()
+		for _, l := range landings {
+			l()
+		}
+	}
+	return func(r *rogue, _ int) {
+		bg := context.Background()
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			if hold(ctx, key, func() { _, _ = r.Journal.Create(bg, key, data) }, "create", key, string(data)) {
+				return "", errUnknown
+			}
+			return r.Journal.Create(ctx, key, data)
+		}
+		r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+			if hold(ctx, key, func() { _, _ = r.Journal.Replace(bg, key, data, tag) }, "replace", key, string(data), tag) {
+				return "", errUnknown
+			}
+			return r.Journal.Replace(ctx, key, data, tag)
+		}
+		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+			if hold(ctx, log+digits(index), func() { _ = r.Journal.Append(bg, log, index, data) }, "append", log, index, string(data)) {
+				return errUnknown
+			}
+			return r.Journal.Append(ctx, log, index, data)
+		}
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			err := r.Journal.Delete(ctx, keys...)
+			for _, k := range keys {
+				land(k)
+			}
+			return err
+		}
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			err := r.Journal.Trim(ctx, log, indexes...)
+			for _, i := range indexes {
+				land(log + digits(i))
+			}
+			return err
+		}
+	}
+}
+
+func TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved(t *testing.T) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var failed []string
+	for _, c := range checks {
+		wg.Go(func() {
+			for _, f := range newKit("", openRogue(mem.New(), landingOnRemoval()), []Option{Listed(40), small}).run(t.Context(), c) {
+				mu.Lock()
+				failed = append(failed, c.name+": "+f)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	for _, f := range failed {
+		t.Error(f)
+	}
+}
+
+var segment = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*$`)
+
+func ofTheContract(name string, dir bool) bool {
+	if dir {
+		if name == "" {
+			return true
+		}
+		var ok bool
+		if name, ok = strings.CutSuffix(name, "/"); !ok {
+			return false
+		}
+	}
+	for s := range strings.SplitSeq(name, "/") {
+		if !segment.MatchString(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func TestTheKitSendsOnlyNamesOfTheContract(t *testing.T) {
+	m := mem.New()
+	var mu sync.Mutex
+	var strange []string
+	m.Before = func(c mem.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, k := range c.Keys {
+			if !ofTheContract(k, c.Op == "list") {
+				strange = append(strange, fmt.Sprintf("%s %q", c.Op, k))
+			}
+		}
+		if !ofTheContract(c.Log, true) {
+			strange = append(strange, fmt.Sprintf("%s of the log %q", c.Op, c.Log))
+		}
+		return nil
+	}
+	for _, f := range failures(Test(t.Context(), "p/", func() journal.Journal { return m }, Listed(40), small)) {
+		t.Error(f)
+	}
+	if len(strange) > 0 {
+		t.Errorf("the kit sent %d names outside the contract: %s", len(strange), some(strange))
 	}
 }
 

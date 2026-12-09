@@ -7,7 +7,7 @@ import (
 
 func outcomes(e *env) {
 	a, b := e.a, e.b
-	key, log := e.dir+"k", e.dir+"l/"
+	key, log, never := e.dir+"k", e.dir+"l/", e.dir+"never"
 
 	if _, _, err := e.get(a, key); err == nil {
 		e.fail("a get of the absent %s answered nil, want not found", e.rel(key))
@@ -18,8 +18,8 @@ func outcomes(e *env) {
 	if keys := e.list(a, e.dir+"empty/"); len(keys) > 0 {
 		e.fail("a list of the empty %s holds %s", e.rel(e.dir+"empty/"), some(e.rels(keys)))
 	}
-	e.remove(b, key)
-	e.trim(a, log, 1)
+	e.remove(b, never)
+	e.trim(a, never+"/", 1)
 	e.refusedReplace(a, key, e.data("replace"), `"0"`, "a missing key")
 	e.absent(b, key)
 
@@ -103,6 +103,23 @@ func absentDeletes(e *env) {
 	e.entryHolds(a, log, 6, kept)
 	e.trim(a, log, 5)
 	e.entryAbsent(b, log, 5)
+
+	pa, abc, lbc := e.dir+"pa", e.dir+"abc", e.dir+"lbc/"
+	dpa, dabc, entry := e.data("pa"), e.data("abc"), e.data("lbc")
+	e.mustCreate(a, pa, dpa)
+	e.mustCreate(b, abc, dabc)
+	e.mustAppend(a, lbc, 1, entry)
+	for _, key := range []string{e.dir + "p", e.dir + "a_c", e.dir + "a.c"} {
+		e.remove(b, key)
+		e.holds(a, pa, dpa)
+		e.holds(a, abc, dabc)
+	}
+	e.absent(b, e.dir+"a_c")
+	for _, l := range []string{e.dir + "l_c/", e.dir + "l.c/"} {
+		e.trim(b, l, 1)
+		e.entryHolds(a, lbc, 1, entry)
+	}
+	e.entryAbsent(b, e.dir+"l_c/", 1)
 }
 
 func tags(e *env) {

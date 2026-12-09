@@ -59,7 +59,7 @@ var checks = []check{
 	{"outcomes", "rule 1", outcomes},
 	{"settled-refusals", "rule 3", settledRefusals},
 	{"replace-of-missing", "rule 4", replaceOfMissing},
-	{"absent-deletes", "rule 5", absentDeletes},
+	{"absent-deletes", "rules 5 and 9", absentDeletes},
 	{"tags", "rule 7", tags},
 	{"listing", "rule 8", listing},
 	{"seen-through-the-other", "rule 9", seenThroughTheOther},
@@ -91,7 +91,7 @@ func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
 }
 
 func (k *kit) run(ctx context.Context, c check) (failed []string) {
-	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, large: k.large, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
+	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, large: k.large, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}, late: map[name][]write{}, tags: map[name]map[string][]byte{}, gone: map[name]bool{}}
 	if c.name == checks[0].name {
 		k.cancelled = e
 	}

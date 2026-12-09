@@ -70,15 +70,17 @@ func cancelledCalls(e *env) {
 		e.mustCreate(e.a, deleted, e.data("deleted"))
 		err = cancelAfter(e.ctx, delay, func(ctx context.Context) error { return e.a.Delete(ctx, deleted) })
 		e.cancelledRemoval("a delete of "+e.rel(deleted), err, func() bool {
-			_, _, err := e.get(e.b, deleted)
-			return err == nil
+			e.removed(name{key: deleted})
+			_, ok := e.left(e.b, deleted)
+			return ok
 		})
 
 		e.mustAppend(e.a, trimmed, index, e.data("trimmed"))
 		err = cancelAfter(e.ctx, delay, func(ctx context.Context) error { return e.a.Trim(ctx, trimmed, index) })
 		e.cancelledRemoval(fmt.Sprintf("a trim of entry %d of %s", index, e.rel(trimmed)), err, func() bool {
-			_, err := e.read(e.b, trimmed, index)
-			return err == nil
+			e.removed(name{trimmed, index})
+			_, ok := e.entryLeft(e.b, trimmed, index)
+			return ok
 		})
 
 		var keys []string
