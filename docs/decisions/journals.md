@@ -30,7 +30,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   3. A refusal may be the caller's own write, from an attempt whose answer was lost: the caller settles every refusal by reading.
   4. `Replace` of a missing key is refused, so that a renewal cannot put back a lock that was deleted.
   5. `Delete` and `Trim` of something absent succeed and report anything they failed to delete, since a collection moves `collected` past a batch whose trim returned nil, and an index it failed to delete is not visited again.
-  6. A delete reopens its key or index: the name is absent, as one never written, so a later `Create` or `Append` there succeeds, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
+  6. A delete reopens its key or index: the name is absent, as one never written, so a `Create` or `Append` there is answered as on such a name, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
   7. Tags are not empty, are opaque and are passed back byte for byte; other bytes give another tag, and the same bytes may keep it, which is why the lock carries `seq`.
      The tag a `Create` or a `Replace` returns is one `Replace` accepts until another write lands, as the tag of `Get` is.
      An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its renewals chain on the tag and some stores take an empty `If-Match` as no condition at all.
@@ -132,7 +132,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   `Result.Retried`, which `kitva journal test` prints under the check, holds what each try that was run again found, since a failure that comes and goes beside answers not known is the provider's to explain.
   So a journal that answers not known in every try gets no verdict from that check.
   The kit keeps no account of what a late write may explain.
-  Jepsen and etcd's robustness tests keep one as a model in which a call not known stays concurrent with every later call ([Jepsen](https://github.com/jepsen-io/jepsen/blob/main/doc/tutorial/06-refining.md), [etcd](https://github.com/etcd-io/etcd/blob/main/tests/robustness/model/history.go)), as the four races here do with porcupine; an account written by hand beside the direct assertions of the other checks passed journals that break rules 1, 4 and 8.
+  Jepsen and etcd's robustness tests keep one as a model in which a call not known stays concurrent with every later call ([Jepsen](https://github.com/jepsen-io/jepsen/blob/main/doc/tutorial/06-refining.md), [etcd](https://github.com/etcd-io/etcd/blob/main/tests/robustness/validate/validate.go)); the four races here keep a model too, with porcupine, and end a call not known at the read that settles it; an account written by hand beside the direct assertions of the other checks passed journals that break rules 1, 4 and 8.
   The verdict beside pass and fail is Jepsen's `:unknown`, and three tries are what Bazel gives a test marked flaky.
   `outcomes` creates its key and appends its entry again after it has removed them, so a journal whose delete or trim leaves a marker that refuses the name fails it.
   It leaves to a provider's own tests rule 10 and rule 2 beyond a cancelled call, which need the store's faults and a crash that no client can cause; a provider tests them with a fake of its store, as the S3 and DynamoDB journals do.

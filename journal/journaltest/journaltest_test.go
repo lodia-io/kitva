@@ -235,6 +235,46 @@ func trimsMark(absent bool) func(r *rogue, _ int) {
 	}
 }
 
+func createsNothingAfterADelete() func(r *rogue, _ int) {
+	var removed sync.Map
+	return func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			for _, k := range keys {
+				if !r.missing(ctx, k) {
+					removed.Store(k, true)
+				}
+			}
+			return r.Journal.Delete(ctx, keys...)
+		}
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			if _, ok := removed.Load(key); ok {
+				return "lost", nil
+			}
+			return r.Journal.Create(ctx, key, data)
+		}
+	}
+}
+
+func appendsNothingAfterATrim() func(r *rogue, _ int) {
+	var removed sync.Map
+	return func(r *rogue, _ int) {
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			for _, i := range indexes {
+				if !r.entryMissing(ctx, log, i) {
+					removed.Store(log+digits(i), true)
+				}
+			}
+			return r.Journal.Trim(ctx, log, indexes...)
+		}
+		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+			if _, ok := removed.Load(log + digits(index)); ok {
+				return nil
+			}
+			return r.Journal.Append(ctx, log, index, data)
+		}
+	}
+}
+
 func nameCut(name string) string {
 	if len(name) < journal.MaxName {
 		return name
@@ -344,6 +384,8 @@ var rows = []row{
 	{"a delete of an absent key that leaves a marker that refuses a later create", "outcomes", "rule 3", deletesMark(true), false},
 	{"a trim that leaves a marker that refuses a later append", "outcomes", "rule 3", trimsMark(false), false},
 	{"a trim of an absent entry that leaves a marker that refuses a later append", "outcomes", "rule 3", trimsMark(true), false},
+	{"a create of a key deleted that answers nil and writes nothing", "outcomes", "rule 1", createsNothingAfterADelete(), false},
+	{"an append at an index trimmed that answers nil and writes nothing", "outcomes", "rule 1", appendsNothingAfterATrim(), false},
 
 	{"a create refused though the key is absent", "settled-refusals", "rule 3", func(r *rogue, _ int) {
 		first := firstTime()

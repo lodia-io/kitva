@@ -39,8 +39,8 @@ const (
 //     refusal by reading.
 //  4. Replace of a missing key MUST be refused.
 //  5. Delete and Trim of something absent MUST succeed, and MUST report anything they failed to delete.
-//  6. A delete reopens its key or index: the name is absent, as one never written, and a later Create or Append
-//     there succeeds. The caller guards against it.
+//  6. A delete reopens its key or index: the name is absent, as one never written, and a Create or Append there
+//     is answered as on such a name. The caller guards against it.
 //  7. Tags MUST NOT be empty, are opaque, and are passed back byte for byte. Other bytes MUST give another tag; the
 //     same bytes MAY keep it. The tag a Create or a Replace returns MUST be one Replace accepts until another write
 //     lands, as the tag of Get is. Kitva's probe reports an empty tag as this rule broken; its ledger takes one,
