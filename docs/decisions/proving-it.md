@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, and 32 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, each fail a test under `-race`:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 29, `y29` to `y44`, of the kit's tries and of the length of a name, each fail a test under `-race`; `y15`, `y18` and `y19` broke the kit's account of its late writes and went with it:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -113,11 +113,8 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y12. The kit's `cancelled-calls` without its second pass | `TestEachBrokenJournalFailsItsCheck` |
 | y13. `remote.Test`'s cleanup without its bound | `TestTheStoreChecksCleanupEndsWithinItsBound` |
 | y14. `Dial` accepting a provider that names no store | `TestDialRefusesAProviderThatNamesNoStore` |
-| y15. The kit forgetting its sends whose answer was not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved`, `TestOutcomesPassesWhereItsDeletesAndTrimsNotKnownLandAfterItsNextCalls`, `TestSeenThroughTheOtherPassesWhereItsCreatesAndAppendsNotKnownLandAfterItsDeletes` |
 | y16. `kitva run` waiting on a provider that names no store | `TestAgainStopsAtOnceOnAnErrorNoWaitMends` |
-| y17. The kit writing a name outside the contract's | `TestTheKitSendsOnlyNamesOfTheContract` |
-| y18. The kit's listing taking no account of its sends not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved` |
-| y19. The kit's refused replace taking no account of its sends not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved` |
+| y17. The kit writing a name outside the contract's | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
 | y20. The directory journal listing without a check of its root | `TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown` |
 | y21. DynamoDB taking a body its bucket cannot give as not found | `TestABodyTheBucketCannotGiveIsNotKnown` |
 | y22. DynamoDB writing the item of a body whose create is not known | `TestABodyWhoseCreateIsNotKnownWritesNoItem` |
@@ -130,6 +127,31 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y26. The directory journal checking its root only after an empty listing | `TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds` |
 | y27. `Parse` checking a prefix's names on `file://` only | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
 | y28. The kit's `absent-deletes` reading only two of the five names it removed beside a live one | `TestEachBrokenJournalFailsItsCheck` |
+| y29a. The kit giving a check two tries | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
+| y29b. The kit giving a check four tries | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
+| y30. The kit running a check again though every write was answered | `TestACheckThatFailsWithEveryWriteAnsweredRunsOnce`, `TestEachBrokenJournalFailsItsCheck` |
+| y31. The kit running a check again under the same names | `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere`, `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound` |
+| y32. A check's last try ending with its rule | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
+| y33. A check that fails its last try passing | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck` |
+| y34. The kit not noting a write not known: a create, a replace, an append, a delete, a trim | `TestOutcomesEndsWithErrorWhereOneKindOfItsWritesNotKnownLandsLater`, `TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck` |
+| y35. A try with a write not known left out of the last sweep | `TestATryWithAWriteNotKnownIsSweptAfterTheLastCheck`, `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere` |
+| y36. The kit keeping nothing of a try it ran again | `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere`, `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound` |
+| y37. A check run again though its context ended | `TestACheckWhoseContextEndsAfterAWriteNotKnownIsNotRunAgain` |
+| y38. `kitva journal test` printing nothing of a try run again | `TestJournalTestReportsWhatATryRunAgainFound` |
+| y39a. `outcomes` creating nothing after its last delete | `TestEachBrokenJournalFailsItsCheck` |
+| y39b. `outcomes` appending nothing after its last trim | `TestEachBrokenJournalFailsItsCheck` |
+| y40a. `Parse` taking a prefix of any length | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40b. `Parse` taking a prefix of 101 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40c. `Parse` refusing a prefix of 100 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40d. `Parse` bounding a prefix on `file://` only | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y41a. The kit's longest key one byte short | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y41b. The kit's longest log's name one byte short | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y41c. The kit's long names ending in a segment of 10 bytes | `TestEachBrokenJournalFailsItsCheck` |
+| y42a. `names-of-300-bytes` writing no log | `TestEachBrokenJournalFailsItsCheck` |
+| y42b. `names-of-300-bytes` writing no key | `TestEachBrokenJournalFailsItsCheck` |
+| y43. The kit not running `names-of-300-bytes` | `TestEachBrokenJournalFailsItsCheck`, `TestEveryCheckHasARow` |
+| y44a. A segment of 101 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe`, `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y44b. A name of 301 bytes | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
 
 ## Why
 
