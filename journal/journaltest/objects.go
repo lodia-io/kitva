@@ -113,13 +113,13 @@ func absentDeletes(e *env) {
 		e.remove(b, key)
 		e.holds(a, pa, dpa)
 		e.holds(a, abc, dabc)
+		e.absent(b, key)
 	}
-	e.absent(b, e.dir+"a_c")
 	for _, l := range []string{e.dir + "l_c/", e.dir + "l.c/"} {
 		e.trim(b, l, 1)
 		e.entryHolds(a, lbc, 1, entry)
+		e.entryAbsent(b, l, 1)
 	}
-	e.entryAbsent(b, e.dir+"l_c/", 1)
 }
 
 func tags(e *env) {

@@ -143,6 +143,32 @@ func wild(c byte, names ...string) []string {
 	return out
 }
 
+func getsWild(c byte) func(*rogue, int) {
+	return func(r *rogue, _ int) {
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			for _, k := range append([]string{key}, wild(c, key)...) {
+				if data, tag, err := r.Journal.Get(ctx, k); !errors.Is(err, journal.ErrNotFound) {
+					return data, tag, err
+				}
+			}
+			return nil, "", journal.ErrNotFound
+		}
+	}
+}
+
+func readsWild(c byte) func(*rogue, int) {
+	return func(r *rogue, _ int) {
+		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+			for _, l := range append([]string{log}, wild(c, log)...) {
+				if data, err := r.Journal.Read(ctx, l, index); !errors.Is(err, journal.ErrNotFound) {
+					return data, err
+				}
+			}
+			return nil, journal.ErrNotFound
+		}
+	}
+}
+
 func like(pattern string) *regexp.Regexp {
 	var b strings.Builder
 	for _, c := range pattern {
@@ -339,11 +365,20 @@ var rows = []row{
 			return r.Journal.Delete(ctx, wild('.', keys...)...)
 		}
 	}, false},
-	{"a get that takes _ as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
+	{"a get that takes _ as any byte", "absent-deletes", "rules 5 and 9", getsWild('_'), false},
+	{"a get that takes . as any byte", "absent-deletes", "rules 5 and 9", getsWild('.'), false},
+	{"a get that takes its key as a prefix", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
 		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
-			for _, k := range append([]string{key}, wild('_', key)...) {
-				if data, tag, err := r.Journal.Get(ctx, k); !errors.Is(err, journal.ErrNotFound) {
-					return data, tag, err
+			if data, tag, err := r.Journal.Get(ctx, key); !errors.Is(err, journal.ErrNotFound) {
+				return data, tag, err
+			}
+			all, err := r.Journal.List(ctx, "")
+			if err != nil {
+				return nil, "", err
+			}
+			for _, k := range slices.Sorted(slices.Values(all)) {
+				if strings.HasPrefix(k, key) {
+					return r.Journal.Get(ctx, k)
 				}
 			}
 			return nil, "", journal.ErrNotFound
@@ -369,16 +404,8 @@ var rows = []row{
 			return nil
 		}
 	}, false},
-	{"a read that takes _ in a log's name as any byte", "absent-deletes", "rules 5 and 9", func(r *rogue, _ int) {
-		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
-			for _, l := range append([]string{log}, wild('_', log)...) {
-				if data, err := r.Journal.Read(ctx, l, index); !errors.Is(err, journal.ErrNotFound) {
-					return data, err
-				}
-			}
-			return nil, journal.ErrNotFound
-		}
-	}, false},
+	{"a read that takes _ in a log's name as any byte", "absent-deletes", "rules 5 and 9", readsWild('_'), false},
+	{"a read that takes . in a log's name as any byte", "absent-deletes", "rules 5 and 9", readsWild('.'), false},
 
 	{"an empty tag from a create", "tags", "rule 7", func(r *rogue, _ int) {
 		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
