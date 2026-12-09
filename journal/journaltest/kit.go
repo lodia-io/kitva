@@ -24,6 +24,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"testing"
 
 	"go.kitva.io/kitva/journal"
@@ -131,6 +132,15 @@ func (k *kit) sweep() [][]string {
 // Run runs every check as a subtest of t.
 func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 	k := newKit("", open, opts)
+	sweep := sync.OnceFunc(func() {
+		for _, left := range k.sweep() {
+			for _, f := range left {
+				t.Error(f)
+			}
+		}
+	})
+	// A check whose journal panics ends Run before its last line; testing still runs this.
+	t.Cleanup(sweep)
 	for _, c := range checks {
 		t.Run(c.name, func(t *testing.T) {
 			for _, f := range k.run(t.Context(), c) {
@@ -138,11 +148,7 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 			}
 		})
 	}
-	for _, left := range k.sweep() {
-		for _, f := range left {
-			t.Error(f)
-		}
-	}
+	sweep()
 }
 
 // Test runs every check against the journals open returns, writing under prefix, which is at most
@@ -150,11 +156,13 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 func Test(ctx context.Context, prefix string, open func() journal.Journal, opts ...Option) []Result {
 	k := newKit(prefix, open, opts)
 	results := make([]Result, len(checks))
+	defer func() {
+		for i, left := range k.sweep() {
+			results[i].Failed = append(results[i].Failed, left...)
+		}
+	}()
 	for i, c := range checks {
 		results[i] = Result{Name: c.name, Failed: k.run(ctx, c)}
-	}
-	for i, left := range k.sweep() {
-		results[i].Failed = append(results[i].Failed, left...)
 	}
 	return results
 }

@@ -1524,8 +1524,10 @@ func TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere(t *testing
 	}
 }
 
-func undeletable(m *mem.Journal, check string) {
-	under := func(n string) bool { return strings.Contains(n, "/"+check+"/") }
+func undeletable(m *mem.Journal, checks ...string) {
+	under := func(n string) bool {
+		return slices.ContainsFunc(checks, func(c string) bool { return strings.Contains(n, "/"+c+"/") })
+	}
 	m.Before = func(c mem.Call) error {
 		if c.Op == "delete" && slices.ContainsFunc(c.Keys, under) || c.Op == "trim" && under(c.Log) {
 			return errUnknown
@@ -1569,24 +1571,236 @@ func TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck(t *testing.T) {
 	}
 }
 
-func TestRunFailsWithWhatTheKitCouldNotDelete(t *testing.T) {
-	const child = "KITVA_JOURNALTEST_UNDELETABLE"
+const child = "KITVA_JOURNALTEST_CHILD"
+
+func inAChild(t *testing.T) (out string, failed bool) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), child+"=1")
+	b, err := cmd.CombinedOutput()
+	if _, failed = errors.AsType[*exec.ExitError](err); err != nil && !failed {
+		t.Fatalf("the child: %v\n%s", err, b)
+	}
+	return string(b), failed
+}
+
+func TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck(t *testing.T) {
 	if os.Getenv(child) != "" {
 		m := mem.New()
-		undeletable(m, "second-writes")
+		undeletable(m, "tags", "second-writes")
 		Run(t, func() journal.Journal { return m }, Listed(40), small)
 		return
 	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
-	cmd.Env = append(os.Environ(), child+"=1")
-	out, err := cmd.CombinedOutput()
-	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
-		t.Fatalf("Run on a journal that cannot delete what second-writes wrote: %v, want a failure\n%s", err, out)
+	out, failed := inAChild(t)
+	if !failed {
+		t.Fatalf("Run on a journal that cannot delete what two checks wrote passed:\n%s", out)
 	}
-	for _, want := range []string{"--- PASS: " + t.Name() + "/second-writes ", "--- FAIL: " + t.Name() + " ", "cleanup: 1 keys and 1 entries may be left under journaltest/"} {
-		if !strings.Contains(string(out), want) {
+	if strings.Contains(out, "--- FAIL: "+t.Name()+"/") {
+		t.Errorf("a check failed, want only the test Run was given:\n%s", out)
+	}
+	for _, want := range []string{"--- FAIL: " + t.Name() + " ", "/tags/: ", "cleanup: 1 keys and 1 entries may be left under journaltest/", "/second-writes/: "} {
+		if !strings.Contains(out, want) {
 			t.Errorf("the output misses %q:\n%s", want, out)
 		}
+	}
+}
+
+func landsAtOutcomesAndPanicsThere(m *mem.Journal, landed *atomic.Int32) func() journal.Journal {
+	var mu sync.Mutex
+	held := map[string][]byte{}
+	return openRogue(m, func(r *rogue, _ int) {
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ctx.Err() != nil {
+				held[key] = data
+				return "", ctx.Err()
+			}
+			if strings.Contains(key, "/outcomes/") {
+				for k, d := range held {
+					if _, err := r.Journal.Create(ctx, k, d); err == nil {
+						landed.Add(1)
+					}
+				}
+				clear(held)
+			}
+			return r.Journal.Create(ctx, key, data)
+		}
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			if strings.Contains(key, "/outcomes/") && !r.missing(ctx, key) {
+				panic("the journal's own fault")
+			}
+			return r.Journal.Get(ctx, key)
+		}
+	})
+}
+
+func TestTestRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics(t *testing.T) {
+	m := mem.New()
+	logs := recordLogs(m)
+	var landed atomic.Int32
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the journal's panic did not reach the caller")
+			}
+		}()
+		Test(t.Context(), "", landsAtOutcomesAndPanicsThere(m, &landed), Listed(40), small)
+	}()
+	if landed.Load() == 0 {
+		t.Fatal("no cancelled write landed after its check's cleanup")
+	}
+	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
+		t.Errorf("the kit left %v and %d entries behind", keys, entries)
+	}
+}
+
+func TestRunRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics(t *testing.T) {
+	if os.Getenv(child) != "" {
+		m := mem.New()
+		logs := recordLogs(m)
+		var landed atomic.Int32
+		t.Cleanup(func() {
+			keys, entries := leftBehind(context.Background(), m, *logs)
+			fmt.Printf("landed %d, left %d keys and %d entries\n", landed.Load(), len(keys), entries)
+		})
+		Run(t, landsAtOutcomesAndPanicsThere(m, &landed), Listed(40), small)
+		return
+	}
+	out, failed := inAChild(t)
+	if !failed || !strings.Contains(out, "panic: the journal's own fault") {
+		t.Fatalf("the journal's panic did not end the child:\n%s", out)
+	}
+	if !strings.Contains(out, "landed 1, left 0 keys and 0 entries\n") {
+		t.Errorf("the kit left what a cancelled write of cancelled-calls wrote at outcomes:\n%s", out)
+	}
+}
+
+func TestEveryCheckEndsWithErrorOnceItsContextHasEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	open := openRogue(mem.New(), func(r *rogue, _ int) {
+		r.onCreate = func(c context.Context, key string, data []byte) (string, error) {
+			if strings.Contains(key, "/outcomes/") {
+				cancel()
+			}
+			return r.Journal.Create(c, key, data)
+		}
+	})
+	for i, r := range Test(ctx, "", open, Listed(40), small) {
+		if i > 0 && (len(r.Failed) == 0 || slices.ContainsFunc(r.Failed, func(f string) bool {
+			return !strings.HasPrefix(f, "error: ") || !strings.HasSuffix(f, ": "+context.Canceled.Error())
+		})) {
+			t.Errorf("%s: %q, want errors that name the context's end", r.Name, r.Failed)
+		}
+	}
+}
+
+func TestRunRemovesWhatItWroteFromAJournalThatAnswersAnEndedContextWithItsError(t *testing.T) {
+	m := mem.New()
+	logs := recordLogs(m)
+	open := openRogue(m, func(r *rogue, _ int) {
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return r.Journal.Delete(ctx, keys...)
+		}
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return r.Journal.Trim(ctx, log, indexes...)
+		}
+	})
+	t.Run("kit", func(t *testing.T) { Run(t, open, Listed(40), small) })
+	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
+		t.Errorf("the kit left %v and %d entries behind", keys, entries)
+	}
+}
+
+type sent struct {
+	mu    sync.Mutex
+	times map[string][]time.Time
+}
+
+func (s *sent) note(parts ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.times == nil {
+		s.times = map[string][]time.Time{}
+	}
+	k := fmt.Sprint(parts...)
+	s.times[k] = append(s.times[k], time.Now())
+}
+
+func (s *sent) most() (n int, gap time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gap = time.Hour
+	for _, times := range s.times {
+		n = max(n, len(times))
+		if len(times) > 1 {
+			gap = min(gap, times[1].Sub(times[0]))
+		}
+	}
+	return n, gap
+}
+
+func TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause(t *testing.T) {
+	for _, name := range []string{"outcomes", "create-race", "append-race", "replace-race"} {
+		t.Run(name, func(t *testing.T) {
+			var s sent
+			failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, _ int) {
+				switch name {
+				case "outcomes":
+					r.onGet = func(_ context.Context, key string) ([]byte, string, error) {
+						s.note(key)
+						return nil, "", errUnknown
+					}
+				case "create-race":
+					r.onCreate = func(_ context.Context, key string, data []byte) (string, error) {
+						s.note(key, string(data))
+						return "", errUnknown
+					}
+				case "append-race":
+					r.onAppend = func(_ context.Context, log string, index uint64, data []byte) error {
+						s.note(log, index, string(data))
+						return errUnknown
+					}
+				case "replace-race":
+					r.onReplace = func(_ context.Context, key string, data []byte, tag string) (string, error) {
+						s.note(key, string(data), tag)
+						return "", errUnknown
+					}
+				}
+			}))
+			if n, gap := s.most(); n != sends || gap < firstWait {
+				t.Errorf("%s sent one call %d times, the second %v after the first, want %d and %v at least", name, n, gap, sends, firstWait)
+			}
+			if len(failed) == 0 || slices.ContainsFunc(failed, func(f string) bool { return !strings.HasPrefix(f, "error: ") }) {
+				t.Errorf("%s: %q, want errors", name, failed)
+			}
+		})
+	}
+}
+
+func TestTheRacesOfSettledWritesPassWhereEachWriteLandsAndAnswersNotKnown(t *testing.T) {
+	for _, name := range []string{"create-race", "append-race"} {
+		t.Run(name, func(t *testing.T) {
+			failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, _ int) {
+				r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+					_, _ = r.Journal.Create(ctx, key, data)
+					return "", errUnknown
+				}
+				r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+					_ = r.Journal.Append(ctx, log, index, data)
+					return errUnknown
+				}
+			}))
+			if len(failed) > 0 {
+				t.Errorf("%s: %q, want none: a read after each answer settles who wrote", name, failed)
+			}
+		})
 	}
 }
 
@@ -1671,12 +1885,14 @@ func removedAfterTheLastCheck(t *testing.T, kit func(t *testing.T, open func() j
 			return r.Journal.Append(ctx, log, index, data)
 		}
 	})
-	t.Run("kit", func(t *testing.T) { kit(t, open) })
+	t.Run("kit", func(t *testing.T) {
+		kit(t, open)
+		if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
+			t.Errorf("the kit left %v and %d entries behind when it returned", keys, entries)
+		}
+	})
 	if landed == 0 {
 		t.Error("no cancelled write landed at the last check, after its own check's cleanup")
-	}
-	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
-		t.Errorf("the kit left %v and %d entries behind", keys, entries)
 	}
 }
 
