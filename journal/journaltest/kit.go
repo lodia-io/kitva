@@ -12,9 +12,10 @@
 // does; one still not known ends its check with error, never with a rule. A write whose answer was not known may
 // still land later, on a name its check has since removed or written again, and what it leaves there can look like a
 // rule broken: what a check finds after such an answer is an error that holds the finding, never a rule, so that
-// check gives the journal no verdict. The four races settle the writes they race by reading and keep a model of
-// those calls, so what they find after one of them keeps its rule. Rule 10, and rule 2 beyond a cancelled call, need
-// the store's faults and a crash, which no client can cause: a provider tests them with a fake of its store.
+// check gives the journal no verdict. create-race, append-race and replace-race settle the writes they race by
+// reading and keep a model of those calls, so what they find after one of them keeps its rule. Rule 10, and rule 2
+// beyond a cancelled call, need the store's faults and a crash, which no client can cause: a provider tests them with
+// a fake of its store.
 //
 // A binary with no testing.T calls Test, which returns what failed.
 package journaltest
@@ -100,10 +101,9 @@ func newKit(prefix string, open func() journal.Journal, opts []Option) *kit {
 func (k *kit) run(ctx context.Context, c check) []string {
 	e := &env{ctx: ctx, a: k.a, b: k.b, root: k.root, dir: k.root + c.name + "/", rule: c.rule, listed: k.listed, large: k.large, keys: map[string]bool{}, entries: map[string]map[uint64]bool{}}
 	k.ran = append(k.ran, e)
+	defer e.cleanup()
 	k.try(c, e)
-	found := e.failures
-	e.cleanup()
-	return found
+	return e.failures
 }
 
 func (k *kit) try(c check, e *env) {

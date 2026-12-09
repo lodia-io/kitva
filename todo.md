@@ -66,7 +66,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The reconnect backoff's cap of a second in `remote.Dial` has no test.
 - The kit cannot remove a write, cancelled or answered not known, that lands after it has ended.
 - A check of the kit that finds something after a write whose answer was not known ends with `error` and no verdict, and the provider runs the kit again.
-  A model of every check's calls, as the races have, would give one.
+  A model of every check's calls that ends a write not known at the read that settles it, as `create-race`, `append-race` and `replace-race` have, would give one.
 
 ## The example provider
 

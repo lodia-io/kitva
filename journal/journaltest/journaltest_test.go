@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -274,6 +276,50 @@ func appendsNothingAfterATrim() func(r *rogue, _ int) {
 	}
 }
 
+func keepsAsAbsentAKeyItDeleted(r *rogue, _ int) {
+	var gone sync.Map
+	r.onDelete = func(ctx context.Context, keys ...string) error {
+		for _, k := range keys {
+			if !r.missing(ctx, k) {
+				gone.Store(k, true)
+			}
+		}
+		return r.Journal.Delete(ctx, keys...)
+	}
+	r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+		gone.Delete(key)
+		return r.Journal.Create(ctx, key, data)
+	}
+	r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+		if _, ok := gone.Load(key); ok {
+			return nil, "", journal.ErrNotFound
+		}
+		return r.Journal.Get(ctx, key)
+	}
+}
+
+func keepsAsAbsentAnEntryItTrimmed(r *rogue, _ int) {
+	var gone sync.Map
+	r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+		for _, i := range indexes {
+			if !r.entryMissing(ctx, log, i) {
+				gone.Store(log+digits(i), true)
+			}
+		}
+		return r.Journal.Trim(ctx, log, indexes...)
+	}
+	r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+		gone.Delete(log + digits(index))
+		return r.Journal.Append(ctx, log, index, data)
+	}
+	r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+		if _, ok := gone.Load(log + digits(index)); ok {
+			return nil, journal.ErrNotFound
+		}
+		return r.Journal.Read(ctx, log, index)
+	}
+}
+
 func nameCut(name string) string {
 	if len(name) < journal.MaxName {
 		return name
@@ -385,6 +431,8 @@ var rows = []row{
 	{"a trim of an absent entry that leaves a marker that refuses a later append", "outcomes", "rule 3", trimsMark(true), false},
 	{"a create of a key deleted that answers nil and writes nothing", "outcomes", "rule 1", createsNothingAfterADelete(), false},
 	{"an append at an index trimmed that answers nil and writes nothing", "outcomes", "rule 1", appendsNothingAfterATrim(), false},
+	{"a client that keeps as absent a key it deleted and the other created again", "outcomes", "rule 1", keepsAsAbsentAKeyItDeleted, false},
+	{"a client that keeps as absent an entry it trimmed and the other appended again", "outcomes", "rule 1", keepsAsAbsentAnEntryItTrimmed, false},
 
 	{"a create refused though the key is absent", "settled-refusals", "rule 3", func(r *rogue, _ int) {
 		first := firstTime()
@@ -1476,23 +1524,93 @@ func TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere(t *testing
 	}
 }
 
-func TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck(t *testing.T) {
-	const name = "second-writes"
-	m := mem.New()
+func undeletable(m *mem.Journal, check string) {
+	under := func(n string) bool { return strings.Contains(n, "/"+check+"/") }
 	m.Before = func(c mem.Call) error {
-		under := func(n string) bool { return strings.Contains(n, "/"+name+"/") }
 		if c.Op == "delete" && slices.ContainsFunc(c.Keys, under) || c.Op == "trim" && under(c.Log) {
 			return errUnknown
 		}
 		return nil
 	}
-	for _, r := range Test(t.Context(), "p/", func() journal.Journal { return m }, Listed(40), small) {
-		switch {
-		case r.Name != name && len(r.Failed) > 0:
-			t.Errorf("%s: %q, want none", r.Name, r.Failed)
-		case r.Name == name && (len(r.Failed) != 1 || !strings.HasPrefix(r.Failed[0], "cleanup: 1 keys and 1 entries may be left under p/journaltest/") || !strings.Contains(r.Failed[0], "/"+name+"/: ")):
-			t.Errorf("%s: %q, want one cleanup failure that names its directory", name, r.Failed)
+}
+
+func TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck(t *testing.T) {
+	const name = "second-writes"
+	left := "cleanup: 1 keys and 1 entries may be left under p/journaltest/"
+	for _, c := range []struct {
+		journal string
+		breaks  func(r *rogue, _ int)
+		want    []string
+	}{
+		{"that keeps the rules", func(*rogue, int) {}, []string{left}},
+		{"that accepts a second append", func(r *rogue, _ int) {
+			r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+				if strings.Contains(log, "/"+name+"/") && !r.entryMissing(ctx, log, index) {
+					return nil
+				}
+				return r.Journal.Append(ctx, log, index, data)
+			}
+		}, []string{"rules 1 and 9: ", left}},
+	} {
+		t.Run(c.journal, func(t *testing.T) {
+			m := mem.New()
+			undeletable(m, name)
+			for _, r := range Test(t.Context(), "p/", openRogue(m, c.breaks), Listed(40), small) {
+				switch {
+				case r.Name != name && len(r.Failed) > 0:
+					t.Errorf("%s: %q, want none", r.Name, r.Failed)
+				case r.Name == name && (len(r.Failed) != len(c.want) || !strings.Contains(r.Failed[len(r.Failed)-1], "/"+name+"/: ") || slices.ContainsFunc(c.want, func(w string) bool {
+					return !strings.HasPrefix(r.Failed[slices.Index(c.want, w)], w)
+				})):
+					t.Errorf("%s: %q, want failures that start %q, the last naming its directory", name, r.Failed, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunFailsWithWhatTheKitCouldNotDelete(t *testing.T) {
+	const child = "KITVA_JOURNALTEST_UNDELETABLE"
+	if os.Getenv(child) != "" {
+		m := mem.New()
+		undeletable(m, "second-writes")
+		Run(t, func() journal.Journal { return m }, Listed(40), small)
+		return
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
+	cmd.Env = append(os.Environ(), child+"=1")
+	out, err := cmd.CombinedOutput()
+	if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+		t.Fatalf("Run on a journal that cannot delete what second-writes wrote: %v, want a failure\n%s", err, out)
+	}
+	for _, want := range []string{"--- PASS: " + t.Name() + "/second-writes ", "--- FAIL: " + t.Name() + " ", "cleanup: 1 keys and 1 entries may be left under journaltest/"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the output misses %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestACheckWhoseJournalPanicsStillRemovesWhatItWrote(t *testing.T) {
+	m := mem.New()
+	logs := recordLogs(m)
+	open := openRogue(m, func(r *rogue, _ int) {
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			if !r.missing(ctx, key) {
+				panic("the journal's own fault")
+			}
+			return r.Journal.Get(ctx, key)
+		}
+	})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the journal's panic did not reach the caller")
+			}
+		}()
+		runCheck(t, "outcomes", open)
+	}()
+	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
+		t.Errorf("the kit left %v and %d entries behind", keys, entries)
 	}
 }
 
@@ -1513,56 +1631,49 @@ func removedAfterTheLastCheck(t *testing.T, kit func(t *testing.T, open func() j
 	m := mem.New()
 	logs := recordLogs(m)
 	var mu sync.Mutex
-	objects, entries, landed := map[string][]byte{}, map[string][]byte{}, 0
+	type entry struct {
+		log   string
+		index uint64
+	}
+	objects, entries, landed := map[string][]byte{}, map[entry][]byte{}, 0
+	last := "/" + checks[len(checks)-1].name + "/"
 	open := openRogue(m, func(r *rogue, _ int) {
 		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			if ctx.Err() != nil {
-				mu.Lock()
 				objects[key] = data
-				mu.Unlock()
 				return "", ctx.Err()
+			}
+			if strings.Contains(key, last) {
+				for k, held := range objects {
+					if _, err := r.Journal.Create(ctx, k, held); err == nil {
+						landed++
+					}
+				}
+				for e, held := range entries {
+					if r.Journal.Append(ctx, e.log, e.index, held) == nil {
+						landed++
+					}
+				}
+				clear(objects)
+				clear(entries)
 			}
 			return r.Journal.Create(ctx, key, data)
 		}
 		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
 			if ctx.Err() != nil {
 				mu.Lock()
-				entries[log+digits(index)] = data
+				entries[entry{log, index}] = data
 				mu.Unlock()
 				return ctx.Err()
 			}
 			return r.Journal.Append(ctx, log, index, data)
 		}
-		r.onDelete = func(ctx context.Context, keys ...string) error {
-			err := r.Journal.Delete(ctx, keys...)
-			mu.Lock()
-			defer mu.Unlock()
-			for _, k := range keys {
-				if data, ok := objects[k]; ok && ctx.Err() == nil {
-					delete(objects, k)
-					_, _ = r.Journal.Create(context.Background(), k, data)
-					landed++
-				}
-			}
-			return err
-		}
-		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
-			err := r.Journal.Trim(ctx, log, indexes...)
-			mu.Lock()
-			defer mu.Unlock()
-			for _, i := range indexes {
-				if data, ok := entries[log+digits(i)]; ok && ctx.Err() == nil {
-					delete(entries, log+digits(i))
-					_ = r.Journal.Append(context.Background(), log, i, data)
-					landed++
-				}
-			}
-			return err
-		}
 	})
 	t.Run("kit", func(t *testing.T) { kit(t, open) })
 	if landed == 0 {
-		t.Error("no cancelled write landed after its check's cleanup")
+		t.Error("no cancelled write landed at the last check, after its own check's cleanup")
 	}
 	if keys, entries := leftBehind(t.Context(), m, *logs); len(keys) > 0 || entries > 0 {
 		t.Errorf("the kit left %v and %d entries behind", keys, entries)
@@ -1982,6 +2093,49 @@ func TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater(t *testing.T) {
 	wg.Wait()
 	if errs.Load() == 0 {
 		t.Error("no check ended with error: no late write was seen by any")
+	}
+}
+
+func TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown(t *testing.T) {
+	for _, name := range []string{"create-race", "append-race", "replace-race"} {
+		t.Run(name, func(t *testing.T) {
+			first := firstTime()
+			var notKnown atomic.Int32
+			once := func(err error, parts ...any) error {
+				if err == nil && first(parts...) {
+					notKnown.Add(1)
+					return errUnknown
+				}
+				return err
+			}
+			failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, client int) {
+				r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+					if name == "create-race" && !r.missing(ctx, key) {
+						return "kept", nil
+					}
+					tag, err := r.Journal.Create(ctx, key, data)
+					return tag, once(err, key, string(data))
+				}
+				r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+					if !r.entryMissing(ctx, log, index) {
+						return nil
+					}
+					return once(r.Journal.Append(ctx, log, index, data), log, index, string(data))
+				}
+				if name == "replace-race" {
+					rowNamed(t, "two replaces under one tag both succeed").breaks(r, client)
+					replace := r.onReplace
+					r.onCreate = nil
+					r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+						newTag, err := replace(ctx, key, data, tag)
+						return newTag, once(err, key, string(data), tag)
+					}
+				}
+			}))
+			if notKnown.Load() == 0 || len(failed) == 0 || slices.ContainsFunc(failed, func(f string) bool { return !strings.HasPrefix(f, "rules 9 and 12: ") }) {
+				t.Errorf("%s: %q after %d writes not known, want rules 9 and 12", name, failed, notKnown.Load())
+			}
+		})
 	}
 }
 
