@@ -401,9 +401,16 @@ func readersBesideReplaces(e *env) {
 		}
 		record(client, registerIn{}, registerOut{data: strconv.FormatUint(e.hotSeq(data), 10)}, call, ret)
 	}
+	// Only a failure of the check's own waits for the readers: after a journal's panic a lock it still holds may
+	// keep them for ever.
 	defer func() {
 		done.Store(true)
-		reading.Wait()
+		if r := recover(); r != nil {
+			if _, ok := r.(abort); ok {
+				reading.Wait()
+			}
+			panic(r)
+		}
 	}()
 	for g := range hotReaders {
 		e.spawn(&reading, func() {
