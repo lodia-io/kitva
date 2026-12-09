@@ -18,6 +18,9 @@
 // process and of the machine, as far as the filesystem keeps what it synced. The file must be on a local
 // filesystem, as SQLite's locks across processes need; several processes may serve one file.
 //
+// The writes of one process enter the database one at a time, in the order they came, since SQLite's one write lock
+// has no queue and a renewal of Kitva's lock, a write with a deadline, could wait past it behind other writes.
+//
 // The store's identity is a random value kept in the file joined with the file's absolute path: the same across
 // restarts on the same file, another for another file, and another for a copy of the file at another path.
 package main

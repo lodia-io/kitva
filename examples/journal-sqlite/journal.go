@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS entries (log TEXT NOT NULL, idx INTEGER NOT NULL, dat
 type Journal struct {
 	db    *sql.DB
 	store string
+	turn  chan struct{}
 }
 
 var _ journal.Journal = (*Journal)(nil)
@@ -54,7 +55,7 @@ func open(ctx context.Context, path, journalMode string, busy time.Duration) (*J
 		db.Close()
 		return nil, fmt.Errorf("journal-sqlite: open %s: %w", abs, err)
 	}
-	return &Journal{db: db, store: abs + "#" + id}, nil
+	return &Journal{db: db, store: abs + "#" + id, turn: make(chan struct{}, 1)}, nil
 }
 
 // prepare creates the tables that are absent and returns the random value the file keeps, which its first open wrote.
@@ -79,6 +80,20 @@ func (j *Journal) Close() error {
 	return j.db.Close()
 }
 
+// exec runs a write once the writes of this process that came before it have ended. SQLite keeps no queue for its
+// one write lock: a connection that finds it taken sleeps and looks again, up to 100 ms at a time, so beside a
+// stream of other writes a renewal of Kitva's lock can wait past its deadline. A writer in another process on the
+// file still waits that way.
+func (j *Journal) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	select {
+	case j.turn <- struct{}{}:
+		defer func() { <-j.turn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return j.db.ExecContext(ctx, query, args...)
+}
+
 func (j *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {
 	var data []byte
 	var tag string
@@ -94,7 +109,7 @@ func (j *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {
 
 func (j *Journal) Create(ctx context.Context, key string, data []byte) (string, error) {
 	tag := rand.Text()
-	r, err := j.db.ExecContext(ctx, `INSERT INTO objects (key, tag, data) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, key, tag, data)
+	r, err := j.exec(ctx, `INSERT INTO objects (key, tag, data) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, key, tag, data)
 	if err := changed(r, err); err != nil {
 		return "", err
 	}
@@ -103,7 +118,7 @@ func (j *Journal) Create(ctx context.Context, key string, data []byte) (string, 
 
 func (j *Journal) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
 	newTag := rand.Text()
-	r, err := j.db.ExecContext(ctx, `UPDATE objects SET tag = ?, data = ? WHERE key = ? AND tag = ?`, newTag, data, key, tag)
+	r, err := j.exec(ctx, `UPDATE objects SET tag = ?, data = ? WHERE key = ? AND tag = ?`, newTag, data, key, tag)
 	if err := changed(r, err); err != nil {
 		return "", err
 	}
@@ -135,12 +150,12 @@ func (j *Journal) List(ctx context.Context, dir string) ([]string, error) {
 }
 
 func (j *Journal) Delete(ctx context.Context, keys ...string) error {
-	_, err := j.db.ExecContext(ctx, `DELETE FROM objects WHERE key IN (`+marks(len(keys))+`)`, values(keys)...) //nolint:gosec // only placeholders are joined to the statement
+	_, err := j.exec(ctx, `DELETE FROM objects WHERE key IN (`+marks(len(keys))+`)`, values(keys)...)
 	return err
 }
 
 func (j *Journal) Append(ctx context.Context, log string, index uint64, data []byte) error {
-	r, err := j.db.ExecContext(ctx, `INSERT INTO entries (log, idx, data) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, log, index, data)
+	r, err := j.exec(ctx, `INSERT INTO entries (log, idx, data) VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, log, index, data)
 	return changed(r, err)
 }
 
@@ -157,7 +172,7 @@ func (j *Journal) Read(ctx context.Context, log string, index uint64) ([]byte, e
 }
 
 func (j *Journal) Trim(ctx context.Context, log string, indexes ...uint64) error {
-	_, err := j.db.ExecContext(ctx, `DELETE FROM entries WHERE log = ? AND idx IN (`+marks(len(indexes))+`)`, append([]any{log}, values(indexes)...)...) //nolint:gosec // only placeholders are joined to the statement
+	_, err := j.exec(ctx, `DELETE FROM entries WHERE log = ? AND idx IN (`+marks(len(indexes))+`)`, append([]any{log}, values(indexes)...)...)
 	return err
 }
 

@@ -111,6 +111,29 @@ func TestWritesBesideAHeldWriteLockAreNotKnownAndChangeNothing(t *testing.T) {
 	}
 }
 
+func TestTheWritesOfOneHandleEnterTheDatabaseOneAtATime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j := openTest(t, path, "WAL", 10*time.Second)
+	release := hold(t, path, "BEGIN IMMEDIATE")
+	errs := make(chan error, 8)
+	for i := range 8 {
+		go func() { errs <- j.Append(t.Context(), "l/", uint64(i+1), []byte("entry")) }()
+	}
+	for range 20 {
+		time.Sleep(10 * time.Millisecond)
+		if n := j.db.Stats().InUse; n > 1 {
+			t.Errorf("%d writes of one handle wait in the database at once", n)
+			break
+		}
+	}
+	release()
+	for range 8 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestReadsBesideAnExclusiveLockUnderARollbackJournalAreNotKnown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	j := openTest(t, path, "DELETE", 50*time.Millisecond)

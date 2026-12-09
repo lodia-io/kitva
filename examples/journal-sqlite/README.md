@@ -35,3 +35,7 @@ A provider must get three more things right on its own, and this one does each s
 3. **The store's identity: one store for the process's life.**
    `Info` answers an identity that Kitva sends with every call, and a provider whose store is another runs no call; it must name everything that decides where the data lives, and stay the same across restarts on the same store.
    Here it is a random value kept in the file joined with the file's absolute path, since a copy of the file carries the value too.
+
+One more thing is no rule and still decides whether Kitva can lead on a store: a renewal of Kitva's lock is a write with a deadline.
+SQLite has one write lock and no queue for it, and a connection that finds it taken sleeps and looks again, up to 100 ms at a time, so a renewal can wait past its deadline behind a stream of other writes.
+Here the writes of one process enter the database one at a time, in the order they came; writers in other processes on the file still wait SQLite's way.
