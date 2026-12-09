@@ -26,6 +26,9 @@ func TestTheKitPassesOnTheJournalOfTheEnvironment(t *testing.T) {
 	}
 	for _, r := range journaltest.Test(t.Context(), u.Prefix, open) {
 		t.Run(r.Name, func(t *testing.T) {
+			for _, f := range r.Retried {
+				t.Log(f)
+			}
 			for _, f := range r.Failed {
 				t.Error(f)
 			}
