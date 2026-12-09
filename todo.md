@@ -9,6 +9,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A prefix placed inside another prefix's `checkpoint/`, `pins/`, `log/` or `probe/` breaks that tenant.
   `kitva fork -from t/ -to t/checkpoint/` puts the branch's `root` among the source's checkpoints, and the source's later starts fail.
   Whether `journals.Parse` refuses a prefix with such a segment is open.
+- `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
+- A node whose `Begin` fails after it took the lock, on a stop among others, leaves the lock to run out: `Release` returns at once when the renewals never started, so the next node waits one validity.
+- `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup, bounded by it, removes nothing.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
@@ -16,6 +19,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - A start killed inside the probe leaves the probe's objects, up to 400 KiB, under `<prefix>probe/<id>/`.
   Nothing sweeps `probe/`, whose levels are deeper than any directory Kitva lists.
+- The probe's cleanup, one `Delete` and one `Trim`, is sent once: a cleanup whose answer is not known leaves the probe's objects under `<prefix>probe/<id>/` as well.
 
 ## The S3 journal
 
@@ -66,4 +70,5 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A file replaced at its path under a running `journal-sqlite` is served under the identity taken at start, since `database/sql` may open its next connection to the new file.
 - A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, a `Delete` of more than 32,766 keys and a `Trim` of more than 32,765 indexes answer not known.
 - The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
+- Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
 - Its CI job has not run: the sync's cost on Linux, the runner's two cores and `modernc.org/sqlite` under the race detector there are untried.
