@@ -39,9 +39,10 @@ var (
 //     from a write or from Get, as an answer not known.
 //  8. List returns, in any order, the objects directly under dir, a prefix that ends in a slash, as reads during the
 //     call would find them: an object whose create was answered, or that a read returned, before the call MUST be
-//     listed unless a delete of it was sent since, and one whose delete was answered before the call MUST NOT be
-//     unless a create of it was sent since. Kitva lists only directories with no deeper levels, so a journal MAY
-//     list one level or all.
+//     listed unless a delete of it may have landed since, and one whose delete was answered before the call MUST
+//     NOT be unless a create of it may have landed since. A write may have landed since when it was sent since, or
+//     sent earlier with an outcome that is not known. Kitva lists only directories with no deeper levels, so a
+//     journal MAY list one level or all.
 //  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
 //     writes never both succeed against the same state, and a write answered is seen by every later call from any
 //     process.
