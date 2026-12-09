@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 41, `y30` to `y56`, of what the kit finds after a write not known, of its last sweep and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 62, `y30` to `y68`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -164,6 +164,27 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y55. The last sweep reporting again what a check found | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
 | y56a. `Test` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
 | y56b. `Run` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y56c. `Run` deleting once more only when its test ends | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y57. A check removing nothing when its journal panics | `TestACheckWhoseJournalPanicsStillRemovesWhatItWrote` |
+| y58a. `settle` noting a write not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
+| y58b. `raise` noting a replace not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
+| y59. `Run` logging what the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y60. `Test` dropping what is left of a check that failed | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y61a. `Test` deleting each check again right after it | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y61b. `Run` deleting each check again right after it | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y62a. `outcomes` reading its create again through its writer | `TestEachBrokenJournalFailsItsCheck` |
+| y62b. `outcomes` reading its append again through its writer | `TestEachBrokenJournalFailsItsCheck` |
+| y63a. `Run` reporting the last sweep in its last check | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y63b. `Run` stopping at the first line the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y64. The cleanup ending with its check's context | `TestRunRemovesWhatItWroteFromAJournalThatAnswersAnEndedContextWithItsError` |
+| y65. `settle` reading nothing after a write not known | `TestTheRacesOfSettledWritesPassWhereEachWriteLandsAndAnswersNotKnown` |
+| y66a. `settle` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
+| y66b. `raise` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
+| y66c. `again` sending five times | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
+| y66d. `settle` reading at once after a write not known | `TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause` |
+| y67. A call sent though its context ended | `TestEveryCheckEndsWithErrorOnceItsContextHasEnded` |
+| y68a. `Test` deleting once more only at its end | `TestTestRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
+| y68b. `Run` deleting once more only at its end | `TestRunRemovesALateWriteOfAnEarlierCheckThoughALaterChecksJournalPanics` |
 
 ## Why
 
