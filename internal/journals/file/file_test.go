@@ -609,6 +609,7 @@ func TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds(t
 	_, _, calls["get"] = j.Get(ctx, "t1/b")
 	_, calls["replace"] = j.Replace(ctx, "t1/b", []byte("3"), tag)
 	_, calls["list"] = j.List(ctx, "t2/")
+	_, calls["list of what the root renamed away holds"] = j.List(ctx, "t1/")
 	calls["delete"] = j.Delete(ctx, "t1/b")
 	_, calls["read"] = j.Read(ctx, "t1/", 1)
 	calls["trim"] = j.Trim(ctx, "t1/", 1)

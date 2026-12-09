@@ -58,14 +58,16 @@ func TestParseTakesEachURLOfTheTable(t *testing.T) {
 }
 
 func TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold(t *testing.T) {
-	for _, prefix := range []string{"/", "/t1/", "t1//", "a//b/", ".t1/", "a/.b/", "../", "t!/", "t 1/", "t%251/", "t*/", "t%C3%A9/", "t%00/"} {
-		if u, err := Parse("file:///var/lib/kitva?prefix=" + prefix); err == nil || !strings.Contains(err.Error(), "segments") {
-			t.Errorf("the prefix %s: %+v, %v, want a refusal that names its segments", prefix, u, err)
+	for _, journal := range []string{"s3://tenants?", "dynamodb://tenants?bucket=bodies&", "file:///var/lib/kitva?", "mem://?", "unix:///run/kitva/journal.sock?"} {
+		for _, prefix := range []string{"/", "/t1/", "t1//", "a//b/", ".t1/", "a/.b/", "../", "t!/", "t 1/", "t%251/", "t*/", "t%C3%A9/", "t%00/"} {
+			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), "segments") {
+				t.Errorf("%sprefix=%s: %+v, %v, want a refusal that names its segments", journal, prefix, u, err)
+			}
 		}
-	}
-	for _, prefix := range []string{"", "t1/", "T1/", "a.b/c_d/e-f/", "_a/-b/0/"} {
-		if u, err := Parse("s3://tenants?prefix=" + prefix); err != nil || u.Prefix != prefix {
-			t.Errorf("the prefix %s: %+v, %v", prefix, u, err)
+		for _, prefix := range []string{"", "t1/", "T1/", "a.b/c_d/e-f/", "_a/-b/0/"} {
+			if u, err := Parse(journal + "prefix=" + prefix); err != nil || u.Prefix != prefix {
+				t.Errorf("%sprefix=%s: %+v, %v", journal, prefix, u, err)
+			}
 		}
 	}
 }

@@ -329,22 +329,80 @@ func TestTheProbePassesWhereItsOwnWritesExplainAnAnswer(t *testing.T) {
 }
 
 func TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fails func(mem.Call) bool
+	}{
+		{"every append not known", func(c mem.Call) bool { return c.Op == "append" }},
+		{"every read of the large object not known", func(c mem.Call) bool {
+			return c.Op == "get" && strings.HasSuffix(c.Keys[0], "/objects/big")
+		}},
+		{"every read past the entry not known", func(c mem.Call) bool { return c.Op == "read" && c.Indexes[0] == 2 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := mem.New()
+				var log string
+				m.Before = func(call mem.Call) error {
+					if call.Op == "append" {
+						log = call.Log
+					}
+					if c.fails(call) {
+						return errUnknown
+					}
+					return nil
+				}
+				err := openOn(t, m)
+				m.Before = nil
+				keys, _ := m.List(context.Background(), "t/probe/")
+				entries := m.Indexes(log)
+				t.Logf("Open: %v; left behind %v and the entries %v", err, keys, entries)
+				if err == nil || errors.Is(err, ErrBrokenRule) {
+					t.Errorf("Open: %v, want an error with no verdict", err)
+				}
+				if len(keys) > 0 || len(entries) > 0 {
+					t.Errorf("a probe that ended without a verdict left %v and the entries %v", keys, entries)
+				}
+			})
+		})
+	}
+}
+
+func TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := mem.New()
-		m.Before = func(c mem.Call) error {
-			if c.Op == "append" {
-				return errUnknown
+		r := &rogue{Journal: mem.New()}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var log string
+		r.onAppend = func(ctx context.Context, name string, index uint64, data []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return nil
+			log = name
+			defer cancel()
+			return r.Journal.Append(ctx, name, index, data)
 		}
-		err := openOn(t, m)
-		keys, _ := m.List(context.Background(), "t/probe/")
-		t.Logf("Open with every append not known: %v; left behind %v", err, keys)
-		if err == nil || errors.Is(err, ErrBrokenRule) {
-			t.Errorf("Open with every append not known: %v, want an error with no verdict", err)
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return r.Journal.Delete(ctx, keys...)
 		}
-		if len(keys) > 0 {
-			t.Errorf("a probe that ended without a verdict left %v", keys)
+		r.onTrim = func(ctx context.Context, name string, indexes ...uint64) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return r.Journal.Trim(ctx, name, indexes...)
+		}
+		_, err := Open(ctx, Config{Journal: r, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+		keys, _ := r.Journal.List(context.Background(), "t/probe/")
+		entries := r.Indexes(log)
+		t.Logf("Open, stopped at the probe's append, which landed: %v; left behind %v and the entries %v", err, keys, entries)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Open stopped inside the probe: %v, want the context's error", err)
+		}
+		if log == "" || len(keys) > 0 || len(entries) > 0 {
+			t.Errorf("a probe stopped after its append to %q left %v and the entries %v", log, keys, entries)
 		}
 	})
 }

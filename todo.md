@@ -8,10 +8,14 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - A prefix placed inside another prefix's `checkpoint/`, `pins/`, `log/` or `probe/` breaks that tenant.
   `kitva fork -from t/ -to t/checkpoint/` puts the branch's `root` among the source's checkpoints, and the source's later starts fail.
+  On the directory journal a prefix `t/lock/` or `t/root/` beside the prefix `t/` does it too: one's key is the other's directory, and whichever starts second never serves.
   Whether `journals.Parse` refuses a prefix with such a segment is open.
+- No length of a name is stated, and `journals.Parse` takes a prefix of any length: `kitva run` waits for ever on one its journal cannot hold.
+  The directory journal holds a segment of 255 bytes, an upper-case letter counting two; S3 holds a key of 1,024 bytes, and the probe's longest is 47 past the prefix; `kitva fork` makes the branch's whole prefix one segment, its pin's name.
+  Whether the contract states a length, `Parse` refuses a longer prefix and the kit writes names that long is open.
 - `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
 - A node whose `Begin` fails after it took the lock, on a stop among others, leaves the lock to run out: `Release` returns at once when the renewals never started, so the next node waits one validity.
-- `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup, bounded by it, removes nothing.
+- `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
