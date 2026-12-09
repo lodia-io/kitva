@@ -114,10 +114,22 @@ func TestWritesBesideAHeldWriteLockAreNotKnownAndChangeNothing(t *testing.T) {
 func TestTheWritesOfOneHandleEnterTheDatabaseOneAtATime(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal.db")
 	j := openTest(t, path, "WAL", 10*time.Second)
+	ctx := t.Context()
+	tag, err := j.Create(ctx, "k", []byte("1"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	release := hold(t, path, "BEGIN IMMEDIATE")
-	errs := make(chan error, 8)
-	for i := range 8 {
-		go func() { errs <- j.Append(t.Context(), "l/", uint64(i+1), []byte("entry")) }()
+	writes := []func() error{
+		func() error { _, err := j.Create(ctx, "new", []byte("2")); return err },
+		func() error { _, err := j.Replace(ctx, "k", []byte("3"), tag); return err },
+		func() error { return j.Delete(ctx, "gone") },
+		func() error { return j.Append(ctx, "l/", 1, []byte("entry")) },
+		func() error { return j.Trim(ctx, "l/", 2) },
+	}
+	errs := make(chan error, len(writes))
+	for _, write := range writes {
+		go func() { errs <- write() }()
 	}
 	for range 20 {
 		time.Sleep(10 * time.Millisecond)
@@ -127,10 +139,37 @@ func TestTheWritesOfOneHandleEnterTheDatabaseOneAtATime(t *testing.T) {
 		}
 	}
 	release()
-	for range 8 {
+	for range writes {
 		if err := <-errs; err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestAWriteWaitingForItsTurnReturnsWhenItsContextEnds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal.db")
+	j := openTest(t, path, "WAL", 10*time.Second)
+	release := hold(t, path, "BEGIN IMMEDIATE")
+	first := make(chan error, 1)
+	go func() { first <- j.Append(t.Context(), "l/", 1, []byte("entry")) }()
+	for j.db.Stats().InUse == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	second := make(chan error, 1)
+	go func() { second <- j.Append(ended, "l/", 2, []byte("entry")) }()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a write whose context ended while another held the turn answered %v, want the context's error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a write whose context ended still waits for its turn after 5 s")
+	}
+	release()
+	if err := <-first; err != nil {
+		t.Error(err)
 	}
 }
 
