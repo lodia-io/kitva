@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, and 25 more, `y1` to `y24`, that passed every test until a review of the whole branch tried them, each fail a test under `-race`:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, and 32 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, each fail a test under `-race`:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -123,6 +123,13 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y22. DynamoDB writing the item of a body whose create is not known | `TestABodyWhoseCreateIsNotKnownWritesNoItem` |
 | y23. `kitva run` returning the error of a wait that was stopped | `TestRunStoppedWhileItWaitsForItsJournalReturnsNil` |
 | y24. `Parse` taking a prefix with a name no journal is asked to hold | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
+| y25a. The probe's cleanup on its caller's context | `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25b. The probe's cleanup under a bound of zero | `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25c. The probe's cleanup of two of its five keys and no entry | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict`, `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25d. The probe's cleanup without its trim | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict`, `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y26. The directory journal checking its root only after an empty listing | `TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds` |
+| y27. `Parse` checking a prefix's names on `file://` only | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
+| y28. The kit's `absent-deletes` reading only two of the five names it removed beside a live one | `TestEachBrokenJournalFailsItsCheck` |
 
 ## Why
 
