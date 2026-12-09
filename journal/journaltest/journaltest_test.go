@@ -1590,22 +1590,29 @@ func inAChild(t *testing.T, as string) (out string, failed bool) {
 }
 
 func TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck(t *testing.T) {
-	if os.Getenv(child) != "" {
+	journals := map[string]func(*rogue, int){
+		"keeps the rules":         func(*rogue, int) {},
+		"accepts a second append": acceptsASecondAppendOf("second-writes"),
+	}
+	if breaks := journals[os.Getenv(child)]; breaks != nil {
 		m := mem.New()
 		undeletable(m, "tags", "second-writes")
-		Run(t, openRogue(m, acceptsASecondAppendOf("second-writes")), Listed(40), small)
+		Run(t, openRogue(m, breaks), Listed(40), small)
 		return
 	}
-	out, failed := inAChild(t, "1")
-	if !failed {
-		t.Fatalf("Run on a journal that cannot delete what two checks wrote passed:\n%s", out)
-	}
-	if strings.Count(out, "--- FAIL: "+t.Name()+"/") != 1 || !strings.Contains(out, "--- FAIL: "+t.Name()+"/second-writes ") {
-		t.Errorf("want no check failed but second-writes, whose journal accepts a second append:\n%s", out)
-	}
-	for _, want := range []string{"--- FAIL: " + t.Name() + " ", "/tags/: ", "cleanup: 1 keys and 1 entries may be left under journaltest/", "/second-writes/: "} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the output misses %q:\n%s", want, out)
+	for name, failing := range map[string][]string{"keeps the rules": nil, "accepts a second append": {"second-writes"}} {
+		out, failed := inAChild(t, name)
+		if !failed {
+			t.Errorf("Run on a journal that %s and cannot delete what two checks wrote passed:\n%s", name, out)
+			continue
+		}
+		if strings.Count(out, "--- FAIL: "+t.Name()+"/") != len(failing) || len(failing) > 0 && !strings.Contains(out, "--- FAIL: "+t.Name()+"/"+failing[0]+" ") {
+			t.Errorf("a journal that %s: want no check failed but %q:\n%s", name, failing, out)
+		}
+		for _, want := range []string{"--- FAIL: " + t.Name() + " ", "/tags/: ", "cleanup: 1 keys and 1 entries may be left under journaltest/", "/second-writes/: "} {
+			if !strings.Contains(out, want) {
+				t.Errorf("a journal that %s: the output misses %q:\n%s", name, want, out)
+			}
 		}
 	}
 }
