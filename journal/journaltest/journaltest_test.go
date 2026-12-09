@@ -1733,20 +1733,23 @@ func (s *sent) note(parts ...any) {
 	s.times[k] = append(s.times[k], time.Now())
 }
 
-func (s *sent) most() (n int, gap time.Duration) {
+func (s *sent) most() (n int, gaps []time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	gap = time.Hour
 	for _, times := range s.times {
 		n = max(n, len(times))
-		if len(times) > 1 {
-			gap = min(gap, times[1].Sub(times[0]))
+		for i := 1; i < len(times); i++ {
+			gap := times[i].Sub(times[i-1])
+			if i > len(gaps) {
+				gaps = append(gaps, gap)
+			}
+			gaps[i-1] = min(gaps[i-1], gap)
 		}
 	}
-	return n, gap
+	return n, gaps
 }
 
-func TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause(t *testing.T) {
+func TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles(t *testing.T) {
 	for _, name := range []string{"outcomes", "create-race", "append-race", "replace-race"} {
 		t.Run(name, func(t *testing.T) {
 			var s sent
@@ -1774,13 +1777,37 @@ func TestACallNeverAnsweredIsSentFourTimesTheSecondAfterAPause(t *testing.T) {
 					}
 				}
 			}))
-			if n, gap := s.most(); n != sends || gap < firstWait {
-				t.Errorf("%s sent one call %d times, the second %v after the first, want %d and %v at least", name, n, gap, sends, firstWait)
+			n, gaps := s.most()
+			if n != sends {
+				t.Errorf("%s sent one call %d times, want %d", name, n, sends)
+			}
+			for i, gap := range gaps {
+				if want := firstWait << i; gap < want {
+					t.Errorf("%s sent a call again %v after its send %d, want %v at least", name, gap, i+1, want)
+				}
 			}
 			if len(failed) == 0 || slices.ContainsFunc(failed, func(f string) bool { return !strings.HasPrefix(f, "error: ") }) {
 				t.Errorf("%s: %q, want errors", name, failed)
 			}
 		})
+	}
+}
+
+func TestACallWhoseContextEndsInItsPauseEndsItsCheckWithThatEnd(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var gets atomic.Int32
+	k := newKit("", openRogue(mem.New(), func(r *rogue, _ int) {
+		r.onGet = func(context.Context, string) ([]byte, string, error) {
+			gets.Add(1)
+			cancel()
+			return nil, "", errUnknown
+		}
+	}), nil)
+	i := slices.IndexFunc(checks, func(c check) bool { return c.name == "outcomes" })
+	failed := k.run(ctx, checks[i])
+	if gets.Load() != 1 || len(failed) != 1 || !strings.HasSuffix(failed[0], ": "+context.Canceled.Error()) {
+		t.Errorf("outcomes after %d gets: %q, want one get and one error that names the context's end", gets.Load(), failed)
 	}
 }
 
