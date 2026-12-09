@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 29, `y29` to `y44`, of the kit's tries and of the length of a name, each fail a test under `-race`; `y15`, `y18` and `y19` broke the kit's account of its late writes and went with it:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 41, `y30` to `y56`, of what the kit finds after a write not known, of its last sweep and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -127,17 +127,10 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y26. The directory journal checking its root only after an empty listing | `TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds` |
 | y27. `Parse` checking a prefix's names on `file://` only | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
 | y28. The kit's `absent-deletes` reading only two of the five names it removed beside a live one | `TestEachBrokenJournalFailsItsCheck` |
-| y29a. The kit giving a check two tries | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
-| y29b. The kit giving a check four tries | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
-| y30. The kit running a check again though every write was answered | `TestACheckThatFailsWithEveryWriteAnsweredRunsOnce`, `TestEachBrokenJournalFailsItsCheck` |
-| y31. The kit running a check again under the same names | `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere`, `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound` |
-| y32. A check's last try ending with its rule | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
-| y33. A check that fails its last try passing | `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck` |
+| y30. What a check finds with every write answered recorded as an error | `TestEachBrokenJournalFailsItsCheck`, `TestACheckThatFailsAfterAReadNotKnownEndsWithItsRule` |
+| y32. What a check finds after a write not known keeping its rule | `TestACheckThatFailsAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
 | y34. The kit not noting a write not known: a create, a replace, an append, a delete, a trim | `TestOutcomesEndsWithErrorWhereOneKindOfItsWritesNotKnownLandsLater`, `TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck` |
-| y35. A try with a write not known left out of the last sweep | `TestATryWithAWriteNotKnownIsSweptAfterTheLastCheck`, `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere` |
-| y36. The kit keeping nothing of a try it ran again | `TestACheckThatFailsAfterAWriteNotKnownRunsAgainUnderOtherNamesAndPassesThere`, `TestACheckThatFailsInEachTryAfterAWriteNotKnownEndsWithErrorAndWhatItFound` |
-| y37. A check run again though its context ended | `TestACheckWhoseContextEndsAfterAWriteNotKnownIsNotRunAgain` |
-| y38. `kitva journal test` printing nothing of a try run again | `TestJournalTestReportsWhatATryRunAgainFound` |
+| y35. The last sweep taking only the checks with a write noted not known | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
 | y39a. `outcomes` creating nothing after its last delete | `TestEachBrokenJournalFailsItsCheck` |
 | y39b. `outcomes` appending nothing after its last trim | `TestEachBrokenJournalFailsItsCheck` |
 | y40a. `Parse` taking a prefix of any length | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
@@ -152,6 +145,25 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y43. The kit not running `names-of-300-bytes` | `TestEachBrokenJournalFailsItsCheck`, `TestEveryCheckHasARow` |
 | y44a. A segment of 101 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe`, `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
 | y44b. A name of 301 bytes | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y45a. The kit's long names without the fix for one byte left over | `TestALongNameIsExactUnderADirectoryOfAnyLength` |
+| y45b. The kit's long names in lower case | `TestALongNameIsExactUnderADirectoryOfAnyLength`, `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y46. The kit's long pairs differing ten bytes before their end | `TestEachBrokenJournalFailsItsCheck` |
+| y47a. `names-of-300-bytes` listing nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47b. `names-of-300-bytes` replacing nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47c. `names-of-300-bytes` deleting nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47d. `names-of-300-bytes` trimming nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y48. `Parse` naming another bound in its refusal | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y49a. `outcomes` reading nothing after its create of a key deleted | `TestEachBrokenJournalFailsItsCheck` |
+| y49b. `outcomes` reading nothing after its append at an index trimmed | `TestEachBrokenJournalFailsItsCheck` |
+| y50a. The last sweep taking only the first check | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y50b. The last sweep taking only the last check | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y51. `Test` putting what is left under its first check | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y52. A check reporting what its own cleanup left too | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
+| y53. A read not known noted as a write | `TestACheckThatFailsAfterAReadNotKnownEndsWithItsRule` |
+| y54. An error after a write not known held in another | `TestAWriteStillNotKnownAfterItsLastSendEndsItsCheckWithThatError` |
+| y55. The last sweep reporting again what a check found | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
+| y56a. `Test` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y56b. `Run` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
 
 ## Why
 
