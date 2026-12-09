@@ -235,6 +235,59 @@ func trimsMark(absent bool) func(r *rogue, _ int) {
 	}
 }
 
+func first255(name string) string {
+	if len(name) <= 255 {
+		return name
+	}
+	if strings.HasSuffix(name, "/") {
+		return name[:254] + "/"
+	}
+	return name[:255]
+}
+
+func segmentsCut(name string) string {
+	segments := strings.Split(name, "/")
+	for i, s := range segments {
+		segments[i] = s[:min(len(s), 64)]
+	}
+	return strings.Join(segments, "/")
+}
+
+func keysCut(cut func(string) string) func(r *rogue, _ int) {
+	return func(r *rogue, _ int) {
+		r.onGet = func(ctx context.Context, key string) ([]byte, string, error) {
+			return r.Journal.Get(ctx, cut(key))
+		}
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			return r.Journal.Create(ctx, cut(key), data)
+		}
+		r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
+			return r.Journal.Replace(ctx, cut(key), data, tag)
+		}
+		r.onDelete = func(ctx context.Context, keys ...string) error {
+			short := make([]string, len(keys))
+			for i, k := range keys {
+				short[i] = cut(k)
+			}
+			return r.Journal.Delete(ctx, short...)
+		}
+	}
+}
+
+func logsCut(cut func(string) string) func(r *rogue, _ int) {
+	return func(r *rogue, _ int) {
+		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+			return r.Journal.Append(ctx, cut(log), index, data)
+		}
+		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
+			return r.Journal.Read(ctx, cut(log), index)
+		}
+		r.onTrim = func(ctx context.Context, log string, indexes ...uint64) error {
+			return r.Journal.Trim(ctx, cut(log), indexes...)
+		}
+	}
+}
+
 type row struct {
 	name   string
 	check  string
@@ -780,6 +833,27 @@ var rows = []row{
 		}
 		r.onRead = func(ctx context.Context, log string, index uint64) ([]byte, error) {
 			return r.Journal.Read(ctx, strings.ToLower(log), index)
+		}
+	}, false},
+
+	{"a key taken by its first 255 bytes", "names-of-300-bytes", "length", keysCut(first255), false},
+	{"each segment of a key taken by its first 64 bytes", "names-of-300-bytes", "length", keysCut(segmentsCut), false},
+	{"a log's name taken by its first 255 bytes", "names-of-300-bytes", "length", logsCut(first255), false},
+	{"each segment of a log's name taken by its first 64 bytes", "names-of-300-bytes", "length", logsCut(segmentsCut), false},
+	{"a create of a key past 255 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+		r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
+			if len(key) > 255 {
+				return "", journal.ErrRefused
+			}
+			return r.Journal.Create(ctx, key, data)
+		}
+	}, false},
+	{"an append to a log whose name is past 255 bytes refused", "names-of-300-bytes", "length", func(r *rogue, _ int) {
+		r.onAppend = func(ctx context.Context, log string, index uint64, data []byte) error {
+			if len(log) > 255 {
+				return journal.ErrRefused
+			}
+			return r.Journal.Append(ctx, log, index, data)
 		}
 	}, false},
 
@@ -2091,35 +2165,52 @@ func ofTheContract(name string, dir bool) bool {
 		}
 	}
 	for s := range strings.SplitSeq(name, "/") {
-		if !segment.MatchString(s) {
+		if !segment.MatchString(s) || len(s) > 100 {
 			return false
 		}
 	}
 	return true
 }
 
-func TestTheKitSendsOnlyNamesOfTheContract(t *testing.T) {
-	m := mem.New()
-	var mu sync.Mutex
-	var strange []string
-	m.Before = func(c mem.Call) error {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, k := range c.Keys {
-			if !ofTheContract(k, c.Op == "list") {
-				strange = append(strange, fmt.Sprintf("%s %q", c.Op, k))
+func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
+	for _, prefix := range []string{"", "p/", strings.Repeat("p", 99) + "/"} {
+		t.Run(fmt.Sprintf("a prefix of %d bytes", len(prefix)), func(t *testing.T) {
+			m := mem.New()
+			var mu sync.Mutex
+			var strange []string
+			var key, log, part int
+			m.Before = func(c mem.Call) error {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, k := range c.Keys {
+					if !ofTheContract(k, c.Op == "list") || len(k) > 300 {
+						strange = append(strange, fmt.Sprintf("%s %q", c.Op, k))
+					}
+					if c.Op != "list" {
+						key = max(key, len(k))
+					}
+				}
+				if !ofTheContract(c.Log, true) || len(c.Log) > 300 {
+					strange = append(strange, fmt.Sprintf("%s of the log %q", c.Op, c.Log))
+				}
+				log = max(log, len(c.Log))
+				for _, name := range append(slices.Clone(c.Keys), c.Log) {
+					for s := range strings.SplitSeq(name, "/") {
+						part = max(part, len(s))
+					}
+				}
+				return nil
 			}
-		}
-		if !ofTheContract(c.Log, true) {
-			strange = append(strange, fmt.Sprintf("%s of the log %q", c.Op, c.Log))
-		}
-		return nil
-	}
-	for _, f := range failures(Test(t.Context(), "p/", func() journal.Journal { return m }, Listed(40), small)) {
-		t.Error(f)
-	}
-	if len(strange) > 0 {
-		t.Errorf("the kit sent %d names outside the contract: %s", len(strange), some(strange))
+			for _, f := range failures(Test(t.Context(), prefix, func() journal.Journal { return m }, Listed(40), small)) {
+				t.Error(f)
+			}
+			if len(strange) > 0 {
+				t.Errorf("the kit sent %d names outside the contract: %s", len(strange), some(strange))
+			}
+			if key != 300 || log != 300 || part != 100 {
+				t.Errorf("the kit's longest key is %d bytes, its longest log's name %d and its longest segment %d, want 300, 300 and 100", key, log, part)
+			}
+		})
 	}
 }
 

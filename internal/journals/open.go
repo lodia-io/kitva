@@ -51,7 +51,8 @@ var validPrefix = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$`)
 //
 // each with the parameter prefix. It refuses what url.URL would let through to the wrong journal: a path on a scheme
 // that takes none, a host or an empty path where the path is the journal, a query it cannot read, a fragment, which
-// can swallow the query, a repeated parameter, user information and an opaque URL.
+// can swallow the query, a repeated parameter, user information, an opaque URL, and a prefix with a name no journal
+// is asked to hold.
 func Parse(raw string) (*URL, error) {
 	refuse := func(format string, args ...any) (*URL, error) {
 		return nil, fmt.Errorf("journal %q: %s", raw, fmt.Sprintf(format, args...))
@@ -92,6 +93,9 @@ func Parse(raw string) (*URL, error) {
 	}
 	if j.Prefix != "" && !validPrefix.MatchString(j.Prefix) {
 		return refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
+	}
+	if len(j.Prefix) > journal.MaxSegment {
+		return refuse("a prefix of %d bytes, more than the %d a fork can name in one segment", len(j.Prefix), journal.MaxSegment)
 	}
 	switch u.Scheme {
 	case "s3", "dynamodb":

@@ -43,10 +43,10 @@ func Listed(n int) Option {
 	return func(c *config) { c.listed = n }
 }
 
-// Result is what one check found, none if it passed. A failure starts with the rule it names, or with case or size
-// for a check that is no rule's, with error for a call whose answer stayed not known or whose context ended, or with
-// cleanup for what the kit may have left in the store. Retried is what each try found that was run again, whatever
-// the last one found: a failure that comes and goes beside answers not known is the provider's to explain.
+// Result is what one check found, none if it passed. A failure starts with the rule it names, or with case, length
+// or size for a check that is no rule's, with error for a call whose answer stayed not known or whose context ended,
+// or with cleanup for what the kit may have left in the store. Retried is what each try found that was run again,
+// whatever the last one found: a failure that comes and goes beside answers not known is the provider's to explain.
 type Result struct {
 	Name    string
 	Failed  []string
@@ -76,6 +76,7 @@ var checks = []check{
 	{"readers-beside-replaces", "rules 9 and 12", readersBesideReplaces},
 	{"entries-apart", "rule 11", entriesApart},
 	{"names-in-case", "case", namesInCase},
+	{"names-of-300-bytes", "length", namesOf300Bytes},
 	{"second-writes", "rules 1 and 9", secondWrites},
 	{"object-of-400kib", "size", objectOf400KiB},
 	{"bodies-of-8mib", "size", bodiesOf8MiB},
@@ -175,7 +176,8 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 	}
 }
 
-// Test runs every check against the journals open returns, writing under prefix, and returns what each found.
+// Test runs every check against the journals open returns, writing under prefix, which is at most
+// journal.MaxSegment bytes, and returns what each found.
 func Test(ctx context.Context, prefix string, open func() journal.Journal, opts ...Option) []Result {
 	k := newKit(prefix, open, opts)
 	results := make([]Result, len(checks))

@@ -3,6 +3,9 @@ package journaltest
 import (
 	"fmt"
 	"slices"
+	"strings"
+
+	"go.kitva.io/kitva/journal"
 )
 
 func outcomes(e *env) {
@@ -198,6 +201,60 @@ func namesInCase(e *env) {
 	e.trim(a, upperLog, 1)
 	e.entryAbsent(b, upperLog, 1)
 	e.entryHolds(b, lowerLog, 1, el)
+}
+
+// long returns a name of n bytes under dir, less the one byte its caller adds to its last segment, which is then as
+// long as a segment may be. Its letters are upper case, which a store that folds case writes longer.
+func long(dir string, n int) string {
+	var b strings.Builder
+	b.WriteString(dir)
+	for fill := n - journal.MaxSegment - 1; b.Len() < fill; b.WriteByte('/') {
+		segment := min(journal.MaxSegment, fill-b.Len())
+		if fill-b.Len()-segment == 1 {
+			segment--
+		}
+		b.WriteString(strings.Repeat("N", segment))
+	}
+	b.WriteString(strings.Repeat("N", journal.MaxSegment-1))
+	return b.String()
+}
+
+// namesOf300Bytes writes two keys and two logs as long as a name may be, each pair alike but for the last byte of
+// its last segment, which a store that cuts a name or a segment short takes for one.
+func namesOf300Bytes(e *env) {
+	a, b := e.a, e.b
+	key := long(e.dir, journal.MaxName)
+	x, y := key+"x", key+"y"
+	dx, dy := e.data("x"), e.data("y")
+	tag := e.createAs("length", a, x, dx)
+	e.absent(b, y)
+	e.createAs("length", b, y, dy)
+	e.holds(b, x, dx)
+	e.holds(a, y, dy)
+	dir := key[:strings.LastIndexByte(key, '/')+1]
+	keys := e.list(a, dir)
+	for _, k := range []string{x, y} {
+		if !slices.Contains(keys, k) {
+			e.fail("a list of %s misses %s", e.rel(dir), e.rel(k))
+		}
+	}
+	e.mustReplace(a, x, e.data("x again"), tag, "create")
+	e.holds(b, y, dy)
+	e.remove(b, x)
+	e.absent(a, x)
+	e.holds(a, y, dy)
+
+	log := long(e.dir+"l/", journal.MaxName-1)
+	lx, ly := log+"x/", log+"y/"
+	ex, ey := e.data("x"), e.data("y")
+	e.appendAs("length", a, lx, 1, ex)
+	e.entryAbsent(b, ly, 1)
+	e.appendAs("length", b, ly, 1, ey)
+	e.entryHolds(b, lx, 1, ex)
+	e.entryHolds(a, ly, 1, ey)
+	e.trim(a, lx, 1)
+	e.entryAbsent(b, lx, 1)
+	e.entryHolds(b, ly, 1, ey)
 }
 
 func objectOf400KiB(e *env) {

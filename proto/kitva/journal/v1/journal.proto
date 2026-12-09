@@ -16,8 +16,9 @@ option go_package = "go.kitva.io/kitva/journal/journalpb";
 //
 // Names. A key is segments joined by slashes, and a directory and a log's name are empty or segments each followed
 // by a slash. A segment is one or more of the ASCII letters, the digits, '.', '_' and '-', and does not start with a
-// '.'. Kitva sends no other name, and each is a name of its own: rule 9 holds for two that differ in any byte, in
-// the case of a letter too, and no byte of a name is a pattern.
+// '.'. A segment is at most 100 bytes and a name, slashes included, at most 300. Kitva sends no other name, and
+// each is a name of its own: rule 9 holds for two that differ in any byte, in the last of 300 and in the case of a
+// letter too, and no byte of a name is a pattern.
 //
 // One store. Every request but Info's names, in store, the store Info answered when Kitva connected. A provider
 // whose store is another runs none of them, the reads too, and answers UNAVAILABLE.

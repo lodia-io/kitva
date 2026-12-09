@@ -12,6 +12,8 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   Its logs are the one its own prefix names, the probe's `<prefix>probe/<id>/`, and a branch's reads of its source's log up to `through`.
   A prefix is empty or ends in a slash.
   A key is segments joined by slashes, each one or more of the ASCII letters, the digits, `.`, `_` and `-`, none starting with a dot: Kitva sends no other name, each is a name of its own, in the case of a letter too, and no byte of one is a pattern.
+  A segment is at most 100 bytes and a name at most 300, `journal.MaxSegment` and `journal.MaxName`.
+  The directory journal writes an upper-case letter in two bytes and a filesystem holds a segment of 255, S3 holds a key of 1,024, and Kitva's longest name is a pin, 104 bytes past a prefix of 100; a length that is stated and tested is what CSI does for a volume's name, 128 bytes in [its specification](https://github.com/container-storage-interface/spec/blob/master/spec.md#size-limits) and a volume of that length in csi-sanity.
 - **The log is apart from the objects**, so that a journal lays entries out for its store: S3 and the directory keep an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own.
   Kitva names no object under `<log>log/` for any log it writes.
 - **A call has three outcomes.**
@@ -52,6 +54,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 | a provider of its own | `unix:///run/kitva/journal.sock?prefix=t1/` | |
 
   The prefix is empty or ends in a slash, and a prefix that does not is refused; so is one with a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-`, a name no journal is asked to hold.
+  A prefix longer than 100 bytes is refused too: `kitva fork` names a branch's whole prefix in one segment, its pin's, and without the bound `kitva run` waits for ever on a prefix its journal cannot hold.
   A URL is refused when it would reach the wrong journal: an unknown scheme; a path on `s3://`, `dynamodb://` or `mem://`, which would name a prefix that a reader may drop, so that `s3://tenants/t1/` and `s3://tenants/t2/` share one; a host or an empty path on `file://` and `unix://`, whose path is the directory or the socket; a parameter the scheme does not take; a repeated parameter; a query that cannot be read; a fragment, which can swallow the query; user information; an opaque URL; and `dynamodb://` without `bucket`.
   An `endpoint` names a store that is not AWS and is reached by path style.
   S3 Express needs no scheme of its own: the SDK routes a directory bucket by the `--x-s3` suffix of its name.
@@ -116,9 +119,10 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A key that names a directory names no object: its delete succeeds and leaves the directory, and nothing removes one.
   Before it answers from an absence it checks that the root is still the directory it opened, and answers not known when it is not.
 - **The kit** (`journal/journaltest`) checks any journal against the rules a client can see.
-  It has 17 checks, each a function that returns what failed: the outcomes of every call, a refusal settled by reading, a replace of a missing key, deletes and trims of what is absent that remove nothing else, tags that change, a listing complete past one page, as objects come and go and beside sibling directories, entries never in a listing, names that differ only in case, an object of 400 KiB, bodies of 8 MiB, calls cancelled midway on all eight calls, each write seen through a second client, and four races: many clients create one key and append one index, with one winner each; eight goroutines each raise a slot of one counter by replace until it ends exact; readers beside replaces see one write's bytes.
+  It has 18 checks, each a function that returns what failed: the outcomes of every call, a refusal settled by reading, a replace of a missing key, deletes and trims of what is absent that remove nothing else, tags that change, a listing complete past one page, as objects come and go and beside sibling directories, entries never in a listing, names that differ only in case, names of 300 bytes, an object of 400 KiB, bodies of 8 MiB, calls cancelled midway on all eight calls, each write seen through a second client, and four races: many clients create one key and append one index, with one winner each; eight goroutines each raise a slot of one counter by replace until it ends exact; readers beside replaces see one write's bytes.
   The histories of the races are checked by porcupine.
   Its names keep to the contract's alphabet and hold the two bytes of it a store most likely takes as a pattern, `_` for SQL's `LIKE` and `.` for a regular expression: it lists `a_c/` and `a.c/` beside `abc/`, deletes the absent `a_c` and `a.c` beside a live `abc` and `p` beside `pa`, trims `l_c/` and `l.c/` beside `lbc/`, and reads each of those five names absent.
+  Its longest names are two keys and two logs of 300 bytes whose last segment is 100, each pair alike but for its last byte, in upper case, so a store that cuts a name or a segment short, or folds case into more bytes than it holds, fails `names-of-300-bytes`.
   `journaltest.Run(t, open)` runs each check as a subtest in a provider's own tests; `journaltest.Test(ctx, prefix, open)` returns what each found, for a binary with no `testing.T`.
   `open` is called twice and gives two clients of one store, and every check that can runs across them.
   The kit writes only under `<prefix>journaltest/<random>/`, so it never touches a tenant's lock or log.
