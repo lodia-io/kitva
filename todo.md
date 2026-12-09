@@ -58,8 +58,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Providers and the kit
 
-- `remote.Dial` accepts an `Info` whose `store` is empty, which leaves the check of the store with nothing to tell two stores apart.
-  Whether to refuse it is open.
 - A server on the socket that speaks no gRPC at all reads as not known, so `kitva run` waits on it.
 - `List` over the socket is one message, so a listing past about 4 MiB, gRPC's default limit, is not known; Kitva lists small directories.
 - The reconnect backoff's cap of a second in `remote.Dial` has no test.

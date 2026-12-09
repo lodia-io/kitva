@@ -62,7 +62,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, and six more, `x1` to `x6`, of rules that the first tests missed, each fail a test under `-race`:
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, and 25 more, `y1` to `y24`, that passed every test until a review of the whole branch tried them, each fail a test under `-race`:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -98,6 +98,31 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | x4. A collection that goes on past a pin it cannot read | `TestACollectionThatCannotReadAPinDeletesNothing` |
 | x5. `Fork` taking a read that failed for the end of the log | `TestAForkThatCannotReadItsSourcesLogFails` |
 | x6. The probe taking a refusal that no call can answer as not known | `TestTheProbeFindsEachBrokenRule` |
+| y1. `Open` taking a read of `root` that is not known as no root | `TestABranchWhoseRootReadFailsOnceIsStillABranch` |
+| y2a. `Fork` taking a read of the source's lock that is not known as a floor of 0 | `TestAForkThatCannotReadItsSourcesLockFails` |
+| y2b. `Fork` going on when its pin was not written | `TestAForkWhosePinIsNotWrittenFails` |
+| y3. `Fork` creating the branch's root before its floor check | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkThatCannotReadItsSourcesLockFails` |
+| y4. The probe removing what it wrote only after a pass | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict` |
+| y5. `follow` reading 64 indexes at once | `TestAPollAtTheEndOfTheLogReadsOneIndex` |
+| y6a. `Fork` onto a prefix that holds a lock | `TestAForkOntoAPrefixThatHoldsALockFailsAndWritesNothing`, `TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing` |
+| y6b. `Fork` taking a read of the branch's lock that is not known as no lock | `TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing` |
+| y6c. `Fork` taking an empty prefix for the branch | `TestAForkToAnEmptyPrefixIsRefused` |
+| y7. The probe's cleanup without its bound | `TestTheProbeReturnsWithinTheLocksValidityOnceCancelledOnAJournalThatStopsAnswering` |
+| y10. The client taking a `NOT_FOUND` after a read's header as not found | `TestAReadWhoseBodyIsNotWholeIsNotKnown` |
+| y11. `Serve` returning before its handlers | `TestServeReturnsOnlyOnceEveryHandlerHasReturned` |
+| y12. The kit's `cancelled-calls` without its second pass | `TestEachBrokenJournalFailsItsCheck` |
+| y13. `remote.Test`'s cleanup without its bound | `TestTheStoreChecksCleanupEndsWithinItsBound` |
+| y14. `Dial` accepting a provider that names no store | `TestDialRefusesAProviderThatNamesNoStore` |
+| y15. The kit forgetting its sends whose answer was not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved`, `TestOutcomesPassesWhereItsDeletesAndTrimsNotKnownLandAfterItsNextCalls`, `TestSeenThroughTheOtherPassesWhereItsCreatesAndAppendsNotKnownLandAfterItsDeletes` |
+| y16. `kitva run` waiting on a provider that names no store | `TestAgainStopsAtOnceOnAnErrorNoWaitMends` |
+| y17. The kit writing a name outside the contract's | `TestTheKitSendsOnlyNamesOfTheContract` |
+| y18. The kit's listing taking no account of its sends not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved` |
+| y19. The kit's refused replace taking no account of its sends not known | `TestEachCheckPassesWhereEveryWriteNotKnownLandsRightAfterItsNameIsRemoved` |
+| y20. The directory journal listing without a check of its root | `TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown` |
+| y21. DynamoDB taking a body its bucket cannot give as not found | `TestABodyTheBucketCannotGiveIsNotKnown` |
+| y22. DynamoDB writing the item of a body whose create is not known | `TestABodyWhoseCreateIsNotKnownWritesNoItem` |
+| y23. `kitva run` returning the error of a wait that was stopped | `TestRunStoppedWhileItWaitsForItsJournalReturnsNil` |
+| y24. `Parse` taking a prefix with a name no journal is asked to hold | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
 
 ## Why
 
