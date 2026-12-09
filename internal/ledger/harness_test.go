@@ -16,8 +16,9 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"go.kitva.io/kitva/internal/bucket"
+	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
 type recorded struct {
@@ -61,8 +62,9 @@ func txn(rev int64) []*kitvapb.Record {
 }
 
 var (
-	errLost = errors.New("the answer was lost")
-	errCut  = errors.New("the bucket cannot be reached")
+	errLost  = errors.New("the answer was lost")
+	errCut   = errors.New("the journal cannot be reached")
+	errBlank = errors.New("the answer's tag is blanked")
 )
 
 type mode int
@@ -72,6 +74,7 @@ const (
 	strand
 	lose
 	fail
+	blank
 )
 
 type plan struct {
@@ -121,7 +124,7 @@ func (p *plan) land() error {
 }
 
 type wire struct {
-	bucket.Bucket
+	journal.Journal
 	mu    sync.Mutex
 	plans []*plan
 }
@@ -198,6 +201,11 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 		case <-ctx.Done():
 		}
 		return errLost
+	case blank:
+		if err := call(); err != nil {
+			return err
+		}
+		return errBlank
 	default:
 		return errCut
 	}
@@ -206,34 +214,43 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 func (w *wire) Get(ctx context.Context, key string) (data []byte, tag string, err error) {
 	err = w.through(ctx, "get", key, func() error {
 		var e error
-		data, tag, e = w.Bucket.Get(ctx, key)
+		data, tag, e = w.Journal.Get(ctx, key)
 		return e
 	}, func() {})
+	if errors.Is(err, errBlank) {
+		return data, "", nil
+	}
 	return data, tag, err
 }
 
-func (w *wire) PutIfAbsent(ctx context.Context, key string, data []byte) (tag string, err error) {
+func (w *wire) Create(ctx context.Context, key string, data []byte) (tag string, err error) {
 	err = w.through(ctx, "create", key, func() error {
 		var e error
-		tag, e = w.Bucket.PutIfAbsent(ctx, key, data)
+		tag, e = w.Journal.Create(ctx, key, data)
 		return e
-	}, func() { _, _ = w.Bucket.PutIfAbsent(context.Background(), key, data) })
+	}, func() { _, _ = w.Journal.Create(context.Background(), key, data) })
+	if errors.Is(err, errBlank) {
+		return "", nil
+	}
 	return tag, err
 }
 
-func (w *wire) PutIfMatch(ctx context.Context, key string, data []byte, old string) (tag string, err error) {
+func (w *wire) Replace(ctx context.Context, key string, data []byte, old string) (tag string, err error) {
 	err = w.through(ctx, "replace", key, func() error {
 		var e error
-		tag, e = w.Bucket.PutIfMatch(ctx, key, data, old)
+		tag, e = w.Journal.Replace(ctx, key, data, old)
 		return e
-	}, func() { _, _ = w.Bucket.PutIfMatch(context.Background(), key, data, old) })
+	}, func() { _, _ = w.Journal.Replace(context.Background(), key, data, old) })
+	if errors.Is(err, errBlank) {
+		return "", nil
+	}
 	return tag, err
 }
 
-func (w *wire) List(ctx context.Context, prefix, after string) (keys []string, err error) {
-	err = w.through(ctx, "list", prefix, func() error {
+func (w *wire) List(ctx context.Context, dir string) (keys []string, err error) {
+	err = w.through(ctx, "list", dir, func() error {
 		var e error
-		keys, e = w.Bucket.List(ctx, prefix, after)
+		keys, e = w.Journal.List(ctx, dir)
 		return e
 	}, func() {})
 	return keys, err
@@ -241,35 +258,60 @@ func (w *wire) List(ctx context.Context, prefix, after string) (keys []string, e
 
 func (w *wire) Delete(ctx context.Context, keys ...string) error {
 	return w.through(ctx, "delete", strings.Join(keys, ","), func() error {
-		return w.Bucket.Delete(ctx, keys...)
-	}, func() { _ = w.Bucket.Delete(context.Background(), keys...) })
+		return w.Journal.Delete(ctx, keys...)
+	}, func() { _ = w.Journal.Delete(context.Background(), keys...) })
+}
+
+func (w *wire) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	return w.through(ctx, "append", key(log, "log", index), func() error {
+		return w.Journal.Append(ctx, log, index, data)
+	}, func() { _ = w.Journal.Append(context.Background(), log, index, data) })
+}
+
+func (w *wire) Read(ctx context.Context, log string, index uint64) (data []byte, err error) {
+	err = w.through(ctx, "read", key(log, "log", index), func() error {
+		var e error
+		data, e = w.Journal.Read(ctx, log, index)
+		return e
+	}, func() {})
+	return data, err
+}
+
+func (w *wire) Trim(ctx context.Context, log string, indexes ...uint64) error {
+	keys := make([]string, len(indexes))
+	for i, n := range indexes {
+		keys[i] = key(log, "log", n)
+	}
+	return w.through(ctx, "trim", strings.Join(keys, ","), func() error {
+		return w.Journal.Trim(ctx, log, indexes...)
+	}, func() { _ = w.Journal.Trim(context.Background(), log, indexes...) })
 }
 
 type shared struct {
-	*bucket.Memory
+	*mem.Journal
 	mu     sync.Mutex
 	broken []string
-	landed func(op, key string)
+	landed func(mem.Call)
 }
 
 func newShared() *shared {
-	s := &shared{Memory: bucket.NewMemory()}
+	s := &shared{Journal: mem.New()}
 	s.Before, s.After = s.check, s.after
 	return s
 }
 
-func (s *shared) onLanded(f func(op, key string)) {
+func (s *shared) onLanded(f func(mem.Call)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.landed = f
 }
 
-func (s *shared) after(op, key string) error {
+func (s *shared) after(c mem.Call) error {
 	s.mu.Lock()
 	f := s.landed
 	s.mu.Unlock()
 	if f != nil {
-		f(op, key)
+		f(c)
 	}
 	return nil
 }
@@ -288,29 +330,34 @@ func (s *shared) lockOf(prefix string) *kitvapb.Lock {
 	return lock
 }
 
-func (s *shared) check(op, keys string) error {
-	if op != "delete" {
-		return nil
-	}
-	for k := range strings.SplitSeq(keys, ",") {
-		if parent, _, ok := strings.CutLast(k, "pins/"); ok {
-			s.checkPin(parent, k)
-			continue
+func (s *shared) check(c mem.Call) error {
+	switch c.Op {
+	case "replace":
+		if c.Tag == "" {
+			s.breaks("%s replaced under an empty tag", c.Keys[0])
 		}
-		prefix, _, ok := strings.CutLast(k, "log/")
-		if !ok {
-			continue
+	case "delete":
+		for _, k := range c.Keys {
+			if parent, _, ok := strings.CutLast(k, "pins/"); ok {
+				s.checkPin(parent, k)
+			}
 		}
-		n, _ := index(k)
-		if floor := s.lockOf(prefix).Floor; n > floor {
-			s.breaks("%s deleted while %slock carries floor %d", k, prefix, floor)
+	case "trim":
+		if strings.Contains(c.Log, "probe/") {
+			return nil
+		}
+		floor := s.lockOf(c.Log).Floor
+		for _, n := range c.Indexes {
+			if n > floor {
+				s.breaks("%s trimmed while %slock carries floor %d", key(c.Log, "log", n), c.Log, floor)
+			}
 		}
 	}
 	return nil
 }
 
 func (s *shared) checkPin(parent, pin string) {
-	keys, _ := s.List(context.Background(), "", "")
+	keys, _ := s.List(context.Background(), "")
 	for _, k := range keys {
 		child, ok := strings.CutSuffix(k, "root")
 		if !ok || pinKey(parent, child) != pin {
@@ -353,8 +400,8 @@ func (h *harness) open() (*Ledger, *wire) {
 
 func (h *harness) openAt(prefix string) (*Ledger, *wire) {
 	h.t.Helper()
-	w := &wire{Bucket: h.mem}
-	l, err := Open(h.ctx, Config{Bucket: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	w := &wire{Journal: h.mem}
+	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -382,12 +429,12 @@ func (h *harness) close() {
 	h.mem.mu.Lock()
 	defer h.mem.mu.Unlock()
 	if len(h.mem.broken) > 0 {
-		h.t.Errorf("deletes below no floor: %v", h.mem.broken)
+		h.t.Errorf("broken: %v", h.mem.broken)
 	}
 }
 
-func (h *harness) list(prefix string) []string {
-	keys, _ := h.mem.List(context.Background(), prefix, "")
+func (h *harness) list(dir string) []string {
+	keys, _ := list(context.Background(), h.mem, dir)
 	return keys
 }
 
@@ -410,7 +457,7 @@ func (h *harness) sourceUpToA() *Ledger {
 
 func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {
 	h.t.Helper()
-	held := bw.on("create", key("t/", "log", 3), strand, meanwhile(func() { h.must(a.Append(h.ctx, txn(3))) }))
+	held := bw.on("append", key("t/", "log", 3), strand, meanwhile(func() { h.must(a.Append(h.ctx, txn(3))) }))
 	h.must(b.Begin(h.ctx, &recorded{}))
 	if b.Loaded() != 4 {
 		h.t.Fatalf("B's term start is at %d, want 4", b.Loaded())

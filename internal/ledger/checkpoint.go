@@ -14,8 +14,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"go.kitva.io/kitva/internal/bucket"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
 // SinceCheckpoint returns how many segments and bytes of log a start would replay now.
@@ -52,7 +52,7 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 			return err
 		}
 	}
-	if _, err := l.Bucket.PutIfAbsent(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes()); err != nil && !errors.Is(err, bucket.ErrPrecondition) {
+	if _, err := l.Journal.Create(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes()); err != nil && !errors.Is(err, journal.ErrRefused) {
 		return err
 	}
 	l.mu.Lock()
@@ -70,12 +70,12 @@ var (
 	errStopped   = errors.New("ledger: the lock is no longer renewed")
 )
 
-// Collect deletes what no start needs any more: all but the two newest checkpoints, and the log up to the older of
-// them, except what a branch has pinned and the terms' first segments. It deletes only once the lock carries a
-// floor at or above what it deletes, so it waits for a renewal unless the lock carries it already; a branch that
-// has a checkpoint of its own raises its floor to through the same way before it deletes the pin at its key in the
-// source, which a branch whose name flattens alike shares. One collection runs at a time; while it waits for a
-// renewal, it returns once the ledger is fenced or stopped or ctx ends.
+// Collect deletes what no start needs any more: all but the two newest checkpoints, and trims the log up to the
+// older of them, except what a branch has pinned and the terms' first segments. It deletes and trims only once the
+// lock carries a floor at or above what it trims, so it waits for a renewal unless the lock carries it already; a
+// branch that has a checkpoint of its own raises its floor to through the same way before it deletes the pin at its
+// key in the source, which a branch whose name flattens alike shares. One collection runs at a time; while it waits
+// for a renewal, it returns once the ledger is fenced or stopped or ctx ends.
 func (l *Ledger) Collect(ctx context.Context) error {
 	l.mu.Lock()
 	begun := l.done != nil
@@ -85,7 +85,7 @@ func (l *Ledger) Collect(ctx context.Context) error {
 	}
 	l.collecting.Lock()
 	defer l.collecting.Unlock()
-	checkpoints, err := l.Bucket.List(ctx, l.Prefix+"checkpoint/", "")
+	checkpoints, err := list(ctx, l.Journal, l.Prefix+"checkpoint/")
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (l *Ledger) Collect(ctx context.Context) error {
 		if err := l.raise(ctx, l.root.Through); err != nil {
 			return err
 		}
-		if err := l.Bucket.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
+		if err := l.Journal.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
 			return err
 		}
 	}
@@ -125,6 +125,10 @@ func (l *Ledger) raise(ctx context.Context, floor uint64) error {
 	}
 }
 
+// collect trims the log from where collections finished up to the older of the two newest checkpoints, lowered to
+// the lowest pinned one, in ascending batches, and moves collected past each batch that was wholly trimmed, so a
+// collection cut short goes on from there. No log is listed: the collector has restored or followed every index it
+// trims, so it knows each term start among them.
 func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 	if len(checkpoints) < 2 {
 		return nil
@@ -134,12 +138,12 @@ func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 		return err
 	}
 	pinned := map[uint64]bool{}
-	pins, err := l.Bucket.List(ctx, l.Prefix+"pins/", "")
+	pins, err := list(ctx, l.Journal, l.Prefix+"pins/")
 	if err != nil {
 		return err
 	}
 	for _, k := range pins {
-		data, _, err := l.Bucket.Get(ctx, k)
+		data, _, err := l.Journal.Get(ctx, k)
 		if err != nil {
 			return err
 		}
@@ -156,32 +160,38 @@ func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 			drop = append(drop, k)
 		}
 	}
-	segments, err := l.Bucket.List(ctx, l.Prefix+"log/", "")
-	if err != nil {
-		return err
-	}
-	l.mu.Lock()
-	for _, k := range segments {
-		n, _ := index(k)
-		if n > floor {
-			break
-		}
-		if !l.starts[n] {
-			drop = append(drop, k)
-		}
-	}
-	l.mu.Unlock()
-	if len(drop) == 0 {
-		return nil
-	}
-	l.Log.InfoContext(ctx, "collecting", "objects", len(drop), "log floor", floor)
-	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
-	for len(drop) > 0 {
-		n := min(len(drop), 100)
-		if err := l.Bucket.Delete(ctx, drop[:n]...); err != nil {
+	if len(drop) > 0 {
+		if err := l.Journal.Delete(ctx, drop...); err != nil {
 			return err
 		}
-		drop = drop[n:]
+	}
+	l.mu.Lock()
+	from := l.collected
+	l.mu.Unlock()
+	if floor <= from {
+		return nil
+	}
+	l.Log.InfoContext(ctx, "collecting", "checkpoints", len(drop), "log from", from, "log floor", floor)
+	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
+	for lo := from; lo < floor; {
+		hi := min(lo+100, floor)
+		var trim []uint64
+		l.mu.Lock()
+		for n := lo + 1; n <= hi; n++ {
+			if !l.starts[n] {
+				trim = append(trim, n)
+			}
+		}
+		l.mu.Unlock()
+		if len(trim) > 0 {
+			if err := l.Journal.Trim(ctx, l.Prefix, trim...); err != nil {
+				return err
+			}
+		}
+		l.mu.Lock()
+		l.collected = hi
+		l.mu.Unlock()
+		lo = hi
 	}
 	return nil
 }

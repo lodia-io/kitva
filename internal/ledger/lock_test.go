@@ -37,7 +37,7 @@ func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 		mine := w.lock.Floor
 		w.mu.Unlock()
 		inBucket := h.mem.lockOf("t/").Floor
-		t.Logf("the collection: %v; the floor the writer counts on %d, the bucket's %d; log %v", err, mine, inBucket, h.list("t/log/"))
+		t.Logf("the collection: %v; the floor the writer counts on %d, the bucket's %d; log %v", err, mine, inBucket, h.mem.Indexes("t/"))
 		select {
 		case <-w.Lost():
 			t.Errorf("the writer fenced itself")
@@ -62,7 +62,7 @@ func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
 		s, sw := h.open()
 		state := &recorded{}
 		h.must(s.Load(h.ctx, state))
-		pass := sw.on("list", "t/log/", hold)
+		pass := sw.on("read", key("t/", "log", 3), hold)
 		taken := h.acquire(s, state)
 		<-pass.reached
 
@@ -76,7 +76,7 @@ func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
 		h.must(c.Begin(h.ctx, &recorded{}))
 		c.Abandon()
 		h.must(held.land())
-		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.lockOf("t/"), h.list("t/log/"))
+		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.lockOf("t/"), h.mem.Indexes("t/"))
 
 		pass.open()
 		h.must(<-taken)
@@ -135,6 +135,100 @@ func TestTheValidityOfBeginsRenewalCountsFromItsFirstSend(t *testing.T) {
 		t.Logf("Begin's renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
 		if w.Valid() {
 			t.Errorf("the holder still counts its lock valid after the standby took it")
+		}
+	})
+}
+
+func TestAnEmptyTagFromATakeIsNotKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		h.sourceUpToA()
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		blanked := sw.on("replace", "t/lock", blank)
+		h.must(<-h.acquire(s, state))
+		h.must(s.Begin(h.ctx, state))
+		time.Sleep(3 * s.Renew)
+		t.Logf("S took the lock after a take answered with an empty tag: %v; the lock %v", s.Valid(), h.mem.lockOf("t/"))
+		select {
+		case <-blanked.reached:
+		default:
+			t.Fatalf("no take was answered with an empty tag")
+		}
+		select {
+		case <-s.Lost():
+			t.Errorf("S fenced itself")
+		default:
+		}
+	})
+}
+
+func TestAnEmptyTagFromARenewalIsNotKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		blanked := ww.on("replace", "t/lock", blank)
+		<-blanked.reached
+		time.Sleep(3 * w.Renew)
+		select {
+		case <-w.Lost():
+			t.Errorf("the writer fenced itself after a renewal answered with an empty tag")
+		default:
+		}
+		if !w.Valid() {
+			t.Errorf("the writer's lock lapsed after a renewal answered with an empty tag")
+		}
+	})
+}
+
+func TestAnEmptyTagFromTheReadThatSettlesARenewalIsNotKnown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		ww.on("replace", "t/lock", lose).open()
+		blanked := ww.on("get", "t/lock", blank)
+		<-blanked.reached
+		time.Sleep(3 * w.Renew)
+		select {
+		case <-w.Lost():
+			t.Errorf("the writer fenced itself after the read that settles a renewal answered with an empty tag")
+		default:
+		}
+		if !w.Valid() {
+			t.Errorf("the writer's lock lapsed after the read that settles a renewal answered with an empty tag")
+		}
+	})
+}
+
+func TestAnEmptyTagFromAStandbysReadOfTheLockTakesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, _ := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		created := sw.on("create", "t/lock", fail)
+		blanked := sw.on("get", "t/lock", blank)
+		taken := h.acquire(s, state)
+		<-blanked.reached
+		time.Sleep(s.TTL / 4)
+		w.Release(h.ctx)
+		h.must(<-taken)
+		select {
+		case <-created.reached:
+			t.Errorf("S created the lock W held after its read of the lock answered with an empty tag")
+		default:
 		}
 	})
 }

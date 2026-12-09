@@ -5,3 +5,8 @@ plugins:
     opt:
       - module=go.kitva.io/kitva
       - Metcd/api/mvccpb/kv.proto=go.etcd.io/etcd/api/v3/mvccpb
+  - local: ["go", "tool", "protoc-gen-go-grpc"]
+    out: .
+    opt:
+      - module=go.kitva.io/kitva
+      - Metcd/api/mvccpb/kv.proto=go.etcd.io/etcd/api/v3/mvccpb

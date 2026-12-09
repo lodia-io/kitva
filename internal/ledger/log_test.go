@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 )
@@ -16,7 +18,7 @@ func TestASuccessorPausedInBeginDoesNotServe(t *testing.T) {
 		w1w.on("replace", "t/lock", hold, every)
 
 		w2, w2w := h.open()
-		paused := w2w.on("create", key("t/", "log", 3), hold)
+		paused := w2w.on("append", key("t/", "log", 3), hold)
 		begun := make(chan error, 1)
 		go func() {
 			if err := w2.Acquire(h.ctx, func() {}); err != nil {
@@ -35,7 +37,7 @@ func TestASuccessorPausedInBeginDoesNotServe(t *testing.T) {
 		h.checkpoint(w3, w3.Loaded(), 4)
 		h.must(w3.Append(h.ctx, txn(5)))
 		h.checkpoint(w3, w3.Loaded(), 5)
-		t.Logf("W3 took the lock from W2 and collected: log %v", h.list("t/log/"))
+		t.Logf("W3 took the lock from W2 and collected: log %v", h.mem.Indexes("t/"))
 
 		paused.open()
 		err := <-begun
@@ -57,7 +59,7 @@ func TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe(t *testing.T) {
 		w1w.on("replace", "t/lock", hold, every)
 
 		w2, w2w := h.open()
-		paused := w2w.on("create", key("t/", "log", 3), hold)
+		paused := w2w.on("append", key("t/", "log", 3), hold)
 		begun := make(chan error, 1)
 		go func() {
 			if err := w2.Acquire(h.ctx, func() {}); err != nil {
@@ -76,7 +78,7 @@ func TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe(t *testing.T) {
 		h.checkpoint(w3, w3.Loaded(), 4)
 		h.must(w3.Append(h.ctx, txn(5)))
 		h.checkpoint(w3, w3.Loaded(), 5)
-		t.Logf("W3 took the lock from W2 and collected: log %v", h.list("t/log/"))
+		t.Logf("W3 took the lock from W2 and collected: log %v", h.mem.Indexes("t/"))
 
 		w2w.on("replace", "t/lock", fail)
 		paused.open()
@@ -98,7 +100,7 @@ func TestAStandbyRestoresPastARefillInItsLastPass(t *testing.T) {
 		s, sw := h.open()
 		state := &recorded{}
 		h.must(s.Load(h.ctx, state))
-		pass := sw.on("list", "t/log/", hold)
+		pass := sw.on("read", key("t/", "log", 3), hold)
 		taken := h.acquire(s, state)
 		<-pass.reached
 
@@ -129,7 +131,7 @@ func TestAStandbyRestoresPastARefillInItsFirstLoad(t *testing.T) {
 
 		s, sw := h.open()
 		state := &recorded{}
-		pass := sw.on("list", "t/log/", hold)
+		pass := sw.on("read", key("t/", "log", 3), hold)
 		first := make(chan error, 1)
 		go func() { first <- s.Load(h.ctx, state) }()
 		<-pass.reached
@@ -151,6 +153,14 @@ func TestAStandbyRestoresPastARefillInItsFirstLoad(t *testing.T) {
 }
 
 func TestAStandbyRestoresPastARefillBeforeAFailedRead(t *testing.T) {
+	standbyRestoresPastARefillBeforeARead(t, fail)
+}
+
+func TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag(t *testing.T) {
+	standbyRestoresPastARefillBeforeARead(t, blank)
+}
+
+func standbyRestoresPastARefillBeforeARead(t *testing.T, m mode) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -160,7 +170,7 @@ func TestAStandbyRestoresPastARefillBeforeAFailedRead(t *testing.T) {
 		s, sw := h.open()
 		state := &recorded{}
 		h.must(s.Load(h.ctx, state))
-		pass := sw.on("list", "t/log/", hold)
+		pass := sw.on("read", key("t/", "log", 3), hold)
 		taken := h.acquire(s, state)
 		<-pass.reached
 
@@ -170,7 +180,7 @@ func TestAStandbyRestoresPastARefillBeforeAFailedRead(t *testing.T) {
 		h.checkpoint(b, 5, 4)
 		h.must(held.land())
 		b.Release(h.ctx)
-		sw.on("get", "t/lock", fail)
+		sw.on("get", "t/lock", m)
 		pass.open()
 		h.must(<-taken)
 		h.must(s.Begin(h.ctx, state))
@@ -193,7 +203,7 @@ func TestAStandbyWhoseNextIndexWasCollectedRestores(t *testing.T) {
 		s, sw := h.open()
 		state := &recorded{}
 		h.must(s.Load(h.ctx, state))
-		pass := sw.on("list", "t/log/", hold)
+		pass := sw.on("read", key("t/", "log", 4), hold)
 		taken := h.acquire(s, state)
 		<-pass.reached
 
@@ -280,9 +290,186 @@ func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
 		h.must(<-taken)
 		atTake := s.Loaded()
 		err := s.Begin(h.ctx, state)
-		t.Logf("floor %d; S took the lock at %d; Begin: %v; its term start at %d: %s; log %v", floor, atTake, err, s.Loaded(), state, h.list("t/log/"))
+		t.Logf("floor %d; S took the lock at %d; Begin: %v; its term start at %d: %s; log %v", floor, atTake, err, s.Loaded(), state, h.mem.Indexes("t/"))
 		if err != nil {
 			t.Errorf("S cannot begin after a take right after a refused one, its load stopped at a gap below the floor: %v", err)
+		}
+		if !state.has(3) {
+			t.Errorf("S serves without revision 3: its load stopped at a gap below the floor and Begin did not restore")
+		}
+		if s.Loaded() <= floor {
+			t.Errorf("S created its term start at %d, at or below the floor %d", s.Loaded(), floor)
+		}
+	})
+}
+
+func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+
+		x1, _ := h.openAt("x/")
+		h.must(x1.Load(h.ctx, &recorded{}))
+		h.must(x1.Acquire(h.ctx, func() {}))
+		h.must(x1.Begin(h.ctx, &recorded{}))
+		h.must(x1.Append(h.ctx, txn(10)))
+		x1.Release(h.ctx)
+
+		s, sw := h.openAt("x/")
+		state := &recorded{}
+		cut := sw.on("read", key("t/", "log", 3), hold)
+		sctx, cancel := context.WithCancel(h.ctx)
+		first := make(chan error, 1)
+		go func() { first <- s.Load(sctx, state) }()
+		<-cut.reached
+		cancel()
+		t.Logf("S's first Load, cut short: %v; S at %d", <-first, s.Loaded())
+		take := sw.on("replace", "x/lock", hold)
+		taken := h.acquire(s, state)
+		<-take.reached
+
+		x2, _ := h.openAt("x/")
+		h.must(x2.Load(h.ctx, &recorded{}))
+		h.must(x2.Acquire(h.ctx, func() {}))
+		h.must(x2.Begin(h.ctx, &recorded{}))
+		h.must(x2.Append(h.ctx, txn(11)))
+		h.checkpoint(x2, x2.Loaded(), 11)
+		h.checkpoint(a, 3, 3)
+		h.must(a.Append(h.ctx, txn(4)))
+		h.checkpoint(a, 4, 4)
+		x2.Release(h.ctx)
+		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.lockOf("x/"), h.mem.Indexes("t/"))
+
+		take.open()
+		h.must(<-taken)
+		atTake := s.Loaded()
+		err = s.Begin(h.ctx, state)
+		t.Logf("S took the lock at %d; Begin: %v; its term start at %d: %s", atTake, err, s.Loaded(), state)
+		if err != nil || !state.has(11) {
+			t.Errorf("S cannot begin on the branch after a take right after a refused one, its load below through: %v, %s", err, state)
+		}
+	})
+}
+
+func TestALoadStopsAtAHoleBelowTheFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w1, _ := h.open()
+		h.must(w1.Acquire(h.ctx, func() {}))
+		h.must(w1.Begin(h.ctx, &recorded{}))
+		h.must(w1.Append(h.ctx, txn(2)))
+		s, _ := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		w1.Release(h.ctx)
+
+		w2, _ := h.open()
+		h.must(w2.Acquire(h.ctx, func() {}))
+		h.must(w2.Begin(h.ctx, &recorded{}))
+		h.must(w2.Append(h.ctx, txn(3)))
+		h.checkpoint(w2, 4, 3)
+		h.must(w2.Append(h.ctx, txn(4)))
+		h.checkpoint(w2, 5, 4)
+		h.must(s.Load(h.ctx, state))
+		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor, s.Loaded(), state)
+		if s.Loaded() != 3 || state.has(4) {
+			t.Errorf("S read past the hole at 4: at %d, %s", s.Loaded(), state)
+		}
+	})
+}
+
+func TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w1, _ := h.open()
+		h.must(w1.Acquire(h.ctx, func() {}))
+		h.must(w1.Begin(h.ctx, &recorded{}))
+		h.must(w1.Append(h.ctx, txn(2)))
+		h.must(w1.Append(h.ctx, txn(3)))
+		w2, w2w := h.open()
+		state := &recorded{}
+		h.must(w2.Load(h.ctx, state))
+		h.must(w1.Append(h.ctx, txn(4)))
+		h.must(w1.Append(h.ctx, txn(5)))
+		w1.Release(h.ctx)
+		h.must(w2.Acquire(h.ctx, func() {}))
+		paused := w2w.on("read", key("t/", "log", 4), hold)
+		begun := make(chan error, 1)
+		go func() { begun <- w2.Begin(h.ctx, state) }()
+		<-paused.reached
+
+		w3, _ := h.open()
+		h.must(w3.Acquire(h.ctx, func() {}))
+		h.must(w3.Begin(h.ctx, &recorded{}))
+		h.must(w3.Append(h.ctx, txn(6)))
+		h.checkpoint(w3, 7, 6)
+		h.must(w3.Append(h.ctx, txn(7)))
+		h.checkpoint(w3, 8, 7)
+		t.Logf("W3 took the lock from W2, began at 6 and collected: log %v", h.mem.Indexes("t/"))
+
+		paused.open()
+		err := <-begun
+		t.Logf("W2's Begin once its read of 4 answered absent: %v; its term start at %d", err, w2.Loaded())
+		if err == nil {
+			t.Errorf("W2 serves after its term start landed at %d, which W3 collected; its next write: %v", w2.Loaded(), w2.Append(h.ctx, txn(6)))
+		}
+	})
+}
+
+func TestAPollAtTheEndOfTheLogReadsOneIndex(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, _ := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		s, sw := h.open()
+		state := &recorded{}
+		var reads atomic.Int64
+		sw.on("read", "t/log/*", hold, every, meanwhile(func() { reads.Add(1) })).open()
+		for k := range 4 {
+			for range k {
+				h.must(w.Append(h.ctx, txn(int64(w.Loaded())+1)))
+			}
+			h.must(s.Load(h.ctx, state))
+			reads.Store(0)
+			h.must(s.Load(h.ctx, state))
+			t.Logf("a poll after %d new segments were loaded: %d reads of the log; S at %d", k, reads.Load(), s.Loaded())
+			if n := reads.Load(); n != 1 || s.Loaded() != w.Loaded() {
+				t.Errorf("a poll at the log's end, at %d of %d, read %d indexes, want 1", s.Loaded(), w.Loaded(), n)
+			}
+		}
+	})
+}
+
+func TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		ww.on("append", key("t/", "log", 2), lose).open()
+		err := w.Append(h.ctx, txn(2))
+		fenced := false
+		select {
+		case <-w.Lost():
+			fenced = true
+		default:
+		}
+		t.Logf("W's append at 2, its answer lost after it landed: %v; fenced %v; W at %d; the log %v", err, fenced, w.Loaded(), h.mem.Indexes("t/"))
+		if err != nil || fenced || w.Loaded() != 2 {
+			t.Errorf("W took its own segment at 2 for another writer's: Append %v, fenced %v, at %d", err, fenced, w.Loaded())
 		}
 	})
 }

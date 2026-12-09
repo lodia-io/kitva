@@ -28,7 +28,7 @@ Built; `internal/server/watch.go` and `internal/mvcc` hold it.
   It takes a progress notification's revision as "every event up to here has been sent" ([watcher.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go)), and an event that is not a creation must carry `prev_kv` or the watch ends with an error ([event.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/event.go)).
   kine can send a progress notification before the events of its revision, and the API server's cache then drops them for good ([kine#731](https://github.com/k3s-io/kine/issues/731)), whose cause is, in the issue's words, "several layers of buffered channels between the actual backend poll loop, and the GRPC watch server".
   One queue per stream, filled in one place, has no such layers.
-- **Nothing polls**: a write is one conditional create, and a watch is fed from the commit itself.
+- **Nothing polls**: a write is one conditional append, and a watch is fed from the commit itself.
 - **A read or a watch behind the compacted revision must fail with etcd's own error**, which becomes HTTP 410 ([errors.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/errors.go)).
 
 ## Rejected

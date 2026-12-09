@@ -1,20 +1,25 @@
-# Kitva is proved against etcd itself, with a bucket that fails on command, and by breaking it
+# Kitva is proved against etcd itself, with a journal that fails on command, and by breaking it
 
 Decided 2026-12-07, changed 2026-12-08.
-The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.go`; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
+The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
 
 - **The same answers as etcd.**
   1,800 random operations, among them puts, transactions with six kinds of compare, range deletes, ranges at old revisions with limits, leases and compactions, go to an embedded etcd 3.7.0 and to Kitva; every answer and the whole watch stream with `prev_kv` must be equal, revision for revision.
   Kitva implements `Txn`, `Range` and `Watch` as etcd defines them and does not match the shapes `kube-apiserver` sends today.
-- **A bucket in memory with S3's conditional semantics**, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
-  Among the tests: a kill at every call to the bucket, from the node's start through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
+- **A journal in memory with S3's conditional semantics**, `internal/journals/mem`, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
+  Among the tests: a kill at every call to the journal, from the node's start through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
 - **The ledger's interleavings in `testing/synctest` bubbles.**
-  A wrapper of the bucket holds one ledger's call by operation and key, strands it to land later, or lets it land and loses its answer, while other ledgers run; the shared bucket checks on every delete that the lock's floor covers each segment, and a branch's floor `through` when its pin goes.
-  Each case of a writer replaced mid-call is a test: a create that lands after a collection, a collection by a writer that was replaced, a renewal held or lost while the floor rises, a successor paused in `Begin`, a standby that read a segment put back below the floor, and a branch read while its source collects.
+  A wrapper of the journal holds one ledger's call by operation and key, strands it to land later, or lets it land and loses its answer, while other ledgers run; the shared journal checks on every trim that the lock's floor covers each segment, and on every delete of a pin that a branch's floor is at `through`.
+  The trim's check skips the probe's own log, which has no lock.
+  Each case of a writer replaced mid-call is a test: an append that lands after a collection, a collection by a writer that was replaced, a renewal held or lost while the floor rises, a successor paused in `Begin`, a standby that read a segment put back below the floor, and a branch read while its source collects.
 - **Linearizability across takeovers.**
   Six clients read and compare-and-set one key through five takeovers (two kills, two writers frozen and woken, one stop in order); porcupine checks the history, with unanswered operations allowed either outcome.
+- **The conformance kit on every journal** ([journals](journals.md)): `journaltest.Run` checks a journal against the rules a client can see, and runs in `TestTheKitPassesOnTheMemoryJournal`, `TestTheKitPassesOnADirectory`, `TestTheKitPassesOnTwoClientsOfAStoreThatAnswersAConcurrentReplace409` and `TestTheKitPassesOnTwoClientsOfTheFakeAndLeavesTheTableEmpty` (the S3 and DynamoDB journals on fakes of their stores), and `TestTheKitPassesOverASocketWithTwoClientsOfOneStore`; `TestTheKitPassesOnTheJournalOfTheEnvironment` runs it on the journal `KITVA_TEST_JOURNAL` names.
+  The kit's own tests break a journal in one way per row and require the check the row names to fail with the rule the row names (`TestEachBrokenJournalFailsItsCheck`), and require every check to have a row (`TestEveryCheckHasARow`).
+  The S3 fake answers 409 to an `If-Match` write while another of its key is in flight, as `PutObject` documents, and the kit's counter race passes on it; the DynamoDB fake refuses a read that is not consistent and an item over 409,600 bytes, and pages a query two items at a time.
+- **The probe at every start**, tested in `internal/ledger/probe_test.go` against a journal broken in each rule it checks, and against one whose own late writes explain an answer, which must pass or give no verdict and never a broken rule.
 - **Mutants.**
   Each property that carries safety is checked by breaking the code, one line at a time, and the break must fail a test: no term segment, a held lock taken at once, reads outside the lock's window, an answer before the upload, a renewal that writes the same bytes, a taken index ignored, a collection past the checkpoint, a replay without `prev_kv`, a progress answer one revision ahead, a lease's keys deleted in another order.
   A mutant that survives is named, not ignored.
@@ -23,44 +28,192 @@ The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.g
 
 | Mutant | The tests it fails |
 | --- | --- |
-| 1. A collected term start | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept` |
+| 1. A collected term start | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestALoadStopsAtAHoleBelowTheFloor`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept` |
 | 2a. A header without the term starts: not written | `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
 | 2b. A header without the term starts: not read by `restore` | `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
 | 2c. A header without the term starts: the one at its own index | `TestATermStartAtTheCheckpointsIndexIsKept` |
 | 3a. No term start noted by `Load` | `TestATermStartLearnedByFollowingIsKept` |
-| 3b. No term start noted by `Begin` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
-| 4. A delete before its renewal | `TestABranchKeepsItsPinUntilItHasACheckpoint`, `TestABranchStandbyRestoresPastARefillInItsSource`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCollectorDeletesNothing`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 3b. No term start noted by `Begin` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestALoadStopsAtAHoleBelowTheFloor`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader` |
+| 4. A delete before its renewal | `TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe`, `TestABranchKeepsItsPinUntilItHasACheckpoint`, `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestALoadStopsAtAHoleBelowTheFloor`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCollectorDeletesNothing`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 5. `collect` going on after any renewal that succeeds once it raised the floor | `TestACollectionWaitsForARenewalAskedAfterItsFloor`, `TestARenewalLostWhileTheFloorRisesKeepsTheFloor` |
 | 6. A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 7. A retry that is not byte for byte | `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
-| 8a. A write of the lock that drops the floor: in `Acquire` | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 8a. A write of the lock that drops the floor: in `Acquire` | `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 8b. A write of the lock that drops the floor: in a renewal | `TestEveryWriteOfTheLockCarriesTheFloor` |
-| 8c. A write of the lock that drops the floor: in `Release` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 8c. A write of the lock that drops the floor: in `Release` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestEveryWriteOfTheLockCarriesTheFloor` |
 | 9. The pins listed before the renewal | `TestAForkRightAfterThePinsAreListedFails` |
-| 10. A branch that deletes its pin before it raises its floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
-| 11. `Begin` serving before its renewal | `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe` |
+| 10. A branch that deletes its pin before it raises its floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin` |
+| 11. `Begin` serving before its renewal | `TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe`, `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe` |
 | 11b. `Begin` serving after a renewal whose answer is not known | `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
-| 12. A pass kept below the floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestEveryWriteOfTheLockCarriesTheFloor` |
-| 13. A check that covers only the last pass | `TestAStandbyRestoresPastARefillBeforeAFailedRead` |
+| 12. A pass kept below the floor | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestEveryWriteOfTheLockCarriesTheFloor` |
+| 13. A check that covers only the last pass | `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag` |
 | 14. A node's first `Load` left unchecked | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStandbyRestoresPastARefillInItsFirstLoad` |
 | 15. A pass that read nothing left unchecked | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
 | 16. A take at the read that found the floor above | `TestAStandbyWhoseNextIndexWasCollectedRestores` |
-| 17. `Begin`'s check removed | `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins` |
-| 17b. `Begin` returning its load's error before its check | `TestATakeRightAfterARefusedOneWithNoRefillBegins` |
+| 17. `Begin`'s check removed | `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins` |
+| 17b. `Begin` returning its load's error before its check | `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin` |
 | 18. `Begin` comparing the `loaded` its load reached | `TestATakeRightAfterARefusedOneRestoresInBegin` |
 | 19. `Fork`'s check removed | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 20. `Fork` comparing the floor with `through` | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
 | 21. `Fork` going on with a source that has no lock | `TestAForkOfASourceWithoutALockFails` |
 | 22. A branch's checkpoint that deletes no pin | `TestABranchSharesNothingItWrites`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints` |
 | 22b. A branch that deletes its pin before it has a checkpoint of its own | `TestABranchKeepsItsPinUntilItHasACheckpoint` |
-| 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadMeetsAGapServes` |
+| 23. The node exiting at a first `Load` that fails | `TestANodeWhoseFirstLoadLosesItsCheckpointServes` |
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
+
+- **The journals' mutants**: 18 breaks of the journal contract, of `collected` and of `Fork`'s search, 26 with their variants, six more, `x1` to `x6`, of rules that the first tests missed, 29 more, `y1` to `y28`, that passed every test until a review of the whole branch tried them, and 86, `y30` to `y88`, of what the kit finds after a write not known, of its last sweep, of its sends and of the length of a name, each fail a test under `-race`; `y15`, `y18`, `y19` and ten of `y29` to `y38` broke the kit's account of its late writes and its tries, and went with them:
+
+| Mutant | The tests it fails |
+| --- | --- |
+| n1. `follow` reads past an absent index | `TestALoadStopsAtAHoleBelowTheFloor` |
+| n2. `collected` moved past a batch that did not wholly succeed | `TestACollectionCutShortGoesOnFromItsLastWholeBatch` |
+| n3. `collected` taken from the lock's floor | `TestACollectionCutShortGoesOnFromItsLastWholeBatch` |
+| n4a. A take that drops the lock's `collected` | `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver` |
+| n4b. A branch that starts below `through` | `TestABranchTrimsNothingThroughThrough` |
+| n5. A collection that trims up to the lock's floor instead of `f` | `TestABranchKeepsItsPinUntilItHasACheckpoint`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails` |
+| n6. `Fork`'s search returning one past the end | `TestABranchKeepsItsPinUntilItHasACheckpoint`, `TestABranchOfASourceWithATakeoverBegins`, `TestABranchReadsItsSourceOnlyThroughThrough`, `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestATakeRightAfterARefusedOneOnABranchRestoresInBegin`, `TestForkFindsTheEndOfItsSource` |
+| n7. The S3 journal mapping a 409 to a refusal | `TestEachCallMapsEachAnswerByItsStatusAndCode` |
+| n8. The DynamoDB journal mapping a throttle to a refusal | `TestAnAnswerNotKnownIsNeitherRefusedNorNotFound` |
+| n9a. The gRPC client mapping `UNAVAILABLE` to a refusal | `TestAJournalsErrorCrossesAsASentinelOnlyFromTheCallThatOwnsIt`, `TestAProviderRestartedOnItsOwnStoreIsServedAgainAndOnAnotherIsRefused`, `TestEachCallNamingAnotherStoreIsNotRunAndIsNotKnown`, `TestTheClientTakesACodeOnlyFromTheCallThatOwnsIt`, `TestTheStoreCheckPassesOverServeAndLeavesNothing` |
+| n9b. The gRPC client mapping `DEADLINE_EXCEEDED` to a refusal | `TestACallPastItsDeadlineIsNotKnown`, `TestTheClientTakesACodeOnlyFromTheCallThatOwnsIt` |
+| n10a. The directory journal replacing without the `flock` | `TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact`, `TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEitherRoot`, `TestTheKitPassesOnADirectory` |
+| n10b. The directory journal replacing under a `flock` on the root | `TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact`, `TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEitherRoot` |
+| n11. The directory journal creating with `O_EXCL` on the key instead of a link | `TestACreateIsSeenWholeOrNotAtAll`, `TestACreateOrAReplaceWhoseStagingFileAnotherOpenSweptIsNotKnown`, `TestTheKitPassesOnADirectory` |
+| n12. The probe skipping the replace of a missing key | `TestTheProbeFindsEachBrokenRule` |
+| n13. The S3 journal taking a 404 without `NoSuchKey` as not found | `TestEachCallMapsEachAnswerByItsStatusAndCode` |
+| n14. `Serve` sending the code of a status wrapped in a journal's error | `TestAJournalsErrorCrossesAsASentinelOnlyFromTheCallThatOwnsIt` |
+| n15a. `Serve` running a read that names another store | `TestAProviderRestartedOnItsOwnStoreIsServedAgainAndOnAnotherIsRefused`, `TestEachCallNamingAnotherStoreIsNotRunAndIsNotKnown`, `TestTheStoreCheckPassesOverServeAndLeavesNothing` |
+| n15b. `Serve` running a write that names another store | `TestAProviderRestartedOnItsOwnStoreIsServedAgainAndOnAnotherIsRefused`, `TestEachCallNamingAnotherStoreIsNotRunAndIsNotKnown`, `TestTheStoreCheckPassesOverServeAndLeavesNothing` |
+| n16a. A streamed body shorter than its length taken as whole | `TestAReadWhoseBodyIsNotWholeIsNotKnown`, `TestAWriteWhoseBodyIsNotWholeIsNotRun` |
+| n16b. An `OK` read with no first message taken as whole | `TestAReadWhoseBodyIsNotWholeIsNotKnown` |
+| n17a. A take under an empty tag | `TestAnEmptyTagFromATakeIsNotKnown` |
+| n17b. A renewal under an empty tag | `TestAnEmptyTagFromARenewalIsNotKnown` |
+| n17c. `Acquire` taking the empty tag of its read of the lock | `TestAnEmptyTagFromAStandbysReadOfTheLockTakesNothing` |
+| n17d. The read that settles a renewal taking an empty tag | `TestAnEmptyTagFromTheReadThatSettlesARenewalIsNotKnown` |
+| n18. A branch's window on its source that runs past `through` | `TestABranchOfASourceWithATakeoverBegins`, `TestABranchReadsItsSourceOnlyThroughThrough`, `TestABranchStandbyRestoresPastARefillInItsSource` |
+| x1. An append whose answer was lost, taken as another writer's | `TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn` |
+| x2. An index at or below `through` that the branch's source lacks, taken as the end of its log | `TestABranchWhoseSourceLacksAnIndexThroughThroughDoesNotServe` |
+| x3. The probe not reading again after its refused replaces | `TestTheProbeFindsEachBrokenRule` |
+| x4. A collection that goes on past a pin it cannot read | `TestACollectionThatCannotReadAPinDeletesNothing` |
+| x5. `Fork` taking a read that failed for the end of the log | `TestAForkThatCannotReadItsSourcesLogFails` |
+| x6. The probe taking a refusal that no call can answer as not known | `TestTheProbeFindsEachBrokenRule` |
+| y1. `Open` taking a read of `root` that is not known as no root | `TestABranchWhoseRootReadFailsOnceIsStillABranch` |
+| y2a. `Fork` taking a read of the source's lock that is not known as a floor of 0 | `TestAForkThatCannotReadItsSourcesLockFails` |
+| y2b. `Fork` going on when its pin was not written | `TestAForkWhosePinIsNotWrittenFails` |
+| y3. `Fork` creating the branch's root before its floor check | `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkThatCannotReadItsSourcesLockFails` |
+| y4. The probe removing what it wrote only after a pass | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict` |
+| y5. `follow` reading 64 indexes at once | `TestAPollAtTheEndOfTheLogReadsOneIndex` |
+| y6a. `Fork` onto a prefix that holds a lock | `TestAForkOntoAPrefixThatHoldsALockFailsAndWritesNothing`, `TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing` |
+| y6b. `Fork` taking a read of the branch's lock that is not known as no lock | `TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing` |
+| y6c. `Fork` taking an empty prefix for the branch | `TestAForkToAnEmptyPrefixIsRefused` |
+| y7. The probe's cleanup without its bound | `TestTheProbeReturnsWithinTheLocksValidityOnceCancelledOnAJournalThatStopsAnswering` |
+| y10. The client taking a `NOT_FOUND` after a read's header as not found | `TestAReadWhoseBodyIsNotWholeIsNotKnown` |
+| y11. `Serve` returning before its handlers | `TestServeReturnsOnlyOnceEveryHandlerHasReturned` |
+| y12. The kit's `cancelled-calls` without its second pass | `TestEachBrokenJournalFailsItsCheck` |
+| y13. `remote.Test`'s cleanup without its bound | `TestTheStoreChecksCleanupEndsWithinItsBound` |
+| y14. `Dial` accepting a provider that names no store | `TestDialRefusesAProviderThatNamesNoStore` |
+| y16. `kitva run` waiting on a provider that names no store | `TestAgainStopsAtOnceOnAnErrorNoWaitMends` |
+| y17. The kit writing a name outside the contract's | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y20. The directory journal listing without a check of its root | `TestARootRemovedUnderAnOpenJournalAnswersEveryCallNotKnown` |
+| y21. DynamoDB taking a body its bucket cannot give as not found | `TestABodyTheBucketCannotGiveIsNotKnown` |
+| y22. DynamoDB writing the item of a body whose create is not known | `TestABodyWhoseCreateIsNotKnownWritesNoItem` |
+| y23. `kitva run` returning the error of a wait that was stopped | `TestRunStoppedWhileItWaitsForItsJournalReturnsNil` |
+| y24. `Parse` taking a prefix with a name no journal is asked to hold | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
+| y25a. The probe's cleanup on its caller's context | `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25b. The probe's cleanup under a bound of zero | `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25c. The probe's cleanup of two of its five keys and no entry | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict`, `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y25d. The probe's cleanup without its trim | `TestTheProbeRemovesWhatItWroteOnAWayOutWithoutAVerdict`, `TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded` |
+| y26. The directory journal checking its root only after an empty listing | `TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds` |
+| y27. `Parse` checking a prefix's names on `file://` only | `TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold` |
+| y28. The kit's `absent-deletes` reading only two of the five names it removed beside a live one | `TestEachBrokenJournalFailsItsCheck` |
+| y30. What a check finds with every write answered recorded as an error | `TestEachBrokenJournalFailsItsCheck`, `TestACheckThatFailsAfterAReadNotKnownEndsWithItsRule` |
+| y32. What a check finds after a write not known keeping its rule | `TestACheckThatFailsAfterAWriteNotKnownEndsWithErrorAndWhatItFound`, `TestNoCheckEndsWithARuleWhereItsWritesNotKnownLandLater` |
+| y34. The kit not noting a write not known: a create, a replace, an append, a delete, a trim | `TestOutcomesEndsWithErrorWhereOneKindOfItsWritesNotKnownLandsLater`, `TestAJournalThatBreaksARuleBesideWritesNotKnownFailsItsCheck` |
+| y35. The last sweep taking only the checks with a write noted not known | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y39a. `outcomes` creating nothing after its last delete | `TestEachBrokenJournalFailsItsCheck` |
+| y39b. `outcomes` appending nothing after its last trim | `TestEachBrokenJournalFailsItsCheck` |
+| y40a. `Parse` taking a prefix of any length | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40b. `Parse` taking a prefix of 101 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40c. `Parse` refusing a prefix of 100 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y40d. `Parse` bounding a prefix on `file://` only | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y41a. The kit's longest key one byte short | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y41b. The kit's longest log's name one byte short | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y41c. The kit's long names ending in a segment of 10 bytes | `TestEachBrokenJournalFailsItsCheck` |
+| y42a. `names-of-300-bytes` writing no log | `TestEachBrokenJournalFailsItsCheck` |
+| y42b. `names-of-300-bytes` writing no key | `TestEachBrokenJournalFailsItsCheck` |
+| y43. The kit not running `names-of-300-bytes` | `TestEachBrokenJournalFailsItsCheck`, `TestEveryCheckHasARow` |
+| y44a. A segment of 101 bytes | `TestParseRefusesAPrefixLongerThanASegmentMayBe`, `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y44b. A name of 301 bytes | `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y45a. The kit's long names without the fix for one byte left over | `TestALongNameIsExactUnderADirectoryOfAnyLength` |
+| y45b. The kit's long names in lower case | `TestALongNameIsExactUnderADirectoryOfAnyLength`, `TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows` |
+| y46. The kit's long pairs differing ten bytes before their end | `TestEachBrokenJournalFailsItsCheck` |
+| y47a. `names-of-300-bytes` listing nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47b. `names-of-300-bytes` replacing nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47c. `names-of-300-bytes` deleting nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y47d. `names-of-300-bytes` trimming nothing | `TestEachBrokenJournalFailsItsCheck` |
+| y48. `Parse` naming another bound in its refusal | `TestParseRefusesAPrefixLongerThanASegmentMayBe` |
+| y49a. `outcomes` reading nothing after its create of a key deleted | `TestEachBrokenJournalFailsItsCheck` |
+| y49b. `outcomes` reading nothing after its append at an index trimmed | `TestEachBrokenJournalFailsItsCheck` |
+| y50a. The last sweep taking only the first check | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y50b. The last sweep taking only the last check | `TestWritesNotKnownThatLandAfterTheirChecksCleanupAreRemovedAfterTheLastCheck`, `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y51. `Test` putting what is left under its first check | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y52. A check reporting what its own cleanup left too | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
+| y53. A read not known noted as a write | `TestACheckThatFailsAfterAReadNotKnownEndsWithItsRule` |
+| y54. An error after a write not known held in another | `TestAWriteStillNotKnownAfterItsLastSendEndsItsCheckWithThatError` |
+| y55. The last sweep reporting again what a check found | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck`, `TestACleanupThatStillFailsNamesTheDirectoryAndWhatMayBeLeftThere` |
+| y56a. `Test` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck`, `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y56b. `Run` not deleting once more | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y58a. `settle` noting a write not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
+| y58b. `raise` noting a replace not known | `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown` |
+| y59. `Run` logging what the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y60. `Test` dropping what is left of a check that failed | `TestWhatTheKitCannotDeleteIsReportedOnceUnderItsCheck` |
+| y61a. `Test` deleting each check again right after it | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y61b. `Run` deleting each check again right after it | `TestACancelledWriteThatLandsAfterItsChecksCleanupIsRemovedAfterTheLastCheck` |
+| y62a. `outcomes` reading its create again through its writer | `TestEachBrokenJournalFailsItsCheck` |
+| y62b. `outcomes` reading its append again through its writer | `TestEachBrokenJournalFailsItsCheck` |
+| y63a. `Run` reporting the last sweep in its last check | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y63b. `Run` stopping at the first line the last sweep left | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y64. The cleanup ending with its check's context | `TestRunRemovesWhatItWroteFromAJournalThatAnswersAnEndedContextWithItsError` |
+| y65. `settle` reading nothing after a write not known | `TestTheRacesOfSettledWritesPassWhereEachWriteLandsAndAnswersNotKnown` |
+| y66a. `settle` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66b. `raise` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66c. `again` sending five times | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y66d. `settle` reading at once after a write not known | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y67. A call sent though its context ended | `TestEveryCheckEndsWithErrorOnceItsContextHasEnded` |
+| y69a. `again` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y69b. `settle` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y69c. `raise` pausing 20 ms before every send | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y70. A call whose context ended in its pause reported as not known after four sends | `TestACallWhoseContextEndsInItsPauseEndsItsCheckAtOnceWithThatEnd` |
+| y71a. A check removing what it wrote after its journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y71b. `Test` deleting once more after a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y71c. `Run` deleting once more after a journal's panic | `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y72. `readers-beside-replaces` waiting for its readers after a journal's panic | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y73. `spawn` recovering a journal's panic | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y74a. A check dropping a panic of its own cleanup | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y74b. The last sweep going on past a panic | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y75. `Run` deleting once more only when no check failed | `TestRunFailsOnItsOwnTestWithWhatTheKitCouldNotDeleteOfEachCheck` |
+| y76. `Run` deleting once more by `defer` | `TestRunRemovesNothingAfterAJournalEndsTheGoroutineOfACheck` |
+| y77a. `again` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77b. `again` pausing 40 ms first | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77c. `settle` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y77d. `raise` tripling its pause | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y78. A pause outlasting its context | `TestACallWhoseContextEndsInItsPauseEndsItsCheckAtOnceWithThatEnd` |
+| y79. `readers-beside-replaces` waiting for its readers after a `Goexit` | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y80. The last sweep going on past a panic and passing it on at its end | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y81. A check whose cleanup panics deleting every check once more | `TestAJournalsPanicInACleanupReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y82. The first pause being 40 ms | `TestACallNeverAnsweredIsSentFourTimesWithAPauseThatDoubles` |
+| y83. A panic in a goroutine a check started passed on in the check's own | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y84. `Run`'s last sweep going on past a panic | `TestAJournalsPanicInRunsLastSweepReachesTheCallerAndNothingIsRemovedAfterIt` |
+| y85. `spawn` deleting its check's keys before it passes a panic on | `TestAJournalsPanicInAGoroutineACheckStartedEndsTheProcessAndNothingIsRemovedAfterIt` |
+| y86. `try` passing on an error of the kit's own for a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+| y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 
 ## Why
 
 - **The risk of Kitva is correctness and not speed.**
-  The tools that find its bugs are Go libraries that run in its own test binary, with a bucket that fails on command.
+  The tools that find its bugs are Go libraries that run in its own test binary, with a journal that fails on command.
 - **The API's shapes change between minors**: the `kubernetes` client interface and `RangeStream` are newer than kine's matcher ([kine's `pkg/server`](https://github.com/k3s-io/kine/tree/f82bd25164a393b333815f41746ef89de0d5ae20/pkg/server) answers by matching `create.go`, `update.go`, `delete.go`).
   An implementation of what etcd defines, checked against etcd, needs no list of shapes to keep current.
 - **The tests found faults before any lab run did**: a stop in order that never released the lock, since handlers waited on proposals nobody would answer; a keys-only range that carried the lease and a revoked lease's keys deleted in map order where etcd sorts them; an empty instance that answered revision 0 where etcd answers 1.
@@ -73,22 +226,30 @@ The tests are built in `internal/server/*_test.go` and `internal/ledger/*_test.g
 
 - **The mutants are not yet a harness in the repository, and one survives**: with the check of the highest term in the log removed, every test still passes.
   It guards liveness, since a writer that was replaced before it began would otherwise fence its replacer, and no test covers it.
-  The stale writer's mutants are patches that a script applies one at a time, kept outside the repository until they run every night.
+  All the mutants are patches that a script applies one at a time to a clean copy of the tree, kept outside the repository until they run every night.
 - **Not built yet, in this order**:
   1. etcd's [robustness tests](https://github.com/etcd-io/etcd/tree/v3.7.0/tests/robustness) against Kitva's binary, which drive etcd's own process management and need an adapter;
   2. Kubernetes' storage tests, `k8s.io/apiserver/pkg/storage/testing`, the suite the etcd3 store itself runs;
-  3. a deterministic simulation under `testing/synctest` of every interleaving of two writers' bucket calls, in place of one kill per run;
+  3. a deterministic simulation under `testing/synctest` of every interleaving of two writers' journal calls, in place of one kill per run;
   4. the lab's scenarios every night for a week at each release.
-- The tests run against a bucket in memory by default; `KITVA_TEST_S3_BUCKET` and `KITVA_TEST_DYNAMODB_TABLE` run them on a real one.
+- **The tests run on the memory journal by default**; `KITVA_TEST_JOURNAL`, a URL as `-journal` takes it, runs the server's tests and the kit on that journal instead, each server test under a prefix of its own, `test/<time>/<test name>/`.
+  A run leaves those objects where they are, since the contract lists no log and so nothing can clear one.
+  `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
+  CI runs `make test` a second time on a directory, `file://` in the runner's temporary directory.
+  The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
+- **No test names a filesystem, and none reaches AWS**: the directory journal's tests run on whatever filesystem holds the temporary directory, and the S3 and DynamoDB journals are tested against fakes of their stores only.
+  The kit and the server's suite on a real S3 or DynamoDB can be run with `KITVA_TEST_JOURNAL`, which no test or CI job does.
 
 ## Code
 
 - `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcd`; `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`.
-- `internal/server/takeover_test.go` — the takeover, kill, checkpoint and branch tests; `internal/server/harness_test.go` — nodes that start, stop and die, and the bucket's faults.
-- `internal/bucket/memory.go` — the bucket in memory, with `Before` and `After` hooks that fail a call or lose its answer.
-- `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared bucket's check of the floor.
+- `internal/server/takeover_test.go` — the takeover, kill, checkpoint and branch tests; `internal/server/harness_test.go` — nodes that start, stop and die, the journal's faults, and `KITVA_TEST_JOURNAL`, `KITVA_TEST_SCALE` and `KITVA_TEST_LOG`.
+- `internal/journals/mem/mem.go` — the journal in memory, with `Before` and `After` hooks that fail a call or lose its answer, and `internal/journals/mem/mem_test.go` with `TestTheKitPassesOnTheMemoryJournal`.
+- `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared journal's check of the floor on every trim and of a branch's `through` on every pin deleted.
+- `journal/journaltest/` — the kit; `journal/journaltest/journaltest_test.go` — `TestEveryCheckHasARow`, `TestEachBrokenJournalFailsItsCheck`, `TestTheKitPassesWholeOnTheMemoryJournalWithTwoClientsOfOneStore`; `internal/journals/env_test.go` — `TestTheKitPassesOnTheJournalOfTheEnvironment`.
+- `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
 - `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartLearnedByFollowingIsKept`, `TestAStaleCollectorDeletesNothing`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`.
 - `internal/ledger/lock_test.go` — `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend`.
 - `internal/ledger/log_test.go` — `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`.
 - `internal/ledger/branch_test.go` — `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkOfASourceWithoutALockFails`, `TestABranchOfASourceWithATakeoverBegins`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestABranchKeepsItsPinUntilItHasACheckpoint`.
-- `lab/` — the scenarios against a real `kube-apiserver`, a kubelet and a bucket.
+- `lab/` — the scenarios against a real `kube-apiserver`, a kubelet and a journal on a bucket or a volume.

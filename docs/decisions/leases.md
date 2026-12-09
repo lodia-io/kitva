@@ -9,7 +9,7 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
   A lease's expiry deletes its keys in one revision, as a transaction of the log with its events, in the order etcd sorts them.
 - **When a lease ends is kept in memory only**, as in etcd.
   A start gives every lease its full time again: the writer before it ended at least a lock's validity ago and nobody kept time meanwhile, so a lease may end late but never early.
-- **`kitva run -memory` is a scratch**: the same binary with no bucket, no lock and an empty state at every start.
+- **`kitva run -memory` is a scratch**: the same binary with no journal, no lock and an empty state at every start.
   It holds what `kube-apiserver` writes in volume and can lose: with `--etcd-servers-overrides=/events#<scratch>,coordination.k8s.io/leases#<scratch>`, a cluster's Events and Leases stay out of the log.
 
 ## Why

@@ -1,0 +1,312 @@
+package journals
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"go.kitva.io/kitva/internal/journals/dynamodb"
+	"go.kitva.io/kitva/internal/journals/mem"
+	"go.kitva.io/kitva/internal/journals/s3"
+	"go.kitva.io/kitva/journal"
+	"go.kitva.io/kitva/journal/remote"
+)
+
+func params(kv ...string) map[string]string {
+	m := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return m
+}
+
+func TestParseTakesEachURLOfTheTable(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want URL
+	}{
+		{"s3://tenants", URL{"s3", "tenants", "", params()}},
+		{"s3://tenants?prefix=t1/", URL{"s3", "tenants", "t1/", params()}},
+		{"s3://tenants?prefix=", URL{"s3", "tenants", "", params()}},
+		{"s3://tenants?prefix=a/b/&endpoint=http://bucket:9000&region=us-east-1", URL{"s3", "tenants", "a/b/", params("endpoint", "http://bucket:9000", "region", "us-east-1")}},
+		{"s3://tenants?endpoint=", URL{"s3", "tenants", "", params()}},
+		{"s3://kitva--use1-az4--x-s3?prefix=t1/", URL{"s3", "kitva--use1-az4--x-s3", "t1/", params()}},
+		{"dynamodb://kitva?bucket=large", URL{"dynamodb", "kitva", "", params("bucket", "large")}},
+		{"dynamodb://kitva?bucket=large&prefix=t1/&endpoint=http://db:8000&bucket_endpoint=http://bucket:9000&region=eu-north-1",
+			URL{"dynamodb", "kitva", "t1/", params("bucket", "large", "endpoint", "http://db:8000", "bucket_endpoint", "http://bucket:9000", "region", "eu-north-1")}},
+		{"file:///var/lib/kitva", URL{"file", "/var/lib/kitva", "", params()}},
+		{"file:///var/lib/kitva?prefix=t1/", URL{"file", "/var/lib/kitva", "t1/", params()}},
+		{"file:///var/lib/a%20b", URL{"file", "/var/lib/a b", "", params()}},
+		{"mem://", URL{"mem", "", "", params()}},
+		{"mem://?prefix=t1/", URL{"mem", "", "t1/", params()}},
+		{"unix:///run/kitva/journal.sock?prefix=t1/", URL{"unix", "/run/kitva/journal.sock", "t1/", params()}},
+		{"S3://tenants", URL{"s3", "tenants", "", params()}},
+	} {
+		got, err := Parse(c.raw)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", c.raw, err)
+			continue
+		}
+		if !reflect.DeepEqual(*got, c.want) {
+			t.Errorf("Parse(%q) = %+v, want %+v", c.raw, *got, c.want)
+		}
+	}
+}
+
+func TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold(t *testing.T) {
+	for _, journal := range []string{"s3://tenants?", "dynamodb://tenants?bucket=bodies&", "file:///var/lib/kitva?", "mem://?", "unix:///run/kitva/journal.sock?"} {
+		for _, prefix := range []string{"/", "/t1/", "t1//", "a//b/", ".t1/", "a/.b/", "../", "t!/", "t 1/", "t%251/", "t*/", "t%C3%A9/", "t%00/"} {
+			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), "segments") {
+				t.Errorf("%sprefix=%s: %+v, %v, want a refusal that names its segments", journal, prefix, u, err)
+			}
+		}
+		for _, prefix := range []string{"", "t1/", "T1/", "a.b/c_d/e-f/", "_a/-b/0/"} {
+			if u, err := Parse(journal + "prefix=" + prefix); err != nil || u.Prefix != prefix {
+				t.Errorf("%sprefix=%s: %+v, %v", journal, prefix, u, err)
+			}
+		}
+	}
+}
+
+func TestParseRefusesAPrefixLongerThanASegmentMayBe(t *testing.T) {
+	for _, journal := range []string{"s3://tenants?", "dynamodb://tenants?bucket=bodies&", "file:///var/lib/kitva?", "mem://?", "unix:///run/kitva/journal.sock?"} {
+		for _, prefix := range []string{strings.Repeat("t", 100) + "/", strings.Repeat("t", 50) + "/" + strings.Repeat("u", 49) + "/", strings.Repeat("t/", 200)} {
+			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a prefix of %d bytes, more than 100", len(prefix))) {
+				t.Errorf("%sprefix of %d bytes: %+v, %v, want a refusal that names its length and the most it may be", journal, len(prefix), u, err)
+			}
+		}
+		for _, prefix := range []string{strings.Repeat("t", 99) + "/", strings.Repeat("T", 49) + "/" + strings.Repeat("u", 49) + "/"} {
+			if u, err := Parse(journal + "prefix=" + prefix); err != nil || u.Prefix != prefix {
+				t.Errorf("%sprefix of %d bytes: %+v, %v", journal, len(prefix), u, err)
+			}
+		}
+	}
+}
+
+func TestParseRefusesWhatWouldReachTheWrongJournal(t *testing.T) {
+	for _, c := range []struct{ raw, why string }{
+		{"", "unknown scheme"},
+		{"tenants", "unknown scheme"},
+		{"gopher://tenants", "unknown scheme"},
+		{"s3express://kitva--use1-az4--x-s3", "unknown scheme"},
+		{"http://tenants", "unknown scheme"},
+		{"file://?prefix=t1/", "empty path"},
+		{"file://", "empty path"},
+		{"unix://", "empty path"},
+		{"file://t1", "a host"},
+		{"file://host/var/lib/kitva", "a host"},
+		{"unix://run/kitva.sock", "a host"},
+		{"mem://t1", "no host and no path"},
+		{"mem:///t1", "no host and no path"},
+		{"s3://tenants/t1/", "a path"},
+		{"s3://tenants/", "a path"},
+		{"dynamodb://kitva/t1?bucket=large", "a path"},
+		{"s3://", "no bucket or table"},
+		{"s3:///t1", "a path"},
+		{"dynamodb://?bucket=large", "no bucket or table"},
+		{"file:///var/lib/kitva?endpoint=http://bucket:9000", "takes no parameter"},
+		{"file:///var/lib/kitva?region=eu-north-1", "takes no parameter"},
+		{"mem://?bucket=large", "takes no parameter"},
+		{"unix:///run/kitva.sock?endpoint=x", "takes no parameter"},
+		{"s3://tenants?bucket=large", "takes no parameter"},
+		{"s3://tenants?bucket_endpoint=x", "takes no parameter"},
+		{"s3://tenants?colour=red", "takes no parameter"},
+		{"dynamodb://kitva?bucket=large&table=x", "takes no parameter"},
+		{"dynamodb://kitva", "needs the parameter bucket"},
+		{"dynamodb://kitva?prefix=t1/", "needs the parameter bucket"},
+		{"dynamodb://kitva?bucket=", "needs the parameter bucket"},
+		{"s3://tenants?prefix=t1", "does not end in a slash"},
+		{"file:///var/lib/kitva?prefix=t1", "does not end in a slash"},
+		{"s3://tenants?prefix=%zz", "the query cannot be read"},
+		{"s3://tenants?prefix=t1/;region=x", "the query cannot be read"},
+		{"s3://tenants?prefix=a/&prefix=b/", "is repeated"},
+		{"s3://tenants?region=a&region=a", "is repeated"},
+		{"s3://tenants#t1", "fragment"},
+		{"s3://tenants#?prefix=t1/", "fragment"},
+		{"s3://tenants?prefix=t1/#", "fragment"},
+		{"s3://user:secret@tenants", "user information"},
+		{"s3://user@tenants?prefix=t1/", "user information"},
+		{"s3:tenants", "opaque"},
+		{"file:var/lib/kitva", "opaque"},
+	} {
+		got, err := Parse(c.raw)
+		switch {
+		case err == nil:
+			t.Errorf("Parse(%q) = %+v, want a refusal for %q", c.raw, *got, c.why)
+		case !strings.Contains(err.Error(), c.why):
+			t.Errorf("Parse(%q): %v, want a refusal for %q", c.raw, err, c.why)
+		}
+	}
+}
+
+func TestTwoURLsNameOneJournalWhenOnlyTheirPrefixOrTheOrderOfTheirParametersDiffer(t *testing.T) {
+	same := [][]string{
+		{"s3://tenants?prefix=t1/", "s3://tenants?prefix=t2/", "s3://tenants", "s3://tenants?prefix=t1/&endpoint="},
+		{"s3://tenants?endpoint=http://b:9000&region=us-east-1&prefix=t1/", "s3://tenants?prefix=t2/&region=us-east-1&endpoint=http://b:9000"},
+		{"dynamodb://kitva?bucket=large&region=r&prefix=a/", "dynamodb://kitva?prefix=b/&region=r&bucket=large"},
+		{"file:///var/lib/kitva?prefix=a/", "file:///var/lib/kitva?prefix=b/"},
+		{"unix:///run/kitva.sock?prefix=a/", "unix:///run/kitva.sock"},
+	}
+	for _, group := range same {
+		want, err := Parse(group[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range group[1:] {
+			got, err := Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Journal() != want.Journal() {
+				t.Errorf("%q is %q, and %q is %q, which are one journal", group[0], want.Journal(), raw, got.Journal())
+			}
+		}
+	}
+	for _, pair := range [][2]string{
+		{"s3://tenants", "s3://other"},
+		{"s3://tenants", "s3://tenants?endpoint=http://b:9000"},
+		{"s3://tenants?region=a", "s3://tenants?region=b"},
+		{"s3://tenants", "dynamodb://tenants?bucket=tenants"},
+		{"dynamodb://kitva?bucket=a", "dynamodb://kitva?bucket=b"},
+		{"file:///a", "file:///b"},
+		{"file:///a", "unix:///a"},
+	} {
+		a, err := Parse(pair[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Parse(pair[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.Journal() == b.Journal() {
+			t.Errorf("%q and %q are two journals, and both are %q", pair[0], pair[1], a.Journal())
+		}
+	}
+}
+
+func parsed(t *testing.T, raw string) *URL {
+	t.Helper()
+	u, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestEachOpenOfMemoryIsAStoreOfItsOwn(t *testing.T) {
+	u := parsed(t, "mem://?prefix=t1/")
+	a, err := Open(t.Context(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(t.Context(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Create(t.Context(), "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := b.Get(t.Context(), "k"); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("a get of a key the other store holds: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADirectoryIsOpenedAndClosed(t *testing.T) {
+	root := t.TempDir()
+	opened, err := Open(t.Context(), parsed(t, "file://"+root+"?prefix=t1/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opened.Create(t.Context(), "t1/k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if data, _, err := opened.Get(t.Context(), "t1/k"); err != nil || string(data) != "v" {
+		t.Fatalf("get: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "t1", "k")); err != nil {
+		t.Fatalf("the key is not under the root: %v", err)
+	}
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := opened.Get(t.Context(), "t1/k"); err == nil {
+		t.Fatal("a get after Close answered nil")
+	}
+}
+
+func TestADirectoryThatDoesNotExistIsNotOpened(t *testing.T) {
+	if _, err := Open(t.Context(), parsed(t, "file://"+filepath.Join(t.TempDir(), "none"))); err == nil {
+		t.Fatal("Open of a directory that does not exist answered nil")
+	}
+}
+
+func TestASocketIsDialedAndNamesItsProvider(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "kitva")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "j.sock")
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan error, 1)
+	m := mem.New()
+	go func() {
+		served <- remote.Serve(t.Context(), l, "provider", "v1", func() (journal.Journal, string) { return m, "store" })
+	}()
+	t.Cleanup(func() {
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	opened, err := Open(t.Context(), parsed(t, "unix://"+socket+"?prefix=t1/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := opened.Provider; got.Name != "provider" || got.Version != "v1" || got.Store != "store" {
+		t.Errorf("Provider = %+v", got)
+	}
+	if _, err := opened.Create(t.Context(), "k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.Get(t.Context(), "k"); err != nil {
+		t.Errorf("the key is not in the store behind the socket: %v", err)
+	}
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABucketAndATableAreOpenedWithNoStoreReached(t *testing.T) {
+	none := filepath.Join(t.TempDir(), "none")
+	t.Setenv("AWS_CONFIG_FILE", none)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", none)
+	t.Setenv("AWS_ACCESS_KEY_ID", "kitva")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "kitva")
+	t.Setenv("AWS_REGION", "eu-north-1")
+	bucket, err := Open(t.Context(), parsed(t, "s3://tenants?endpoint=http://127.0.0.1:1&region=us-east-1&prefix=t1/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bucket.Journal.(*s3.Journal); !ok {
+		t.Errorf("s3:// opened %T", bucket.Journal)
+	}
+	table, err := Open(t.Context(), parsed(t, "dynamodb://kitva?bucket=large&endpoint=http://127.0.0.1:1&bucket_endpoint=http://127.0.0.1:2&region=us-east-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := table.Journal.(*dynamodb.Journal); !ok {
+		t.Errorf("dynamodb:// opened %T", table.Journal)
+	}
+}

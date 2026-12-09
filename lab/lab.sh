@@ -1,33 +1,34 @@
 #!/bin/bash
-# One tenant, up to three sites, one bucket, with Kitva as the store.
-# A site is what a management cluster gives a tenant: a ledger (Kitva, whose only durable form is the bucket),
+# One tenant, up to three sites, one journal, with Kitva as the store.
+# A site is what a management cluster gives a tenant: a ledger (Kitva, whose only durable form is the journal),
 # a scratch (Kitva with -memory, or an etcd in memory, for Leases and Events), an API server,
-# a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the bucket and the
+# a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the journal and the
 # tenant's name, api.ll, which a door holds. The tenant's node is a real kubelet in a container.
 # It never touches a kube context: kubectl is given .work/admin.kubeconfig, which points at 127.0.0.1:27910.
 #
 # usage: lab.sh init                      keys, certificates, kubeconfigs, the door, the bucket
-#        lab.sh ledger-up <site>          the site's ledger alone, from whatever the bucket holds under PREFIX
+#        lab.sh ledger-up <site>          the site's ledger alone, from whatever the journal holds under PREFIX
 #        lab.sh site-up <site>            scratch, API server, controller manager, scheduler, on the site's ledger
 #        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
 #        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
 #        lab.sh site-kill <site>          the site is gone: every container of it, and with them every byte it held
 #        lab.sh site-stop <site>          a stop on purpose: the API server ends in order, then the ledger
-#        lab.sh silence <site>            the site loses its path to the bucket and to the tenant's clients
+#        lab.sh silence <site>            the site loses its path to the journal and to the tenant's clients
 #        lab.sh freeze <site>             the site hangs: its processes stop running, its connections stay open
 #        lab.sh door <site>               api.ll now leads to that site
 #        lab.sh node-up                   the node: a kubelet that knows api.ll, the CA and its own certificate
-#        lab.sh branch <id>               a branch of PREFIX as the bucket holds it now, under PREFIX-<id>
+#        lab.sh branch <id>               a branch of PREFIX as the journal holds it now, under PREFIX-<id>
 #        lab.sh s3 <curl arguments>       a signed request to the bucket
 #        lab.sh clean
-#        PREFIX names the tenant's prefix in the bucket (default t1); SPLIT=0 puts Leases and Events into the
+#        PREFIX names the tenant's prefix in the journal (default t1); SPLIT=0 puts Leases and Events into the
 #        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the lock's renewal interval in
 #        seconds (default 2), and the lock is valid for three of them; HELD=1 starts a site without a controller
 #        manager and a scheduler; PEERINFO=1 sends the record the API server keeps of itself every ten seconds to
 #        the scratch as well; S3_BUCKET names a bucket on AWS in S3_REGION (default eu-central-1) in place of
 #        RustFS, reached with the machine's own credentials, and the lab owns every key in it but test/;
 #        DYNAMODB_TABLE beside it keeps the objects in that table instead, the lab's own, and in the bucket only
-#        those too large for an item
+#        those too large for an item; JOURNAL=file keeps the journal in the Docker named volume sl-journal, which
+#        every ledger and every fork mounts at /journal, in place of a bucket, and makes silence refuse
 set -euo pipefail
 LAB="$(cd "$(dirname "$0")" && pwd)"
 WORK="$LAB/.work"
@@ -44,20 +45,36 @@ LWI=${LWI:-2}
 SCRATCH=${SCRATCH:-kitva}
 S3_BUCKET=${S3_BUCKET:-}
 DYNAMODB_TABLE=${DYNAMODB_TABLE:-}
+JOURNAL=${JOURNAL:-}
 S3_REGION=${S3_REGION:-eu-central-1}
 BUCKET=${S3_BUCKET:-tenants}
 S3_KEY=lladmin
 S3_SECRET=lladmin12345
 
-# How Kitva's container reaches the bucket: RustFS on the lab's network, or AWS with the machine's role.
-if [ -n "$S3_BUCKET" ]; then
+# How Kitva's container reaches its journal: RustFS on the lab's network, AWS with the machine's role, or a volume.
+J_MOUNT=""
+if [ "$JOURNAL" = file ]; then
+  S3_ENV=""
+  J_MOUNT="-v sl-journal:/journal"
+elif [ -n "$S3_BUCKET" ]; then
   S3_ENV="-e AWS_REGION=$S3_REGION -e AWS_DEFAULT_REGION=$S3_REGION"
   case "$S3_BUCKET" in *--x-s3) S3_ENV="$S3_ENV -e AWS_S3_EXPRESS=true" ;; esac
-  S3_FLAGS="--s3-bucket $BUCKET${DYNAMODB_TABLE:+ --dynamodb-table $DYNAMODB_TABLE}"
 else
   S3_ENV="-e AWS_ACCESS_KEY_ID=$S3_KEY -e AWS_SECRET_ACCESS_KEY=$S3_SECRET -e AWS_REGION=us-east-1"
-  S3_FLAGS="--s3-endpoint http://sl-bucket:9000 --s3-bucket $BUCKET"
 fi
+
+# The journal's URL for a prefix of it.
+journal_url() {
+  if [ "$JOURNAL" = file ]; then
+    echo "file:///journal?prefix=$1/"
+  elif [ -n "$S3_BUCKET" ] && [ -n "$DYNAMODB_TABLE" ]; then
+    echo "dynamodb://$DYNAMODB_TABLE?bucket=$BUCKET&prefix=$1/"
+  elif [ -n "$S3_BUCKET" ]; then
+    echo "s3://$BUCKET?prefix=$1/"
+  else
+    echo "s3://$BUCKET?endpoint=http://sl-bucket:9000&prefix=$1/"
+  fi
+}
 
 client_cert() {
   local name=$1 subj=$2
@@ -155,7 +172,9 @@ EOF
     docker run -d --name sl-door --network $NET --network-alias api.ll -p 127.0.0.1:27910:6443 \
       -v "$WORK/bin:/tool:ro" -v "$WORK/ctl:/ctl:ro" --entrypoint /tool/door $ETCD_IMAGE >/dev/null
   fi
-  if [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
+  if [ "$JOURNAL" = file ]; then
+    docker volume create sl-journal >/dev/null
+  elif [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
     docker run -d --name sl-bucket --network $NET -p 127.0.0.1:27911:9000 -e RUSTFS_ACCESS_KEY=$S3_KEY -e RUSTFS_SECRET_KEY=$S3_SECRET \
       -v sl-bucket:/data $S3_IMAGE >/dev/null
     for n in a b c; do docker network connect $NET-$n sl-bucket; done
@@ -170,8 +189,8 @@ ledger_up() {
   local s=$1 prefix=$2
   docker run -d --name "sl-$s-ledger" --network "$NET-$s" \
     -p "127.0.0.1:$(port "$s" 0):3379" -p "127.0.0.1:$(port "$s" 1):9090" \
-    $S3_ENV $KITVA_IMAGE run --listen :3379 --admin :9090 $S3_FLAGS \
-    --s3-prefix "$prefix/" --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
+    $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :3379 --admin :9090 --journal "$(journal_url "$prefix")" \
+    --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
 }
 
 control_up() {
@@ -300,6 +319,10 @@ case "${1:-}" in
     docker rm -f "sl-$2-sched" "sl-$2-kcm" >/dev/null 2>&1 || true
     docker stop -t 10 "sl-$2-ledger" >/dev/null ;;
   silence)
+    if [ "$JOURNAL" = file ]; then
+      echo "silence cuts a network, which a volume does not cross: run it on a bucket" >&2
+      exit 1
+    fi
     docker network disconnect $NET "sl-$2-apiserver" >/dev/null 2>&1 || true
     if [ -n "$S3_BUCKET" ]; then
       # Docker's networks are all in 172.16.0.0/12 here: everything past them, S3 and the instance's
@@ -314,7 +337,7 @@ case "${1:-}" in
   door) printf 'sl-%s-apiserver:6443\n' "$2" > "$WORK/ctl/backend" ;;
   node-up) node_up ;;
   branch)
-    docker run --rm --network $NET $S3_ENV $KITVA_IMAGE fork $S3_FLAGS --from "$PREFIX/" --to "$PREFIX-$2/" ;;
+    docker run --rm --network $NET $S3_ENV $J_MOUNT $KITVA_IMAGE fork --from "$(journal_url "$PREFIX")" --to "$(journal_url "$PREFIX-$2")" ;;
   s3) shift; s3 "$@" ;;
   clean)
     docker ps -a --format '{{.Names}}' | grep '^sl-' | xargs -r docker rm -f -v >/dev/null 2>&1 || true
@@ -332,5 +355,5 @@ case "${1:-}" in
         --key-schema AttributeName=d,KeyType=HASH AttributeName=n,KeyType=RANGE >/dev/null
       aws dynamodb wait table-exists "${T[@]}"
     fi ;;
-  *) sed -n '2,29p' "$0" >&2; exit 2 ;;
+  *) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" >&2; exit 2 ;;
 esac

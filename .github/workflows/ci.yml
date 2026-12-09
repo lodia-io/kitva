@@ -24,3 +24,26 @@ jobs:
         with:
           version: v2.15.0
       - run: make test
+      - run: |
+          mkdir "$RUNNER_TEMP/journal"
+          KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" make test
+
+  example:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/journal-sqlite
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/journal-sqlite/go.sum
+      - run: go vet ./...
+      - run: KUBECONFIG=/nonexistent go test -count=1 -race ./...
+      - run: ./with-kitva.sh

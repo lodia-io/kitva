@@ -10,7 +10,7 @@ You need Go (the version in `go.mod`), [golangci-lint](https://golangci-lint.run
 | command | does |
 |---|---|
 | `make test` | the unit tests under the race detector, the differential test against an embedded etcd among them |
-| `make generate` | `internal/kitvapb` from `proto/kitva`; commit the result |
+| `make generate` | `internal/kitvapb` and `journal/journalpb` from `proto/kitva` with `buf` and the `protoc-gen-go` and `protoc-gen-go-grpc` tools of `go.mod`; commit the result |
 | `golangci-lint run` | the lint CI runs, with `.golangci.yml` |
 
 Run Go tests with `KUBECONFIG` at a path that does not exist, as `make test` does.
@@ -19,6 +19,11 @@ Run Go tests with `KUBECONFIG` at a path that does not exist, as `make test` doe
 
 - Markdown uses one sentence per line.
 - A claim about Kubernetes, etcd or a neighbour project carries a link to a primary source.
+
+## Findings and workarounds
+
+- A finding outside the change that found it goes to [`todo.md`](todo.md), under its area.
+- A workaround is a line in `todo.md` too, and its site carries a `// @todo` comment that says what to undo.
 
 ## Commits
 

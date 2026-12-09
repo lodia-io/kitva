@@ -51,7 +51,7 @@ def summary(label):
         for row in r["rows"]:
             key = f'cold {row["entries written"]}{" +ckpt" if row["a checkpoint after them"] else ""}'
             fill = row["the fill"]
-            out[key] = {"starts": [s["leads after, s"] for s in row["starts"]], "gets": [s["bucket requests"].get("get") for s in row["starts"]],
+            out[key] = {"starts": [s["leads after, s"] for s in row["starts"]], "gets": [s["bucket requests"].get("get") for s in row["starts"]], "reads": [s["bucket requests"].get("read") for s in row["starts"]],
                         "fill/s": fill and fill["per_second"], "resident": [row["the first site's resident MiB"]] + [s["resident MiB"] for s in row["starts"]]}
     return out
 

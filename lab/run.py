@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """The ledger lab's scenarios; each starts from nothing and writes results/<scenario>-<label>.json.
 
-usage: run.py lost <label>       the serving site dies, with everything it held; another starts from the bucket alone
+usage: run.py lost <label>       the serving site dies, with everything it held; another starts from the journal alone
        run.py alive <label>      a second site is started while the first serves: who may write
-       run.py silent <label>     the first site loses the bucket and its clients, and lives on; the second takes over
+       run.py silent <label>     the first site loses the journal and its clients, and lives on; the second takes over
        run.py frozen <label>     the first site hangs; the second takes over; the first wakes up
        run.py planned <label>    the tenant is moved on purpose
 
-       run.py cold <label>       the time a ledger needs to start from the bucket, by how much it has to replay
+       run.py cold <label>       the time a ledger needs to start from the journal, by how much it has to replay
        run.py budget <label>     what an idle tenant asks of the bucket in ten minutes, and where its writes go
        run.py latency <label>    a write's latency and a burst's rate, on etcd with a volume and on the ledger
        run.py branch <label>     a branch of the tenant at a checkpoint, with an API server of its own
@@ -18,6 +18,7 @@ usage: run.py lost <label>       the serving site dies, with everything it held;
 import base64
 import datetime
 import http.client
+import io
 import json
 import os
 import pathlib
@@ -26,6 +27,7 @@ import ssl
 import statistics
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.request
@@ -250,9 +252,31 @@ def bucket_list_s3(prefix, region):
     return [(o["Key"], o["Size"]) for o in (json.loads(raw or "{}").get("Contents") or [])]
 
 
+def bucket_list_file(prefix):
+    """Names and sizes of the files under a prefix of the volume a file:// journal lives on, read through a container
+    that is created and never started: docker cp reads a volume of a container that does not run."""
+    name = "sl-journal-list"
+    sh("docker", "rm", "-f", name, check=False)
+    sh("docker", "create", "--name", name, "-v", "sl-journal:/journal:ro", os.environ.get("KITVA_IMAGE", "kitva:dev"))
+    try:
+        base = prefix.rstrip("/")
+        copied = subprocess.run(["docker", "cp", f"{name}:/journal/{base}", "-"], capture_output=True, timeout=900)
+    finally:
+        sh("docker", "rm", "-f", name, check=False)
+    if copied.returncode != 0:
+        if b"Could not find the file" in copied.stderr:
+            return []
+        raise RuntimeError(f"docker cp of the journal's volume failed: {copied.stderr.decode(errors='replace')}")
+    parent = base.rpartition("/")[0]
+    with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as tar:
+        return [((parent + "/" if parent else "") + m.name, m.size) for m in tar.getmembers() if m.isfile()]
+
+
 def bucket_list(prefix):
-    """Keys and sizes under a prefix of the bucket."""
+    """Keys and sizes under a prefix of the journal."""
     region = os.environ.get("S3_REGION", "eu-central-1")
+    if os.environ.get("JOURNAL") == "file":
+        return bucket_list_file(prefix)
     if os.environ.get("DYNAMODB_TABLE"):
         large = dict(bucket_list_s3("large/" + prefix, region))
         raw = sh("aws", "dynamodb", "scan", "--table-name", os.environ["DYNAMODB_TABLE"], "--region", region, "--output", "json",
@@ -295,7 +319,7 @@ class Timeline:
 
 
 def site_start(site, **env):
-    """A whole site from the bucket: the ledger first, the rest once it leads. Returns the two waits."""
+    """A whole site from the journal: the ledger first, the rest once it leads. Returns the two waits."""
     start = time.time()
     ll("ledger-up", site, **env)
     led = must(lambda: leads(site), 180, f"ledger {site} leads", step=0.05)
@@ -445,7 +469,7 @@ def save(name, label, tl, result):
 
 
 def lost(label, how="kill"):
-    """how: kill (containers and all they held are removed), silent (no bucket, no clients), frozen (paused)."""
+    """how: kill (containers and all they held are removed), silent (no journal, no clients), frozen (paused)."""
     prepare()
     tl = Timeline()
     result = {"scenario": how, "before": {"node": node(), "ledger revision": rev("a"), "scratch revision": rev("a", 2)}}
@@ -598,7 +622,7 @@ def planned(label):
 
 
 def cold(label):
-    """How long a ledger takes to lead from the bucket alone, by what it must replay."""
+    """How long a ledger takes to lead from the journal alone, by what it must replay."""
     rows = []
     for entries, size, checkpoint in ((0, 0, False), (2000, 1024, False), (20000, 1024, False), (200000, 1024, False), (200000, 1024, True)):
         prefix = f"cold{entries}{'c' if checkpoint else ''}"
