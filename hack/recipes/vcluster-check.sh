@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Checks the cluster that docs/recipes/vcluster.md leaves: the seconds to the next acknowledged write after a stop in
-# order and after a kill of the writer, a ConfigMap written before each read back after it, that the stop handed the
-# lock over released, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
+# Checks the cluster that docs/recipes/vcluster.md leaves: that the scratch holds keys and leases, the seconds to the
+# next acknowledged write after a stop in order and after a kill of the writer, a ConfigMap written before each read
+# back after it, that the stop handed the lock over released, and the requests each Kitva sends the bucket at rest.
+# Every wait has a bound.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -10,6 +11,7 @@ KITVA=(kubectl --kubeconfig vcluster.kubeconfig --namespace tenant-a-kitva)
 VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 NODE=kitva-control-plane
 REST=${REST:-180}
+MAX_APPENDS=6
 WORK=$(mktemp -d)
 
 now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
@@ -43,9 +45,9 @@ gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 requests() { metrics "$1" | awk '/^kitva_bucket_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
 
 # Prints what a Kitva sent the bucket between its two snapshots, and fails if a count went down, if nothing was counted,
-# or if the call named as $3 was not sent.
+# if the call named as $3 was not sent, or if the log took more appends than $4, when it is given.
 table() {
-  awk -v label="$1 $2" -v must="${3:-}" '
+  awk -v label="$1 $2" -v must="${3:-}" -v max="${4:-}" '
     NR == FNR { before[$1] = $2; next }
     {
       delta = $2 - before[$1]
@@ -54,10 +56,11 @@ table() {
       n++
       if (delta < 0) down = 1
       if ($1 == must) sent = delta
+      if ($1 == "append") appended = delta
     }
     END {
       printf "%s:%s (total %.0f)\n", label, calls, total
-      if (n == 0 || down || (must != "" && sent <= 0)) exit 1
+      if (n == 0 || down || (must != "" && sent <= 0) || (max != "" && appended > max)) exit 1
     }' "$WORK/$1.before" "$WORK/$1.after"
 }
 
@@ -89,6 +92,17 @@ stopped() {
   fi
 }
 
+restarts() {
+  local pod
+  for pod in "$@"; do
+    "${KITVA[@]}" get pod "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}{" "}'
+  done
+}
+# A restart resets a Kitva's counts, so the count after it is of a shorter time than the rest.
+unrestarted() {
+  [ "$(restarts "$leader" "$follower")" = "$restarted" ] || fail "a container of $leader or $follower restarted during the rest: restartCount was $restarted, is $(restarts "$leader" "$follower")"
+}
+
 acknowledged() {
   local deadline=$(($(date +%s) + 120))
   until write; do
@@ -112,6 +126,13 @@ echo "a ConfigMap written and read back through the virtual cluster"
 retry 120 settled || fail "two Kitva pods, one of them the writer, did not settle in 120 s"
 "${KITVA[@]}" get deployment kitva
 "${KITVA[@]}" get pods -l app=kitva
+
+scratch=$("${KITVA[@]}" get pods -l app=kitva-scratch -o jsonpath='{.items[0].metadata.name}')
+keys=$(gauge "$scratch" kitva_keys)
+leases=$(gauge "$scratch" kitva_leases)
+echo "the scratch $scratch holds ${keys:-no} keys and ${leases:-no} leases"
+awk -v keys="$keys" 'BEGIN { exit !(keys > 0) }' || fail "the scratch holds no keys, so the overrides did not reach it"
+awk -v leases="$leases" 'BEGIN { exit !(leases > 0) }' || fail "the scratch holds no leases, so the overrides of the Events, the Leases and /apiServerPeerIPInfo did not reach it"
 
 stop_value=stop-$(now)
 mark before-stop "$stop_value"
@@ -156,12 +177,15 @@ echo "kill: what was written before the stop and before the kill reads back"
 
 leader=$(writer)
 follower=$(pods | grep -vx "$leader")
+restarted=$(restarts "$leader" "$follower")
 requests "$leader" > "$WORK/writer.before"
 requests "$follower" > "$WORK/standby.before"
 sleep "$REST"
+unrestarted
 [ "$(writer)" = "$leader" ] || fail "the writer was $leader before the rest and is $(writer) after it, so the counts are of the wrong roles"
 requests "$leader" > "$WORK/writer.after"
 requests "$follower" > "$WORK/standby.after"
+unrestarted
 echo "requests to the bucket in $REST s at rest, by call:"
-table writer "$leader" replace || fail "a count of the writer went down, nothing was counted, or the writer sent no replace"
-table standby "$follower" || fail "a count of the standby went down, or nothing was counted"
+table writer "$leader" replace "$MAX_APPENDS" || fail "a count of the writer went down, nothing was counted, the writer sent no replace, or its log took more than $MAX_APPENDS appends"
+table standby "$follower" get || fail "a count of the standby went down, nothing was counted, or the standby sent no get"

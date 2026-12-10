@@ -172,7 +172,9 @@ That ConfigMap is in Kitva's log, and the bucket holds the log.
 
 ## What a stop and a kill cost
 
-`hack/recipes/vcluster-check.sh` forwards the port again and measures, each time as the seconds to the first write that the virtual cluster acknowledges:
+`hack/recipes/vcluster-check.sh` forwards the port again.
+It fails unless the scratch holds keys and leases, which it reads from the scratch's `/metrics`.
+Then it measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
 - a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and a standby takes the released lock at once;
 - a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once it has seen the same renewal for the lock's whole validity, 6 s at the defaults ([the lock](../decisions/the-lock.md)).
@@ -183,7 +185,7 @@ It fails unless the new writer's log says that it took a lock that was released,
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
 Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
-It fails if the writer is another pod after the rest, if a count went down, or if the writer sent no `replace`.
+It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `replace` or its log took more than 6 `append`, or if the standby sent no `get`.
 The writer renews the lock every 2 s, one `replace` each.
 A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
 
