@@ -10,7 +10,7 @@ A block fenced as `sh skip` is shown and not run.
 | what | how | listens on |
 |---|---|---|
 | the bucket | RustFS in the container `k3s-bucket`, for trying | `127.0.0.1:9000` |
-| the certificates | files that `openssl` makes in `/etc/kitva-k3s`, which only root reads | no port |
+| the secret and the certificates | files that `openssl` makes in `/etc/kitva-k3s`, which only root reads | no port |
 | the journal's Kitva | the container `k3s-kitva` | `127.0.0.1:2379` over TLS, admin `127.0.0.1:9090` |
 | the scratch | the container `k3s-kitva-scratch`, which is `kitva run -memory` | `127.0.0.1:2381` over TLS, admin `127.0.0.1:9091` |
 | k3s | the systemd service `k3s`, installed by `get.k3s.io` | its own ports |
@@ -25,7 +25,7 @@ The scratch holds what the cluster writes in volume and can lose, as [leases](..
 - A Linux host with systemd and Docker, where your user may run `docker`.
 - This repository checked out, with Go of the version in `go.mod`, `make`, `openssl` and `curl` 7.75 or newer.
 - `127.0.0.1:9000`, `2379`, `2381`, `9090` and `9091` free.
-- `sudo`, which the certificates' directory needs and k3s's installer calls itself.
+- `sudo`, which the directory of the secret and the certificates needs, k3s's installer calls itself, and the check uses to read the certificates.
 
 Run the blocks from the repository's root, in order, in one shell, since they share variables.
 They run alike in bash and zsh.
@@ -34,12 +34,13 @@ They run alike in bash and zsh.
 
 `waitfor` retries a command once a second until the seconds it is given have passed, and then fails and says how long it waited.
 `K` is how every `kubectl` call names k3s's kubeconfig, which k3s writes at `/etc/rancher/k3s/k3s.yaml`.
+`PKI` is the directory that holds the bucket's secret and the certificates.
 
 ```sh
 KITVA_IMAGE=kitva:dev
 BUCKET=kitva-k3s
 S3_KEY=kitva
-S3_SECRET=kitva-secret-key
+PKI=/etc/kitva-k3s
 K=(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml)
 
 waitfor() {
@@ -64,25 +65,39 @@ make image
 
 ## The bucket
 
-RustFS is pinned by the digest the lab uses, and the bucket is made as the lab makes it, with a signed `PUT`.
+The bucket holds every key and value of the cluster, Secrets among them, so its secret is random and lives in a file that only root reads.
+`openssl` makes it in `/etc/kitva-k3s`, beside the certificates below, as a file of mode 600 in a directory of mode 700.
+RustFS reads it from the file `RUSTFS_SECRET_KEY_FILE` names, and Kitva from a credentials file in the AWS SDK's shared format, which `AWS_SHARED_CREDENTIALS_FILE` names ([README](../../README.md#run-it)).
+RustFS's image runs as the user 10001, who cannot read a file that only root reads, so its container runs as root.
+No command puts the secret on its command line or prints it: it travels in files, pipes and standard input.
+
+```sh
+sudo install -d -m 700 "$PKI"
+openssl rand -hex 20 | sudo sh -c 'umask 077; cat > "$0/s3-secret"' "$PKI"
+sudo sh -c 'umask 077; printf "[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n" "$1" "$(cat "$0/s3-secret")" > "$0/s3-credentials"' "$PKI" "$S3_KEY"
+```
+
+RustFS is pinned by the digest the lab uses, and the bucket is made as the lab makes it, with a signed `PUT` for which `curl` reads the login from its standard input.
 RustFS answers before it can make a bucket, so the block repeats the `PUT` until the answer is 200 or 409.
 
 ```sh
-docker run -d --name k3s-bucket --restart unless-stopped -p 127.0.0.1:9000:9000 \
-  -e RUSTFS_ACCESS_KEY="$S3_KEY" -e RUSTFS_SECRET_KEY="$S3_SECRET" -v k3s-bucket:/data \
+docker run -d --name k3s-bucket --restart unless-stopped --user root -p 127.0.0.1:9000:9000 \
+  -e RUSTFS_ACCESS_KEY="$S3_KEY" -e RUSTFS_SECRET_KEY_FILE=/run/secrets/s3-secret \
+  -v "$PKI/s3-secret:/run/secrets/s3-secret:ro" -v k3s-bucket:/data \
   rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
 
 bucket_made() {
-  curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_KEY:$S3_SECRET" \
-    -X PUT "http://127.0.0.1:9000/$BUCKET" | grep -qE '^(200|409)$'
+  sudo sh -c 'printf "user = \"%s:%s\"\n" "$1" "$(cat "$0/s3-secret")"' "$PKI" "$S3_KEY" |
+    curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 --config - \
+      -X PUT "http://127.0.0.1:9000/$BUCKET" | grep -qE '^(200|409)$'
 }
 waitfor 60 bucket_made
 
 JOURNAL="s3://$BUCKET?endpoint=http://127.0.0.1:9000&prefix=k3s/"
-KITVA_ENV=(-e "AWS_ACCESS_KEY_ID=$S3_KEY" -e "AWS_SECRET_ACCESS_KEY=$S3_SECRET" -e AWS_REGION=us-east-1)
+KITVA_ENV=(-e AWS_SHARED_CREDENTIALS_FILE=/pki/s3-credentials -e AWS_REGION=us-east-1)
 ```
 
-For AWS S3 leave this block out and set the two variables the later blocks read.
+For AWS S3 leave the two blocks above out and set the two variables the later blocks read.
 Kitva reads credentials and the region as the AWS SDK reads them ([README](../../README.md#run-it)).
 This was not run against AWS.
 
@@ -100,7 +115,6 @@ The files go in `/etc/kitva-k3s`, a directory only root reads, with the keys at 
 The containers mount it read-only, and k3s, which runs as root, reads it in place.
 
 ```sh
-PKI=/etc/kitva-k3s
 sudo install -d -m 700 "$PKI"
 sudo openssl genrsa -out "$PKI/ca.key" 2048
 sudo openssl req -x509 -new -key "$PKI/ca.key" -subj /CN=kitva-k3s-ca -days 3650 -out "$PKI/ca.crt"
@@ -147,7 +161,7 @@ LOCK=(-lock-renew 2s -lock-ttl 6s)
 
 ## Kitva and its scratch
 
-Both mount the certificates read-only and take etcd's TLS flags ([README](../../README.md#run-it)).
+Both mount `/etc/kitva-k3s` read-only, which holds the bucket's credentials for the journal's Kitva too, and take etcd's TLS flags ([README](../../README.md#run-it)).
 `/readyz` passes on the writer only, so the blocks wait for it before k3s starts.
 
 ```sh
@@ -257,7 +271,7 @@ At rest the `replace` calls are the lock's renewals, and each `append` is a segm
 ## Remove it
 
 k3s encrypts its bootstrap data in the datastore under the server token and asks that the token be kept with the datastore ([k3s](https://docs.k3s.io/cli/token)), so a new install over an earlier install's journal needs that token.
-Remove the bucket's volume and the certificates with k3s, and everything starts from nothing.
+Remove the bucket's volume and the directory of the secret and the certificates with k3s, and everything starts from nothing.
 
 ```sh skip
 /usr/local/bin/k3s-uninstall.sh
