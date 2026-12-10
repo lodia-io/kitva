@@ -255,7 +255,7 @@ Run on 2026-12-10, before the recipe served TLS, with k3s v1.37.3+k3s1 in Docker
 | without the scratch | 158 | 30 |
 | with the scratch and the four overrides | 0.4 | 30 |
 
-On 2026-12-10 on the arm64 runner in CI, also before TLS, with the scratch, the log took 1 append in three minutes.
+On 2026-12-10 on the arm64 runner in CI, with the scratch, the log took 1 append in three minutes before TLS and 2 with it ([run 48545700327](https://github.com/lodia-io/kitva/actions/runs/48545700327)).
 Each append and each renewal is a conditional `PUT`, and S3 Standard charged $5.40 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
 So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s, which is computed from the 3 a minute of [the lock](#the-lock).
 

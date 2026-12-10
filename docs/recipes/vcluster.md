@@ -197,7 +197,8 @@ After a kill the first write came 8.2 s later.
 In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 716, 358 `get` of the lock and 358 `read` of the log's next index.
 The log took no `append`.
 At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $6.90 a month of 30 days and the standby's reads about $4.40.
-In CI on 2026-12-10, on amd64 ([run 48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761)): after a stop in order the first write came 5.2 s after the delete was sent, and the pod was gone after 3.5 s; after a kill it came 8.3 s later; in 180 s at rest the writer sent 89 requests and the standby 718.
+In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later; in 180 s at rest the writer sent 89 or 90 requests and the standby 716 or 718.
+So on the runner a stop in order handed over no sooner than a kill; where the time between the pod's end and the first write goes is not measured.
 
 The workflow runs the check after this document, and it is run by hand as follows.
 
