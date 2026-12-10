@@ -7,7 +7,9 @@ The workflow [`recipe-vcluster.yml`](../../.github/workflows/recipe-vcluster.yml
 A block fenced as `sh skip` is shown and not run.
 Run the blocks in one shell, since each uses what the one before it set.
 They run alike in bash and zsh.
-Every `kubectl`, `helm` and `kind` command names its kubeconfig file, so nothing reads or changes the current kube context.
+Every `kubectl` and `helm` command names a kubeconfig file of the recipe's own: `vcluster.kubeconfig` for the host cluster, which `kind` writes, and `tenant-a.kubeconfig` for the virtual cluster.
+`kind load` names the cluster and has no kubeconfig flag.
+So nothing reads or changes the current kube context.
 
 It needs Docker, Go, `make`, `kind`, `kubectl`, `helm`, `openssl` and `python3`.
 It ran with kind v0.33.0, kubectl v1.34.1 and Helm v4.2.4 on Docker Desktop (arm64) on 2026-12-10, and CI pins kind v0.33.0 and Helm v4.3.3.
