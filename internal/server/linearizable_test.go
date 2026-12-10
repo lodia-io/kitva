@@ -29,7 +29,7 @@ var register = porcupine.NondeterministicModel{
 	Step: func(st, input, output any) []any {
 		state, in, out := st.(int), input.(regIn), output.(regOut)
 		switch {
-		case !in.cas && (out.unknown || out.value == state):
+		case !in.cas && out.value == state:
 			return []any{state}
 		case !in.cas:
 			return nil
@@ -95,7 +95,10 @@ func TestLinearizableAcrossTakeovers(t *testing.T) {
 				cancel()
 				if out.unknown {
 					ret = int64(time.Hour)
-					time.Sleep(10 * time.Millisecond)
+					time.Sleep(time.Duration(testScale) * 10 * time.Millisecond)
+					if !in.cas {
+						continue
+					}
 				}
 				mu.Lock()
 				history = append(history, porcupine.Operation{ClientId: id, Input: in, Call: call, Output: out, Return: ret})

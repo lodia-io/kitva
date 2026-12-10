@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no TLS, no followers and no `RangeStream`, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
+It has no followers, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
 
 ## What it gives
 
@@ -69,13 +69,25 @@ A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or 
 The directory of a `file://` journal must exist, its filesystem must be local and have hard links (ext4, XFS, btrfs, APFS, tmpfs; not NFS, SMB or FUSE), and several processes may share it.
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 
-`kitva run` serves `/metrics` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
+`kitva run` serves `/metrics`, `/livez` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
 It exits on a journal that breaks a rule of the contract, on a prefix whose `root` is not a root, on a provider that does not serve `kitva.journal.v1` and on one whose `Info` names no store, which no wait mends.
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
-`:2379` serves etcd's API; `:9090` serves `/metrics`, `/readyz` (200 while this process is the writer) and `POST /checkpoint`.
-Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`.
+`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer) and `POST /checkpoint`, in plain HTTP.
+Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
+
+etcd's flags serve its API over TLS, with etcd's meaning:
+
+| flag | what |
+|---|---|
+| `-cert-file`, `-key-file` | the server's certificate and key, read at the start, so that a file that cannot be read or parsed stops it, and again at every handshake, so that a pair replaced on disk is served from the next one without a restart; a handshake whose files cannot be read fails and is logged |
+| `-trusted-ca-file` | the CAs, read once at the start, one of which must have signed a client's certificate; a client without one is refused, and a file with no certificate or with one that does not parse stops the start, where etcd starts on a file with no certificate and refuses every client |
+| `-client-cert-auth` | a client must present a certificate that `-trusted-ca-file`, or else the system's roots, verify |
+
+`-listen` takes no scheme: TLS is on when `-cert-file` and `-key-file` are both given, where etcd turns it on by an `https://` client URL.
+Without them the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start.
+TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
 Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.
 
@@ -87,9 +99,40 @@ make image && python3 lab/run.py lost r1
 
 builds the image and runs one scenario from zero: a real `kube-apiserver` and kubelet on Kitva, on a RustFS bucket in Docker; the serving site is removed with everything it held and another starts from the bucket alone.
 `JOURNAL=file python3 lab/run.py lost r1` keeps the journal on a Docker named volume that every site mounts, as a `file://` journal.
-It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27945), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig`.
+It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27951), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig` or `lab/.work/k3s.kubeconfig`.
 `lab/run-all.sh <label>` runs every scenario and `lab/sequences.sh` the five takeover sequences.
 `lab/lab.sh` also starts etcd in Kitva's place for the comparisons.
+
+Every Kitva and every etcd the lab starts serves TLS and refuses a client without a certificate.
+`lab.sh init` makes a CA, a server certificate for each of their containers (its name on the lab's network, `localhost` and `127.0.0.1`) and one client certificate, `etcd-client`, under `lab/.work/pki`; the API servers, k3s and `lab/tool` present it, and the API servers run at `-v=4`.
+`APISERVER_FLAGS` adds flags to the API servers a command starts, and `lab.sh apiserver-restart <site>` removes a site's API server and starts it again.
+
+What `kube-apiserver` and k3s need of Kitva is checked in four runs, each from a lab with nothing in it (`lab.sh clean`); `lab/lab.sh` with no argument lists its commands.
+
+```sh
+cd lab && ./lab.sh clean && ./lab.sh init && ./lab.sh ledger-up a
+until curl -sf http://127.0.0.1:27921/readyz; do sleep 0.2; done       # the ledger leads
+./lab.sh site-up a && ./lab.sh door a && ./lab.sh node-up
+K=(kubectl --kubeconfig .work/admin.kubeconfig)
+until "${K[@]}" get node sl-node >/dev/null 2>&1; do sleep 1; done    # the kubelet registers
+"${K[@]}" wait --for=condition=Ready node/sl-node --timeout=120s
+docker logs sl-a-apiserver 2>&1 | grep -c 'falling back to paginated list'   # 0
+"${K[@]}" get --raw /api/v1/namespaces/default/events >/dev/null       # a list that reaches storage
+"${K[@]}" get --raw /metrics | grep -E '^(apiserver_storage_list_duration_seconds_count|etcd_request_duration_seconds_count.*listStream)'
+curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="RangeStream"'
+./lab.sh rotate a                                                      # a new serial, the container not restarted
+"${K[@]}" get nodes
+```
+
+- **Lists stream.** The API server's log at `-v=4` has no line "falling back to paginated list"; the watch cache's lists at its start are counted as `listStream` in `etcd_request_duration_seconds`, and a list that reaches storage (events, which no watch cache serves) as `streamed="true"` in `apiserver_storage_list_duration_seconds`; the ledger's `grpc_server_handled_total` counts `RangeStream` calls answered OK.
+- **Both ways.** `python3 lab/run.py stream r1` puts 5,000 ConfigMaps of 10 KiB in one namespace and starts the API server twice with `--feature-gates=EtcdRangeStream=false` and twice without it, each time on a ledger restarted so that its memory is what the journal alone gives.
+  It prints, in a table, the start's lists of ConfigMaps (A, through the watch cache), a list of the namespace with the watch cache off for ConfigMaps (B, which `apiserver_storage_list_duration_seconds` counts, `streamed` false or true) and the ledger's peak `process_resident_memory_bytes`, sampled every 200 ms from the API server's start.
+- **k3s.** `./lab.sh k3s-up` starts a Kitva with TLS under the prefix `k3s/` of the lab's journal and `rancher/k3s` (`K3S_IMAGE`) with `--datastore-endpoint=https://…`, the three `--datastore-*file` flags and a token of the lab's own, traefik, servicelb, metrics-server and local-storage off, writes `.work/k3s.kubeconfig` for 127.0.0.1:27950, and returns once the node's kubelet of this start has reported.
+  Then `kubectl --kubeconfig .work/k3s.kubeconfig wait --for=condition=Ready node --all`, `create deployment web --image=registry.k8s.io/pause:3.10 --replicas=2`, `rollout status deployment/web`, `set image deployment/web '*=registry.k8s.io/pause:3.9'`, `rollout status deployment/web` again and `rollout history deployment/web`, which lists two revisions.
+  `./lab.sh k3s-down` removes both containers and leaves `k3s/` in the journal, so that the next `k3s-up` continues from it; `./lab.sh clean` removes it.
+- **Rotation.** `./lab.sh rotate a` writes a new certificate and key over the files of site A's ledger, which reads them again at every handshake, and prints the serial that a handshake to its port 27920 was served before and after, and that the container's start time is the same.
+  Docker Desktop's bind mount can show a file replaced by a rename as missing for a moment, so the first handshake after the replacement can fail with "no such file" and is logged at warning.
+  `rotate` tries again and prints how many failed.
 
 ## Layout
 

@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
 	"go.kitva.io/kitva/internal/ledger"
@@ -28,6 +31,27 @@ func NewNode(cfg Config) *Node {
 
 // Serving says whether the node has taken the log and answers requests.
 func (n *Node) Serving() bool { return n.serving.Load() && n.Leads() }
+
+// Livez answers 200 once the state of the node can be read, and while node returns none yet; 503 when the state
+// stays locked until the request ends, as at a prober's timeout.
+func Livez(node func() *Node) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n := node(); n != nil {
+			read := make(chan struct{})
+			go func() {
+				n.Stats()
+				close(read)
+			}()
+			select {
+			case <-read:
+			case <-r.Context().Done():
+				http.Error(w, "the state cannot be read", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+}
 
 // Kill ends the node as a crash would: nothing is released, and what it was writing is left as it is.
 func (n *Node) Kill() { n.killOnce.Do(func() { close(n.kill) }) }
@@ -78,11 +102,21 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
 	}
 
-	g := grpc.NewServer(
-		grpc.MaxRecvMsgSize(16<<20),
+	opts := []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(16 << 20),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
-	)
+	}
+	if n.TLS != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(n.TLS)))
+	}
+	if m := n.GRPCMetrics; m != nil {
+		opts = append(opts, grpc.ChainUnaryInterceptor(m.UnaryServerInterceptor()), grpc.ChainStreamInterceptor(m.StreamServerInterceptor()))
+	}
+	g := grpc.NewServer(opts...)
 	n.Register(g)
+	if m := n.GRPCMetrics; m != nil {
+		m.InitializeMetrics(g)
+	}
 	go func() { _ = g.Serve(lis) }()
 	n.serving.Store(true)
 

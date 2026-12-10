@@ -236,7 +236,7 @@ func (n *testNode) serve(t *testing.T) {
 
 func (n *testNode) waitServing(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Duration(testScale) * 10 * time.Second)
 	for !n.Serving() {
 		if time.Now().After(deadline) {
 			t.Fatal("the node does not serve")

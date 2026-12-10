@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,11 +18,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.etcd.io/etcd/client/pkg/v3/tlsutil"
 
 	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/internal/ledger"
@@ -192,7 +196,7 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
-	admin := fs.String("admin", ":9090", "where /metrics, /readyz and /checkpoint are served")
+	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz and /checkpoint are served")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long the lock stays valid after a renewal")
@@ -200,6 +204,10 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	quota := fs.Int64("quota-bytes", 0, "refuse puts once this many bytes of keys and values live; 0 for no limit")
 	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments")
 	ckptBytes := fs.Int("checkpoint-bytes", 64<<20, "or this many bytes and no fewer than the state has")
+	certFile := fs.String("cert-file", "", "serve the etcd API over TLS with this certificate, read again at every handshake; needs -key-file")
+	keyFile := fs.String("key-file", "", "the key of -cert-file, read again at every handshake")
+	caFile := fs.String("trusted-ca-file", "", "the CAs a client's certificate must be signed by, read once at the start; a client without one is refused")
+	clientCertAuth := fs.Bool("client-cert-auth", false, "refuse a client without a certificate that -trusted-ca-file, or else the system's roots, verify")
 	_ = fs.Parse(args)
 
 	var u *journals.URL
@@ -209,12 +217,18 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		if u, err = journals.Parse(*where); err != nil {
 			return err
 		}
-		counted = &journals.Counted{}
+		counted = journals.NewCounted()
+	}
+	tlsConfig, err := serverTLS(log, *certFile, *keyFile, *caFile, *clientCertAuth)
+	if err != nil {
+		return err
 	}
 
 	var node atomic.Pointer[server.Node]
+	reg, grpcMetrics := newRegistry(&node, counted)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) { metrics(w, node.Load(), counted) })
+	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.Handle("/livez", server.Livez(node.Load))
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if n := node.Load(); n != nil && n.Serving() {
 			return
@@ -239,7 +253,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}()
 	defer adminServer.Close()
 
-	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes}
+	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
 	if !*memory {
 		var opened *journals.Opened
 		err := again(ctx, log, 0, func() error {
@@ -279,47 +293,62 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	return n.Serve(ctx, lis)
 }
 
-// metrics writes what the process knows; srv is nil until the journal is open, and b is nil with -memory.
-func metrics(w http.ResponseWriter, srv *server.Node, b *journals.Counted) {
-	if srv == nil {
-		fmt.Fprint(w, "kitva_writer 0\n")
-	} else {
-		rev, keys, live, leases := srv.Stats()
-		role := 0
-		if srv.Serving() {
-			role = 1
-		}
-		fmt.Fprintf(w, "kitva_writer %d\nkitva_revision %d\nkitva_keys %d\nkitva_live_bytes %d\nkitva_leases %d\nkitva_checkpoints_total %d\n",
-			role, rev, keys, live, leases, srv.Checkpoints.Load())
-		if srv.Ledger != nil {
-			fmt.Fprintf(w, "kitva_log_index %d\nkitva_term %d\n", srv.Ledger.Loaded(), srv.Ledger.Term())
-		}
+// serverTLS is how the etcd API is served, from etcd's flags and with their meaning, or nil for plain text.
+// Certificates stays empty, since crypto/tls otherwise calls GetCertificate only for a client that sends a server
+// name, and one that dials an IP address sends none.
+func serverTLS(log *slog.Logger, certFile, keyFile, caFile string, clientCertAuth bool) (*tls.Config, error) {
+	switch {
+	case certFile == "" && keyFile == "" && caFile != "":
+		return nil, errors.New("-trusted-ca-file needs -cert-file and -key-file")
+	case certFile == "" && keyFile == "" && clientCertAuth:
+		return nil, errors.New("-client-cert-auth needs -cert-file and -key-file")
+	case certFile == "" && keyFile == "":
+		return nil, nil
+	case certFile == "":
+		return nil, errors.New("-key-file needs -cert-file")
+	case keyFile == "":
+		return nil, errors.New("-cert-file needs -key-file")
 	}
-	if b != nil {
-		for op, n := range map[string]int64{"get": b.Gets.Load(), "create": b.Creates.Load(), "replace": b.Replaces.Load(), "list": b.Lists.Load(), "delete": b.Deletes.Load(),
-			"append": b.Appends.Load(), "read": b.Reads.Load(), "trim": b.Trims.Load()} {
-			fmt.Fprintf(w, "kitva_bucket_requests_total{op=%q} %d\n", op, n)
-		}
-		for op, counts := range b.Times() {
-			var sum int64
-			for i, n := range counts {
-				sum += n
-				le := "+Inf"
-				if i < len(journals.Bounds) {
-					le = strconv.FormatFloat(journals.Bounds[i], 'g', -1, 64)
-				}
-				fmt.Fprintf(w, "kitva_bucket_seconds_bucket{op=%q,le=%q} %d\n", op, le, sum)
+	if _, err := loadPair(certFile, keyFile); err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := loadPair(certFile, keyFile)
+			if err != nil {
+				log.WarnContext(hello.Context(), "a handshake failed: its certificate cannot be read", "err", err)
 			}
-		}
-		for k, n := range b.Failed() {
-			fmt.Fprintf(w, "kitva_bucket_failed_total{op=%q,status=%q} %d\n", k[0], k[1], n)
-		}
+			return cert, err
+		},
 	}
-	if raw, err := os.ReadFile("/proc/self/status"); err == nil {
-		for line := range strings.SplitSeq(string(raw), "\n") {
-			if f := strings.Fields(line); len(f) == 3 && f[0] == "VmRSS:" {
-				fmt.Fprintf(w, "kitva_resident_kib %s\n", f[1])
-			}
-		}
+	if caFile != "" || clientCertAuth {
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
+	if caFile != "" {
+		pool, err := tlsutil.NewCertPool([]string{caFile})
+		if err != nil {
+			return nil, fmt.Errorf("-trusted-ca-file: %w", err)
+		}
+		if pool.Equal(x509.NewCertPool()) {
+			return nil, fmt.Errorf("-trusted-ca-file: no certificate in %s", caFile)
+		}
+		cfg.ClientCAs = pool
+	}
+	return cfg, nil
+}
+
+func loadPair(certFile, keyFile string) (*tls.Certificate, error) {
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("-cert-file: %w", err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("-key-file: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("-cert-file %s and -key-file %s: %w", certFile, keyFile, err)
+	}
+	return &cert, nil
 }

@@ -72,5 +72,5 @@ kill -TERM "$kitva"
 wait "$kitva"
 took "a provider restarted under kitva run"
 
-(cd "$root" && KUBECONFIG=/nonexistent KITVA_TEST_JOURNAL="unix://$work/a.sock?prefix=suite/" go test -count=1 -race ./internal/server/)
+(cd "$root" && KUBECONFIG=/nonexistent KITVA_TEST_SCALE=4 KITVA_TEST_JOURNAL="unix://$work/a.sock?prefix=suite/" go test -count=1 -race ./internal/server/)
 took "the server's suite on a provider"
