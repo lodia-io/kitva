@@ -32,7 +32,7 @@ They run alike in bash and zsh.
 
 ## Settings
 
-`waitfor` retries a command once a second, for the seconds it is given at most, and fails when they run out.
+`waitfor` retries a command once a second until the seconds it is given have passed, and then fails and says how long it waited.
 `K` is how every `kubectl` call names k3s's kubeconfig, which k3s writes at `/etc/rancher/k3s/k3s.yaml`.
 
 ```sh
@@ -43,13 +43,13 @@ S3_SECRET=kitva-secret-key
 K=(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml)
 
 waitfor() {
-  local seconds=$1
+  local seconds=$1 start=$SECONDS
   shift
-  for _ in $(seq "$seconds"); do
+  while [ $((SECONDS - start)) -lt "$seconds" ]; do
     "$@" && return 0
     sleep 1
   done
-  echo "gave up after ${seconds}s waiting for: $*" >&2
+  echo "gave up after $((SECONDS - start)) s waiting for: $*" >&2
   return 1
 }
 ```
@@ -165,6 +165,7 @@ The installer runs `sudo` itself.
 It returns once k3s reports ready, which k3s does once its API server answers, so a Kitva that is not serving keeps it waiting; `journalctl -u k3s` shows why.
 
 - `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
+- `timeout 600` ends the installer after ten minutes, where its wait for k3s to report ready has no bound of its own.
 - `--datastore-endpoint=https://127.0.0.1:2379` becomes the API server's `--etcd-servers`, and `--datastore-cafile`, `--datastore-certfile` and `--datastore-keyfile` become its `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile` ([`pkg/daemons/control/server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/daemons/control/server.go#L343-L359)).
 - `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
   The format is `group/resource#servers`, overrides separated by commas; the core group is empty, so its resources start with a slash.
@@ -179,7 +180,7 @@ It returns once k3s reports ready, which k3s does once its API server answers, s
 
 ```sh
 SCRATCH=https://127.0.0.1:2381
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -s - server \
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 timeout 600 sh -s - server \
   --datastore-endpoint=https://127.0.0.1:2379 \
   --datastore-cafile="$PKI/ca.crt" --datastore-certfile="$PKI/client.crt" --datastore-keyfile="$PKI/client.key" \
   --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \

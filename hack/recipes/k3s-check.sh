@@ -14,13 +14,13 @@ fail() {
 }
 
 waitfor() {
-  local seconds=$1
+  local seconds=$1 start=$SECONDS
   shift
-  for _ in $(seq "$seconds"); do
+  while [ $((SECONDS - start)) -lt "$seconds" ]; do
     "$@" && return 0
     sleep 1
   done
-  fail "gave up after ${seconds}s waiting for: $*"
+  fail "gave up after $((SECONDS - start)) s waiting for: $*"
 }
 
 metric() { curl -sf --max-time 10 "$1/metrics" | sed -n "s/^$2 //p"; }
