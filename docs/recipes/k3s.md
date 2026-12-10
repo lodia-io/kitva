@@ -137,6 +137,8 @@ Kitva keeps a lock in the journal and renews it with one `replace` request each 
 A Kitva that crashed, was killed or lost its host leaves the lock valid, and the one that starts after it serves only once the lock's validity has run out, plus one renewal's round trip.
 Until then the API server cannot write.
 A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
+It takes Kitva up to 7 s: up to 2 s for its streams to end and up to 5 s to release the lock ([node.go](../../internal/server/node.go)).
+So both containers take `--stop-timeout 10`: Docker Desktop 29.1.3 on a Mac gave a container 1 s, killed Kitva before the release, and the next start waited out the lock.
 The recipe uses the defaults.
 
 ```sh
@@ -150,9 +152,9 @@ Both mount the certificates read-only and take etcd's TLS flags ([README](../../
 
 ```sh
 TLS=(-cert-file /pki/server.crt -key-file /pki/server.key -trusted-ca-file /pki/ca.crt -client-cert-auth)
-docker run -d --name k3s-kitva-scratch --restart unless-stopped --network host -v "$PKI:/pki:ro" \
+docker run -d --name k3s-kitva-scratch --restart unless-stopped --stop-timeout 10 --network host -v "$PKI:/pki:ro" \
   "$KITVA_IMAGE" run -memory -listen 127.0.0.1:2381 -admin 127.0.0.1:9091 "${TLS[@]}"
-docker run -d --name k3s-kitva --restart unless-stopped --network host -v "$PKI:/pki:ro" "${KITVA_ENV[@]}" \
+docker run -d --name k3s-kitva --restart unless-stopped --stop-timeout 10 --network host -v "$PKI:/pki:ro" "${KITVA_ENV[@]}" \
   "$KITVA_IMAGE" run -listen 127.0.0.1:2379 -admin 127.0.0.1:9090 -journal "$JOURNAL" "${LOCK[@]}" "${TLS[@]}"
 
 waitfor 120 curl -sf http://127.0.0.1:9090/readyz
