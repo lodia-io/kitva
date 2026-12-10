@@ -1,4 +1,5 @@
 ARCH ?= $(shell docker version --format '{{.Server.Arch}}')
+IMAGE = kitva:dev
 
 build = CGO_ENABLED=0 GOOS=linux GOARCH=$(1) go build -trimpath -ldflags='-s -w' -o bin/kitva-linux-$(1) ./cmd/kitva
 
@@ -12,7 +13,7 @@ test:
 
 image:
 	$(call build,$(ARCH))
-	docker build -q --platform linux/$(ARCH) -t kitva:dev .
+	docker build -q --platform linux/$(ARCH) -t $(IMAGE) .
 
 binaries:
 	$(call build,amd64)

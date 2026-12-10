@@ -122,3 +122,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `runScenario` in `test/robustness/scenario.go` gives etcd's watch collector a context that is never cancelled, and leaves it behind if it has not reached the traffic's last revision a minute after the traffic's end, since `watchUntilRevision` in `robustness/client/watch.go:61-100` of `go.etcd.io/etcd/tests/v3` v3.7.4 has no case for its context's end: cancelled, or with its clients closed, it opens a new watch at once, without end, 3.3 million recorded in 5 s.
   A scenario whose watch never catches up leaves that goroutine and its clients behind, and its report holds the traffic's clients only.
   Undo it once etcd's collector returns when its context ends: pass it `ctx` cancelled a minute after the traffic's end, wait for it, and delete the `// @todo` and this item.
+
+## The conformance run
+
+- On a cancel or a timeout of its step the runner gives `run.sh` 2.5 s after its SIGTERM before it kills it, so the cleanup may not save the cluster's logs.
+- `run.sh` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.

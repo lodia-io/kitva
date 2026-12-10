@@ -4,3 +4,4 @@ lab/results/
 lab/.srl
 *.kubeconfig
 test/storage/apiserver/
+conformance-out/

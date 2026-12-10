@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# Stands in, through links named after them, for the commands run.sh calls that reach a Docker host, a cluster or the
+# network: docker, kind, hydrophone, make, curl and go, and for kubectl and helm, which it never calls; python3 passes
+# through to the real one. yq, od, mktemp and the coreutils are real. A Docker host is kept in $STUB_STATE, the artifacts
+# of a passing run in $STUB_ARTIFACTS, each call logged to $STUB_LOG with the KUBECONFIG it saw.
+# It answers the subcommands run.sh uses and exits 99 on any other, so that no real binary is reached.
+# What Kitva's log, its end state and its metrics show depends on whether hydrophone has run in this run ($STUB_LOG.ran).
+set -u
+
+name=${0##*/}
+echo "K=${KUBECONFIG-unset} $name $*" >>"$STUB_LOG"
+
+unexpected() {
+  echo "UNEXPECTED $name $*" >>"$STUB_LOG"
+  echo "stub: $name $*" >&2
+  exit 99
+}
+
+wait_for() {
+  local i
+  for i in $(seq 600); do
+    "$@" && return 0
+    sleep 0.05
+  done
+  echo "stub: gave up waiting" >&2
+  exit 97
+}
+
+released() { [ -e "$STUB_LOG.release" ]; }
+
+ran() { [ -e "$STUB_LOG.ran" ]; }
+
+hold() {
+  [ "${STUB_HOLD-}" = "$1" ] || return 0
+  : >"$STUB_LOG.holding"
+  wait_for released
+}
+
+arrived() { [ "$(wc -l <"$STUB_BARRIER" | tr -d ' ')" -ge 2 ]; }
+
+barrier() {
+  [ -n "${STUB_BARRIER-}" ] || return 0
+  echo "$$" >>"$STUB_BARRIER"
+  wait_for arrived
+}
+
+has() { [ -e "$STUB_STATE/$1/$2" ]; }
+add() { : >"$STUB_STATE/$1/$2"; }
+drop() { rm "$STUB_STATE/$1/$2" 2>/dev/null; }
+
+case $name in
+  go)
+    [ $# -eq 3 ] && [ "$1 $2" = "version -m" ] || unexpected "$@"
+    printf '%s\n' "$3: go1.27.4" "	mod	sigs.k8s.io/hydrophone	${STUB_HYDROPHONE_VERSION:-v0.8.0}	h1:stub"
+    ;;
+
+  make)
+    [ $# -eq 2 ] && [ "$1" = image ] || unexpected "$@"
+    case $2 in IMAGE=?*) ;; *) unexpected "$@" ;; esac
+    barrier
+    [ "${STUB_MAKE_EXIT:-0}" -eq 0 ] || exit "$STUB_MAKE_EXIT"
+    add images "${2#IMAGE=}"
+    ;;
+
+  curl)
+    for url; do :; done
+    case $url in
+      https://raw.githubusercontent.com/kubernetes/kubernetes/v*/test/conformance/testdata/conformance.yaml)
+        while [ $# -gt 0 ]; do
+          [ "$1" != -o ] || { cp "$STUB_ARTIFACTS/conformance.yaml" "$2" && exit 0; }
+          shift
+        done
+        exit 1
+        ;;
+      http://127.0.0.1:55555/readyz) ;;
+      http://127.0.0.1:55555/metrics)
+        if ran; then
+          cat "$STUB_ARTIFACTS/metrics.txt"
+        else
+          sed -E '/grpc_method="(Range|Txn)"/s/} .*$/} 0/' "$STUB_ARTIFACTS/metrics.txt"
+        fi
+        ;;
+      *) unexpected "$@" ;;
+    esac
+    ;;
+
+  python3)
+    case "$*" in
+      "-I -c "*) ;;
+      "-I "*"/junit.py "*) hold junit ;;
+      *) unexpected "$@" ;;
+    esac
+    exec "$STUB_REAL_PYTHON3" "$@"
+    ;;
+
+  hydrophone)
+    kubeconfig= outdir=
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --kubeconfig) kubeconfig=${2-}; shift 2 ;;
+        --output-dir) outdir=${2-}; shift 2 ;;
+        --parallel) shift 2 ;;
+        --conformance) shift ;;
+        *) unexpected "$@" ;;
+      esac
+    done
+    hold hydrophone
+    cluster=$(sed -n 's/^current-context //p' "$kubeconfig" 2>/dev/null)
+    if [ -z "$cluster" ] || ! grep -qxF "cluster $cluster" "$kubeconfig" || ! has clusters "$cluster"; then
+      echo "stub: hydrophone was not given a kubeconfig whose current context is a cluster that exists" >&2
+      exit 98
+    fi
+    echo "K=${KUBECONFIG-unset} hydrophone-target $cluster" >>"$STUB_LOG"
+    cp "$STUB_ARTIFACTS/junit_01.xml" "$STUB_ARTIFACTS/e2e.log" "$outdir"
+    : >"$STUB_LOG.ran"
+    exit "${STUB_HYDROPHONE_EXIT:-0}"
+    ;;
+
+  kind)
+    case ${1-} in
+      version)
+        [ $# -eq 1 ] || unexpected "$@"
+        echo "kind ${STUB_KIND_VERSION:-v0.33.0} go1.27.4 linux/amd64"
+        ;;
+      export)
+        [ $# -eq 5 ] && [ "$2" = logs ] && [ "$4" = --name ] || unexpected "$@"
+        if ! has clusters "$5"; then
+          echo "ERROR: unknown cluster \"$5\"" >&2
+          exit 1
+        fi
+        mkdir -p "$3"
+        echo "logs of $5" >"$3/stub"
+        ;;
+      create | delete)
+        verb=$1
+        [ "${2-}" = cluster ] || unexpected "$@"
+        shift 2
+        cluster= kubeconfig= retain=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            --name) cluster=${2-}; shift 2 ;;
+            --kubeconfig) kubeconfig=${2-}; shift 2 ;;
+            --retain) retain=1; shift ;;
+            --image | --config | --wait) shift 2 ;;
+            *) unexpected "$verb cluster $*" ;;
+          esac
+        done
+        if [ -z "$cluster" ] || [ -z "$kubeconfig" ]; then
+          echo "stub: kind $verb cluster without --name and --kubeconfig would act on the current context" >&2
+          exit 98
+        fi
+        # A kubeconfig holds a line "cluster NAME" for each cluster in it and one "current-context NAME": create merges
+        # into it and switches the current context, delete removes its own lines, as kind v0.33.0 does.
+        if [ "$verb" = delete ]; then
+          drop clusters "$cluster"
+          if [ -f "$kubeconfig" ]; then
+            grep -vE "^(cluster|current-context) $cluster\$" "$kubeconfig" >"$kubeconfig.new"
+            mv "$kubeconfig.new" "$kubeconfig"
+          fi
+          exit 0
+        fi
+        if has clusters "$cluster"; then
+          echo "ERROR: failed to create cluster: node(s) already exist for a cluster with the name \"$cluster\"" >&2
+          exit 1
+        fi
+        add clusters "$cluster"
+        if [ "${STUB_KIND_CREATE_EXIT:-0}" -ne 0 ]; then
+          [ -n "$retain" ] || drop clusters "$cluster"
+          exit "$STUB_KIND_CREATE_EXIT"
+        fi
+        {
+          grep -vE "^(current-context |cluster $cluster\$)" "$kubeconfig" 2>/dev/null
+          echo "cluster $cluster"
+          echo "current-context $cluster"
+        } >"$kubeconfig.new"
+        mv "$kubeconfig.new" "$kubeconfig"
+        ;;
+      *) unexpected "$@" ;;
+    esac
+    ;;
+
+  docker)
+    case ${1-} in
+      info) exit "${STUB_DOCKER_INFO_EXIT:-0}" ;;
+      network)
+        case ${2-} in
+          inspect) has networks "${3-}" || exit 1 ;;
+          create)
+            [ $# -eq 7 ] && [ "$3 $4 $5 $6" = "-d bridge -o com.docker.network.bridge.enable_ip_masquerade=true" ] || unexpected "$@"
+            if has networks "$7"; then
+              echo "Error response from daemon: network with name $7 already exists" >&2
+              exit 1
+            fi
+            add networks "$7"
+            ;;
+          *) unexpected "$@" ;;
+        esac
+        ;;
+      volume)
+        case "${2-} $#" in
+          "create 3") add volumes "$3" ;;
+          "rm 4") [ "$3" = -f ] || unexpected "$@"; drop volumes "$4"; exit 0 ;;
+          *) unexpected "$@" ;;
+        esac
+        ;;
+      run)
+        shift
+        container= volume= mounts=
+        while [ $# -gt 0 ]; do
+          case $1 in
+            -d) shift ;;
+            --name) container=${2-}; shift 2 ;;
+            -v)
+              volume=${2%%:*}
+              case $volume in /*) mounts="${mounts}bind:${2#*:} " ;; *) mounts="${mounts}volume:${2#*:} " ;; esac
+              shift 2
+              ;;
+            --network | --restart | -p) shift 2 ;;
+            *) break ;;
+          esac
+        done
+        [ -n "$container" ] && [ $# -gt 0 ] || unexpected "run $*"
+        has images "$1" || { echo "Unable to find image '$1' locally" >&2; exit 125; }
+        if has containers "$container"; then
+          echo "docker: Error response from daemon: Conflict. The container name \"/$container\" is already in use" >&2
+          exit 125
+        fi
+        case $volume in '' | /*) ;; *) add volumes "$volume" ;; esac
+        shift
+        echo "cmd=$* mounts=$mounts" >"$STUB_STATE/containers/$container"
+        echo "stub-container-id"
+        ;;
+      port)
+        [ $# -eq 3 ] && [ "$3" = 9090/tcp ] || unexpected "$@"
+        has containers "$2" || exit 1
+        echo "127.0.0.1:55555"
+        ;;
+      inspect)
+        [ $# -eq 4 ] && [ "$2" = -f ] || unexpected "$@"
+        has containers "$4" || exit 1
+        case $3 in
+          *NetworkSettings*) sed 's#^http://##; s#:2379$##' "$STUB_ARTIFACTS/endpoint.txt" ;;
+          running=*)
+            if ran && [ -n "${STUB_RESTART_DURING_HYDROPHONE-}" ]; then
+              sed 's/restarts=0/restarts=1/' "$STUB_ARTIFACTS/container-start.txt"
+            else
+              cat "$STUB_ARTIFACTS/container-start.txt"
+            fi
+            ;;
+          cmd=*) cat "$STUB_STATE/containers/$4" ;;
+          *) unexpected "$@" ;;
+        esac
+        ;;
+      exec)
+        cluster=${2-}
+        has clusters "${cluster%-control-plane}" || exit 1
+        shift 2
+        case "$*" in
+          "kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o "*) cat "$STUB_ARTIFACTS/nodes.txt" ;;
+          "ls -1 /etc/kubernetes/manifests") cat "$STUB_ARTIFACTS/manifests.txt" ;;
+          "cat /etc/kubernetes/manifests/kube-apiserver.yaml") cat "$STUB_ARTIFACTS/kube-apiserver.yaml" ;;
+          *) unexpected "exec $cluster $*" ;;
+        esac
+        ;;
+      logs)
+        [ $# -eq 2 ] || unexpected "$@"
+        has containers "$2" || { echo "Error: No such container: $2" >&2; exit 1; }
+        # Kitva logs to stderr, which docker logs gives back on its own stderr.
+        cat "$STUB_ARTIFACTS/kitva.log" >&2
+        ! ran || [ -z "${STUB_KITVA_LOG_DURING_HYDROPHONE-}" ] || echo "$STUB_KITVA_LOG_DURING_HYDROPHONE" >&2
+        ;;
+      rm)
+        [ $# -eq 4 ] && [ "$2 $3" = "-f -v" ] || unexpected "$@"
+        drop containers "$4" || exit 1
+        ;;
+      rmi)
+        [ $# -eq 2 ] || unexpected "$@"
+        drop images "$2" || exit 1
+        ;;
+      *) unexpected "$@" ;;
+    esac
+    ;;
+
+  *) unexpected "$@" ;;
+esac
