@@ -92,6 +92,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Recipes
 
 - The recipes build and load `kitva:dev`, since the image is private; at the first release they name `ghcr.io/lodia-io/kitva:<version>`.
+  Nothing pushes a version's tag yet, and the package is made public by hand in its settings.
 - The vCluster recipe runs vCluster's default distro, Kubernetes v1.36.6, which pages its lists: on v1.37.3 vCluster 0.38.0's controller manager does not start ([vcluster#4286](https://github.com/loft-sh/vcluster/issues/4286)); 1.37 once a release carries the fix.
-- Every `:pr-<n>` and `:sha-<12 hex>` image stays on GHCR; nothing removes old ones.
+- Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` image stays on GHCR; nothing removes old ones.
+  Each carries the provenance build-push-action adds by default, which holds the build's whole GitHub event: a pull request's title and body, a push's commit messages and their authors' names and addresses.
+  Before the package is made public while the repository is private, those versions are deleted or the provenance is turned off.
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.

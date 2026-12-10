@@ -8,10 +8,11 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - **A recipe is a document in `docs/recipes/` that CI runs as it stands.**
   `hack/recipes/run.sh` runs every block fenced ```` ```sh ```` at the start of a line, in order, as one script under `bash -euxo pipefail` from the repository's root; a block fenced ```` ```sh skip ```` is shown and not run.
   A script `hack/recipes/<name>-check.sh` then checks the cluster the document left, and prints what it measured.
-  The blocks run alike in bash and zsh, name the kubeconfig in every `kubectl`, `helm` and `kind` command, and wait with a bound.
+  The blocks run alike in bash and zsh, name the kubeconfig in every `kubectl` and `helm` command, have `kind` write its kubeconfig to a file of the recipe's own, and wait with a bound.
 - **Each recipe has a workflow of its own** that runs every night, on demand, and on a pull request that changes the recipe's document, its files, its check, `run.sh` or the workflow; never on Kitva's code, which `ci.yml` covers.
   The k3s recipe runs on an arm64 runner and the vCluster recipe on an amd64 one, so that each architecture runs a recipe every night.
-- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request.
+- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request that changes the `Dockerfile`, the `Makefile`, `go.mod`, `go.sum` or the workflow.
+  The pushed image is then started on an amd64 and an arm64 runner, each of which must pull its own architecture and see `/readyz` pass.
   The package is private and linked to the repository; until the first release the recipes build `kitva:dev` with `make image`.
 - **k3s on one host**: Kitva and a scratch run as containers on `127.0.0.1` in plain text, and k3s's API server sends `/events`, `coordination.k8s.io/leases`, `/apiServerIPInfo` and `/apiServerPeerIPInfo` to the scratch with `--etcd-servers-overrides`.
 - **vCluster**: two Kitvas, a writer and a standby, behind a Service that selects the ready pod, as a Deployment with `strategy: Recreate` and no PodDisruptionBudget; TLS from certificates cert-manager makes; `/events`, `coordination.k8s.io/leases` and `/apiServerPeerIPInfo` to the scratch; vCluster's default distro, Kubernetes v1.36.6.
