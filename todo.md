@@ -79,7 +79,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The kit cannot remove a write, cancelled or answered not known, that lands after it has ended.
 - A check of the kit that finds something after a write whose answer was not known ends with `error` and no verdict, and the provider runs the kit again.
   A model of every check's calls that ends a write not known at the read that settles it, as `create-race`, `append-race` and `replace-race` have, would give one.
-- `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown/replace-race` failed once in CI, "[] after 541 writes not known, want rules 9 and 12": the broken journal it runs, which lets two replaces under one tag both succeed, shows it only when both land within one millisecond.
+- `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown/replace-race` failed in two of the nineteen CI runs of 2026-12-09 and 2026-12-10, "[] after 541 writes not known, want rules 9 and 12" and the same after 536: the broken journal it runs, which lets two replaces under one tag both succeed, shows it only when both land within one millisecond.
 
 ## The example provider
 
