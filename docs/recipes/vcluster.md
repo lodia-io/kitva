@@ -174,6 +174,7 @@ It fails unless the new writer's log says that it took a lock that was released,
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
 Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
+It fails if the writer is another pod after the rest, if a count went down, or if the writer sent no `replace`.
 The writer renews the lock every 2 s, one `replace` each.
 A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
 

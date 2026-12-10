@@ -39,7 +39,27 @@ one_writer() {
 pods() { listed | awk -F'\t' '$2 == "Running" && $3 == "" { print $1 }'; }
 metrics() { "${KITVA[@]}" get --raw "/api/v1/namespaces/tenant-a-kitva/pods/$1:9090/proxy/metrics"; }
 gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
-requests() { metrics "$1" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \([0-9]*\)$/\1 \2/p'; }
+# A count prints in exponent form from a million on, so it is read as a number.
+requests() { metrics "$1" | awk '/^kitva_bucket_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
+
+# Prints what a Kitva sent the bucket between its two snapshots, and fails if a count went down, if nothing was counted,
+# or if the call named as $3 was not sent.
+table() {
+  awk -v label="$1 $2" -v must="${3:-}" '
+    NR == FNR { before[$1] = $2; next }
+    {
+      delta = $2 - before[$1]
+      calls = calls sprintf(" %s %.0f", $1, delta)
+      total += delta
+      n++
+      if (delta < 0) down = 1
+      if ($1 == must) sent = delta
+    }
+    END {
+      printf "%s:%s (total %.0f)\n", label, calls, total
+      if (n == 0 || down || (must != "" && sent <= 0)) exit 1
+    }' "$WORK/$1.before" "$WORK/$1.after"
+}
 
 # Two pods run, one is the writer, and the other has opened the journal and read as far as the writer's log.
 settled() {
@@ -124,10 +144,9 @@ follower=$(pods | grep -vx "$leader")
 requests "$leader" > "$WORK/writer.before"
 requests "$follower" > "$WORK/standby.before"
 sleep "$REST"
+[ "$(writer)" = "$leader" ] || fail "the writer was $leader before the rest and is $(writer) after it, so the counts are of the wrong roles"
 requests "$leader" > "$WORK/writer.after"
 requests "$follower" > "$WORK/standby.after"
 echo "requests to the bucket in $REST s at rest, by call:"
-for role in writer:"$leader" standby:"$follower"; do
-  awk -v label="${role%%:*} ${role#*:}" 'NR == FNR { before[$1] = $2; next } { calls = calls sprintf(" %s %d", $1, $2 - before[$1]); total += $2 - before[$1] } END { printf "%s:%s (total %d)\n", label, calls, total }' \
-    "$WORK/${role%%:*}.before" "$WORK/${role%%:*}.after"
-done
+table writer "$leader" replace || fail "a count of the writer went down, nothing was counted, or the writer sent no replace"
+table standby "$follower" || fail "a count of the standby went down, or nothing was counted"
