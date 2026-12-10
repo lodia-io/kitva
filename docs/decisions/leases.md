@@ -14,7 +14,7 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 
 ## Why
 
-- **`kube-apiserver` only grants leases**, one lease shared by many objects with a similar TTL, never `LeaseKeepAlive` and never `LeaseRevoke` ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and only for objects with a TTL, which today are Events.
+- **`kube-apiserver` only grants leases**, one lease shared by many objects with a similar TTL, never `LeaseKeepAlive` and never `LeaseRevoke` ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and only for objects with a TTL: Events, and the API server's records of itself, which the lease endpoint reconciler ([lease.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controlplane/reconcilers/lease.go)) and the peer reconciler ([peer_endpoint_lease.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/reconcilers/peer_endpoint_lease.go)) write every 10 s.
 - **Events and `coordination.k8s.io` Leases are most of an idle cluster's writes.**
   In the lab a cluster at rest wrote about 6 revisions a minute with its Leases and Events in a scratch and about 78 with them in the log.
 - **etcd guarantees** that a key attached to a lease is deleted when the lease ends and that a lease never ends early ([API guarantees](https://github.com/etcd-io/website/blob/main/content/en/docs/v3.6/learning/api_guarantees.md)); a start that gives every lease its full time again keeps the second.
