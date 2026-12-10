@@ -1,4 +1,5 @@
-// tool talks to an etcd endpoint from the host, past the API server.
+// tool talks to an etcd endpoint from the host, past the API server, over TLS with the lab's certificates in ../pki
+// of the directory it is in.
 //
 //	tool rev <endpoint>                                  the endpoint's revision
 //	tool get <endpoint> <key>                            the stored value, raw
@@ -10,8 +11,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -27,12 +31,25 @@ func must(err error) {
 	}
 }
 
+func clientTLS() *tls.Config {
+	exe, err := os.Executable()
+	must(err)
+	pki := filepath.Join(filepath.Dir(exe), "..", "pki")
+	pair, err := tls.LoadX509KeyPair(filepath.Join(pki, "etcd-client.crt"), filepath.Join(pki, "etcd-client.key"))
+	must(err)
+	ca, err := os.ReadFile(filepath.Join(pki, "ca.crt"))
+	must(err)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(ca)
+	return &tls.Config{Certificates: []tls.Certificate{pair}, RootCAs: roots}
+}
+
 func main() {
 	if len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: tool rev|get|fill <endpoint> ...")
 		os.Exit(2)
 	}
-	cli, err := clientv3.New(clientv3.Config{Endpoints: []string{os.Args[2]}, DialTimeout: 3 * time.Second})
+	cli, err := clientv3.New(clientv3.Config{Endpoints: []string{"https://" + os.Args[2]}, DialTimeout: 3 * time.Second, TLS: clientTLS()})
 	must(err)
 	defer cli.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)

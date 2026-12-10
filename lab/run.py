@@ -13,6 +13,7 @@ usage: run.py lost <label>       the serving site dies, with everything it held;
        run.py branch <label>     a branch of the tenant at a checkpoint, with an API server of its own
        run.py scratch <label>    the scratch alone is restarted, empty, under a site that runs
        run.py idle <label>       what a tenant at rest asks of its API server with no controller manager and scheduler
+       run.py stream <label>     5,000 ConfigMaps of 10 KiB listed by an API server with and without EtcdRangeStream: the list's time and the ledger's peak memory
        run.py soak <label>       a tenant at rest with a steady client for hours: the tail of writes and of the bucket
 """
 import base64
@@ -937,6 +938,126 @@ def scratch(label):
     save("scratch", label, tl, result)
 
 
+def histogram(raw, name, **want):
+    total = count = 0.0
+    for line in raw.splitlines():
+        if line.startswith((f"{name}_sum{{", f"{name}_count{{")):
+            labels = dict(re.findall(r'([a-z_]+)="([^"]*)"', line))
+            if all(labels.get(k) == v for k, v in want.items()):
+                if line.startswith(f"{name}_sum{{"):
+                    total += float(line.rsplit(" ", 1)[1])
+                else:
+                    count += float(line.rsplit(" ", 1)[1])
+    return total, count
+
+
+def handled_ok(site):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port(site, 1)}/metrics", timeout=2) as response:
+        found = re.findall(r'^grpc_server_handled_total\{grpc_code="OK",grpc_method="([A-Za-z]+)"[^}]*\} ([0-9]+)$', response.read().decode(), re.M)
+    return {method: int(n) for method, n in found if method in ("Range", "RangeStream")}
+
+
+class Peak:
+    def __init__(self, site):
+        self.site, self.peak, self.done = site, 0, threading.Event()
+
+    def __enter__(self):
+        def sample():
+            while not self.done.is_set():
+                try:
+                    self.peak = max(self.peak, metrics(self.site)["process_resident_memory_bytes"])
+                except Exception:  # noqa: BLE001
+                    pass
+                self.done.wait(0.2)
+
+        self.thread = threading.Thread(target=sample)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+
+
+def stream(label):
+    """5,000 ConfigMaps of 10 KiB, listed by an API server that starts with EtcdRangeStream off and on, twice each.
+    A: the lists of the API server's start, through its watch cache, which etcd_request_duration_seconds counts as
+    listStream when the ledger streams and as list when it is read in pages. B: one list of the namespace with no
+    limit, with the watch cache off for ConfigMaps so that it reaches storage, which
+    apiserver_storage_list_duration_seconds counts. Each phase starts with the ledger restarted, so that its resident
+    memory is what the journal alone gives, and the peak is sampled from the API server's start to the end of the phase."""
+    prepare(workload=False, HELD=1)
+    site, at = "a", port("a", 5)
+    api("POST", "/api/v1/namespaces", {"metadata": {"name": "big"}})
+
+    def create(i):
+        body = {"metadata": {"name": f"c{i:05d}"}, "data": {"v": base64.b64encode(os.urandom(7680)).decode()}}
+        return api("POST", "/api/v1/namespaces/big/configmaps", body, timeout=30)[0]
+
+    start = time.time()
+    with ThreadPoolExecutor(8) as pool:
+        created = list(pool.map(create, range(5000)))
+    print(f"created {created.count(201)} ConfigMaps of 10240 bytes in {time.time() - start:.1f} s", flush=True)
+    if created.count(201) != 5000:
+        raise RuntimeError(f"ConfigMaps created: {created.count(201)} of 5000")
+    must(lambda: len(api("GET", "/api/v1/namespaces/big/configmaps?limit=1")[1]["items"]) == 1, 60, "the ConfigMaps are readable")
+
+    def fresh(gate, extra=""):
+        sh("docker", "rm", "-f", f"sl-{site}-apiserver")
+        sh("docker", "restart", "-t", "20", f"sl-{site}-ledger")
+        must(lambda: leads(site), 120, "the ledger leads again", step=0.05)
+        time.sleep(10)
+        before = metrics(site)["process_resident_memory_bytes"]
+        flags = " ".join(f for f in ("--feature-gates=EtcdRangeStream=false" if gate == "off" else "", extra) if f)
+        return before, flags
+
+    rows = []
+    for run in (1, 2):
+        for gate in ("off", "on"):
+            row = {"EtcdRangeStream": gate, "run": run}
+            before, flags = fresh(gate)
+            row["A resident before, MiB"] = round(before / 2**20, 1)
+            with Peak(site) as peak:
+                ll("apiserver-restart", site, APISERVER_FLAGS=flags)
+                must(lambda: ready(at), 120, "the API server is ready", step=0.1)
+                must(lambda: api("GET", "/api/v1/namespaces/big/configmaps?resourceVersion=0&limit=1", at=at, timeout=60)[0] == 200, 120, "the ConfigMaps' watch cache is ready", step=0.2)
+                time.sleep(2)
+            raw = api("GET", "/metrics", at=at, timeout=30)[1]
+            row["A start's lists, listStream s and count"] = histogram(raw, "etcd_request_duration_seconds", resource="configmaps", operation="listStream")
+            row["A start's lists, list s and count"] = histogram(raw, "etcd_request_duration_seconds", resource="configmaps", operation="list")
+            row["A peak resident, MiB"] = round(peak.peak / 2**20, 1)
+            row["A ledger answered OK"] = handled_ok(site)
+            row["A falling back lines in the API server's log"] = sh("bash", "-c", f"docker logs sl-{site}-apiserver 2>&1 | grep -c 'falling back to paginated list' || true").strip()
+
+            before, flags = fresh(gate, "--watch-cache-sizes=configmaps#0")
+            row["B resident before, MiB"] = round(before / 2**20, 1)
+            with Peak(site) as peak:
+                ll("apiserver-restart", site, APISERVER_FLAGS=flags)
+                must(lambda: ready(at), 120, "the API server is ready", step=0.1)
+                listed = time.time()
+                status, body = api("GET", "/api/v1/namespaces/big/configmaps", at=at, timeout=300)
+                took = time.time() - listed
+            if status != 200 or len(body["items"]) != 5000:
+                raise RuntimeError(f"the list of the namespace: {status} {str(body)[:200]}")
+            raw = api("GET", "/metrics", at=at, timeout=30)[1]
+            for streamed in ("false", "true"):
+                row[f"B list, streamed={streamed}, s and count"] = histogram(raw, "apiserver_storage_list_duration_seconds", resource="configmaps", streamed=streamed)
+            row["B request wall time, s"] = round(took, 2)
+            row["B peak resident, MiB"] = round(peak.peak / 2**20, 1)
+            row["B ledger answered OK"] = handled_ok(site)
+            rows.append(row)
+            print(json.dumps(row), flush=True)
+    print()
+    print("| EtcdRangeStream | run | A: start's list of ConfigMaps, s | A: Kitva's peak resident, MiB | B: list of the namespace, s | B: Kitva's peak resident, MiB |")
+    print("|---|---|---|---|---|---|")
+    for row in rows:
+        a = row["A start's lists, listStream s and count"] if row["EtcdRangeStream"] == "on" else row["A start's lists, list s and count"]
+        b = row["B list, streamed=true, s and count"] if row["EtcdRangeStream"] == "on" else row["B list, streamed=false, s and count"]
+        print(f'| {row["EtcdRangeStream"]} | {row["run"]} | {a[0]:.3f} ({a[1]:.0f} calls) | {row["A peak resident, MiB"]} (before {row["A resident before, MiB"]}) '
+              f'| {b[0]:.3f} ({b[1]:.0f} calls) | {row["B peak resident, MiB"]} (before {row["B resident before, MiB"]}) |')
+    save("stream", label, Timeline(), {"scenario": "stream", "rows": rows})
+
+
 def diagnose():
     """What the lab looked like when a scenario gave up."""
     print(subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}"], capture_output=True, text=True).stdout)
@@ -960,6 +1081,7 @@ def run(scenario, label):
         "branch": lambda: branch(label),
         "scratch": lambda: scratch(label),
         "idle": lambda: idle(label),
+        "stream": lambda: stream(label),
         "soak": lambda: soak(label),
     }[scenario]()
 

@@ -98,9 +98,37 @@ make image && python3 lab/run.py lost r1
 
 builds the image and runs one scenario from zero: a real `kube-apiserver` and kubelet on Kitva, on a RustFS bucket in Docker; the serving site is removed with everything it held and another starts from the bucket alone.
 `JOURNAL=file python3 lab/run.py lost r1` keeps the journal on a Docker named volume that every site mounts, as a `file://` journal.
-It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27945), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig`.
+It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27951), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig` or `lab/.work/k3s.kubeconfig`.
 `lab/run-all.sh <label>` runs every scenario and `lab/sequences.sh` the five takeover sequences.
 `lab/lab.sh` also starts etcd in Kitva's place for the comparisons.
+
+Every Kitva and every etcd the lab starts serves TLS and refuses a client without a certificate.
+`lab.sh init` makes a CA, a server certificate for each of their containers (its name on the lab's network, `localhost` and `127.0.0.1`) and one client certificate, `etcd-client`, under `lab/.work/pki`; the API servers, k3s and `lab/tool` present it, and the API servers run at `-v=4`.
+`APISERVER_FLAGS` adds flags to the API servers a command starts, and `lab.sh apiserver-restart <site>` removes a site's API server and starts it again.
+
+What `kube-apiserver` and k3s need of Kitva is checked in four runs, each from a lab with nothing in it (`lab.sh clean`); `lab/lab.sh` with no argument lists its commands.
+
+```sh
+cd lab && ./lab.sh clean && ./lab.sh init && ./lab.sh ledger-up a
+until curl -sf http://127.0.0.1:27921/readyz; do sleep 0.2; done       # the ledger leads
+./lab.sh site-up a && ./lab.sh door a && ./lab.sh node-up
+K="kubectl --kubeconfig .work/admin.kubeconfig"
+$K get nodes                                                           # sl-node Ready
+docker logs sl-a-apiserver 2>&1 | grep -c 'falling back to paginated list'   # 0
+$K get --raw /api/v1/namespaces/default/events >/dev/null              # a list that reaches storage
+$K get --raw /metrics | grep -E '^(apiserver_storage_list_duration_seconds_count|etcd_request_duration_seconds_count.*listStream)'
+curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="RangeStream"'
+./lab.sh rotate a                                                      # a new serial, the container not restarted
+$K get nodes
+```
+
+- **Lists stream.** The API server's log at `-v=4` has no line "falling back to paginated list"; the watch cache's lists at its start are counted as `listStream` in `etcd_request_duration_seconds`, and a list that reaches storage (events, which no watch cache serves) as `streamed="true"` in `apiserver_storage_list_duration_seconds`; the ledger's `grpc_server_handled_total` counts `RangeStream` calls answered OK.
+- **Both ways.** `python3 lab/run.py stream r1` puts 5,000 ConfigMaps of 10 KiB in one namespace and starts the API server twice with `--feature-gates=EtcdRangeStream=false` and twice without it, each time on a ledger restarted so that its memory is what the journal alone gives.
+  It prints, in a table, the start's lists of ConfigMaps (A, through the watch cache), a list of the namespace with the watch cache off for ConfigMaps (B, which `apiserver_storage_list_duration_seconds` counts, `streamed` false or true) and the ledger's peak `process_resident_memory_bytes`, sampled every 200 ms from the API server's start.
+- **k3s.** `./lab.sh k3s-up` starts a Kitva with TLS under the prefix `k3s/` of the lab's journal and `rancher/k3s` (`K3S_IMAGE`) with `--datastore-endpoint=https://…` and the three `--datastore-*file` flags, traefik, servicelb, metrics-server and local-storage off, and writes `lab/.work/k3s.kubeconfig` for 127.0.0.1:27950.
+  Then `kubectl --kubeconfig lab/.work/k3s.kubeconfig wait --for=condition=Ready node --all`, `create deployment web --image=registry.k8s.io/pause:3.10 --replicas=2`, `set image deployment/web '*=registry.k8s.io/pause:3.9'` and `rollout status deployment/web`; `./lab.sh k3s-down` removes both containers.
+- **Rotation.** `./lab.sh rotate a` writes a new certificate and key over the files of site A's ledger, which reads them again at every handshake, and prints the serial that a handshake to its port 27920 was served before and after, and that the container's start time is the same.
+  A handshake that lands between the two files' moves, or before the container sees them, fails and is logged at warning, and `rotate` tries again; it prints how many failed.
 
 ## Layout
 

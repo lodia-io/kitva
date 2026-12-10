@@ -5,10 +5,19 @@
 # a controller manager and a scheduler. Nothing of a site is on a volume. The sites share the journal and the
 # tenant's name, api.ll, which a door holds. The tenant's node is a real kubelet in a container.
 # It never touches a kube context: kubectl is given .work/admin.kubeconfig, which points at 127.0.0.1:27910.
+# Every Kitva and every etcd the lab starts serves TLS with a certificate of its own and asks clients for one; the
+# API servers, k3s and lltool hold the one client certificate, etcd-client, under .work/pki.
 #
 # usage: lab.sh init                      keys, certificates, kubeconfigs, the door, the bucket
 #        lab.sh ledger-up <site>          the site's ledger alone, from whatever the journal holds under PREFIX
 #        lab.sh site-up <site>            scratch, API server, controller manager, scheduler, on the site's ledger
+#        lab.sh apiserver-restart <site>  the site's API server alone is removed and started again
+#        lab.sh rotate <site>             a new certificate and key written over the site's ledger's, which the ledger
+#                                         serves from its next handshake: the serial before and after, and the container
+#                                         not restarted
+#        lab.sh k3s-up                    a Kitva on the bucket under the prefix k3s/ (its admin port on 127.0.0.1:27951),
+#                                         and k3s on it, kubeconfig in .work/k3s.kubeconfig, API server on 127.0.0.1:27950
+#        lab.sh k3s-down                  both removed
 #        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
 #        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
 #        lab.sh site-kill <site>          the site is gone: every container of it, and with them every byte it held
@@ -20,6 +29,8 @@
 #        lab.sh branch <id>               a branch of PREFIX as the journal holds it now, under PREFIX-<id>
 #        lab.sh s3 <curl arguments>       a signed request to the bucket
 #        lab.sh clean
+#        APISERVER_FLAGS adds flags to the API servers the lab starts, as --feature-gates=EtcdRangeStream=false;
+#        K3S_IMAGE names k3s's image.
 #        PREFIX names the tenant's prefix in the journal (default t1); SPLIT=0 puts Leases and Events into the
 #        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the lock's renewal interval in
 #        seconds (default 2), and the lock is valid for three of them; HELD=1 starts a site without a controller
@@ -38,6 +49,7 @@ K8S=${K8S:-v1.37.0}
 KITVA_IMAGE=${KITVA_IMAGE:-kitva:dev}
 S3_IMAGE=${S3_IMAGE:-rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74}
 ETCD_IMAGE=quay.io/coreos/etcd:${ETCD:-v3.5.27}
+K3S_IMAGE=${K3S_IMAGE:-rancher/k3s:v1.37.3-k3s1}
 NODE_IMAGE=${NODE_IMAGE:-kindest/node@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}
 PREFIX=${PREFIX:-t1}
 SPLIT=${SPLIT:-1}
@@ -82,6 +94,33 @@ client_cert() {
   openssl req -new -key "$P/$name.key" -subj "$subj" -out "$P/$name.csr"
   openssl x509 -req -in "$P/$name.csr" -CA "$P/ca.crt" -CAkey "$P/ca.key" -CAcreateserial -days 3650 \
     -extfile "$P/client.ext" -out "$P/$name.crt" 2>/dev/null
+}
+
+server_cert() {
+  local name=$1
+  cat > "$P/$name.cnf" <<EOF
+[req]
+distinguished_name = dn
+req_extensions = v3
+prompt = no
+[dn]
+CN = $name
+[v3]
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:$name, DNS:localhost, IP:127.0.0.1
+EOF
+  openssl genrsa -out "$P/$name.key.new" 2048 2>/dev/null
+  openssl req -new -key "$P/$name.key.new" -config "$P/$name.cnf" -out "$P/$name.csr"
+  openssl x509 -req -in "$P/$name.csr" -CA "$P/ca.crt" -CAkey "$P/ca.key" -CAcreateserial -days 3650 \
+    -extensions v3 -extfile "$P/$name.cnf" -out "$P/$name.crt.new" 2>/dev/null
+  chmod 644 "$P/$name.key.new" "$P/$name.crt.new"
+  mv "$P/$name.key.new" "$P/$name.key"
+  mv "$P/$name.crt.new" "$P/$name.crt"
+}
+
+tls_flags() {
+  echo "--cert-file /pki/$1.crt --key-file /pki/$1.key --trusted-ca-file /pki/ca.crt --client-cert-auth"
 }
 
 kubeconfig() {
@@ -159,6 +198,13 @@ EOF
     done
     chmod 644 "$P"/*
   fi
+  if [ ! -f "$P/etcd-client.crt" ]; then
+    client_cert etcd-client "/CN=sl-etcd-client"
+    chmod 644 "$P/etcd-client.key" "$P/etcd-client.crt"
+  fi
+  for name in sl-{a,b,c}-{ledger,scratch,etcd} sl-k3s-kitva; do
+    [ -f "$P/$name.crt" ] || server_cert "$name"
+  done
   if [ ! -x "$WORK/bin/door" ]; then
     cp "$LAB/door/main.go" "$WORK/src/main.go"
     (cd "$WORK/src" && { [ -f go.mod ] || go mod init sldoor >/dev/null 2>&1; } \
@@ -187,23 +233,28 @@ EOF
 
 ledger_up() {
   local s=$1 prefix=$2
-  docker run -d --name "sl-$s-ledger" --network "$NET-$s" \
+  docker run -d --name "sl-$s-ledger" --network "$NET-$s" -v "$P:/pki:ro" \
     -p "127.0.0.1:$(port "$s" 0):3379" -p "127.0.0.1:$(port "$s" 1):9090" \
     $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :3379 --admin :9090 --journal "$(journal_url "$prefix")" \
-    --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" >/dev/null
+    --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" $(tls_flags "sl-$s-ledger") >/dev/null
 }
 
-control_up() {
+apiserver_up() {
   local s=$1 store=$2 overrides=${3:-}
   docker run -d --name "sl-$s-apiserver" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 5):6443" -v "$P:/pki:ro" \
-    "registry.k8s.io/kube-apiserver:$K8S" kube-apiserver \
+    "registry.k8s.io/kube-apiserver:$K8S" kube-apiserver -v=4 ${APISERVER_FLAGS:-} \
     --etcd-servers="$store" ${overrides:+--etcd-servers-overrides="$overrides"} --secure-port=6443 \
+    --etcd-cafile=/pki/ca.crt --etcd-certfile=/pki/etcd-client.crt --etcd-keyfile=/pki/etcd-client.key \
     --client-ca-file=/pki/ca.crt --tls-cert-file=/pki/apiserver.crt --tls-private-key-file=/pki/apiserver.key \
     --service-account-issuer=https://kubernetes.default.svc --service-account-key-file=/pki/sa.pub \
     --service-account-signing-key-file=/pki/sa.key --authorization-mode=Node,RBAC --enable-admission-plugins=NodeRestriction \
     --allow-privileged=true --encryption-provider-config=/pki/encryption.yaml --endpoint-reconciler-type=none \
     --service-cluster-ip-range=10.96.0.0/16 >/dev/null
   docker network connect $NET "sl-$s-apiserver"
+}
+
+controllers_up() {
+  local s=$1
   if [ "${HELD:-0}" = 1 ]; then return; fi
   docker run -d --name "sl-$s-kcm" --network "$NET-$s" -v "$P:/pki:ro" "registry.k8s.io/kube-controller-manager:$K8S" \
     kube-controller-manager --kubeconfig="/pki/kcm-$s.kubeconfig" --service-account-private-key-file=/pki/sa.key \
@@ -216,24 +267,30 @@ control_up() {
 scratch_up() {
   local s=$1
   if [ "$SCRATCH" = etcd ]; then
-    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" --tmpfs /scratch $ETCD_IMAGE etcd --name scratch \
-      --data-dir /scratch/d --unsafe-no-fsync --listen-client-urls http://0.0.0.0:2379 \
-      --advertise-client-urls "http://sl-$s-scratch:2379" --heartbeat-interval=10 --election-timeout=100 \
-      --quota-backend-bytes=268435456 --auto-compaction-retention=5m >/dev/null
+    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" -v "$P:/pki:ro" --tmpfs /scratch $ETCD_IMAGE etcd --name scratch \
+      --data-dir /scratch/d --unsafe-no-fsync --listen-client-urls https://0.0.0.0:2379 \
+      --advertise-client-urls "https://sl-$s-scratch:2379" --heartbeat-interval=10 --election-timeout=100 \
+      --quota-backend-bytes=268435456 --auto-compaction-retention=5m $(tls_flags "sl-$s-scratch") >/dev/null
   else
-    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" \
-      $KITVA_IMAGE run --memory --listen :2379 >/dev/null
+    docker run -d --name "sl-$s-scratch" --network "$NET-$s" -p "127.0.0.1:$(port "$s" 2):2379" -v "$P:/pki:ro" \
+      $KITVA_IMAGE run --memory --listen :2379 $(tls_flags "sl-$s-scratch") >/dev/null
+  fi
+}
+
+site_apiserver() {
+  local s=$1
+  if [ "$SPLIT" = 1 ]; then
+    apiserver_up "$s" "https://sl-$s-ledger:3379" "/events#https://sl-$s-scratch:2379,coordination.k8s.io/leases#https://sl-$s-scratch:2379${PEERINFO:+,/apiServerPeerIPInfo#https://sl-$s-scratch:2379}"
+  else
+    apiserver_up "$s" "https://sl-$s-ledger:3379"
   fi
 }
 
 site_up() {
   local s=$1
-  if [ "$SPLIT" = 1 ]; then
-    scratch_up "$s"
-    control_up "$s" "http://sl-$s-ledger:3379" "/events#http://sl-$s-scratch:2379,coordination.k8s.io/leases#http://sl-$s-scratch:2379${PEERINFO:+,/apiServerPeerIPInfo#http://sl-$s-scratch:2379}"
-  else
-    control_up "$s" "http://sl-$s-ledger:3379"
-  fi
+  if [ "$SPLIT" = 1 ]; then scratch_up "$s"; fi
+  site_apiserver "$s"
+  controllers_up "$s"
 }
 
 node_up() {
@@ -297,6 +354,57 @@ EOF
   docker exec sl-node systemctl restart kubelet
 }
 
+served_serial() {
+  # LibreSSL's s_client exits 1 when the server closes after the handshake; x509 fails on a handshake that gave no certificate.
+  { openssl s_client -connect "127.0.0.1:$(port "$1" 0)" -CAfile "$P/ca.crt" -cert "$P/etcd-client.crt" -key "$P/etcd-client.key" \
+      -alpn h2 </dev/null 2>/dev/null || true; } | openssl x509 -noout -serial
+}
+
+rotate() {
+  local s=$1 name="sl-$1-ledger" before after="" failed=0 started now
+  before=$(served_serial "$s")
+  started=$(docker inspect -f '{{.State.StartedAt}} restarts={{.RestartCount}}' "$name")
+  server_cert "$name"
+  # The key and the certificate are two files moved one after the other, so that a handshake between the moves, or
+  # before the container sees them, fails and is logged; a client retries, as this does.
+  until after=$(served_serial "$s" 2>/dev/null); do
+    failed=$((failed + 1))
+    [ "$failed" -lt 50 ] || break
+    sleep 0.1
+  done
+  now=$(docker inspect -f '{{.State.StartedAt}} restarts={{.RestartCount}}' "$name")
+  echo "$name served $before before, and $after at the first handshake that completed after the files were replaced ($failed failed before it)"
+  echo "$name started $started before, $now after"
+  [ -n "$after" ] && [ "$before" != "$after" ] && [ "$started" = "$now" ]
+}
+
+K3S_PORT=27950
+K3S_ADMIN=27951
+
+k3s_up() {
+  docker run -d --name sl-k3s-kitva --network $NET -v "$P:/pki:ro" -p "127.0.0.1:$K3S_ADMIN:9090" \
+    $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :2379 --admin :9090 --journal "$(journal_url k3s)" \
+    --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" $(tls_flags sl-k3s-kitva) >/dev/null
+  until curl -sf "http://127.0.0.1:$K3S_ADMIN/readyz" >/dev/null; do sleep 0.2; done
+  docker run -d --name sl-k3s --hostname sl-k3s --network $NET --privileged --tmpfs /run --tmpfs /var/run \
+    -v "$P:/pki:ro" -p "127.0.0.1:$K3S_PORT:6443" "$K3S_IMAGE" server \
+    --datastore-endpoint=https://sl-k3s-kitva:2379 --datastore-cafile=/pki/ca.crt \
+    --datastore-certfile=/pki/etcd-client.crt --datastore-keyfile=/pki/etcd-client.key \
+    --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage \
+    --write-kubeconfig-mode=644 >/dev/null
+  until docker exec sl-k3s sh -c 'test -s /etc/rancher/k3s/k3s.yaml' 2>/dev/null; do sleep 1; done
+  docker cp sl-k3s:/etc/rancher/k3s/k3s.yaml "$WORK/k3s.kubeconfig"
+  sed -i.bak "s#https://127.0.0.1:6443#https://127.0.0.1:$K3S_PORT#" "$WORK/k3s.kubeconfig"
+  rm "$WORK/k3s.kubeconfig.bak"
+  until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get --raw /readyz >/dev/null 2>&1; do sleep 1; done
+  echo "k3s answers on 127.0.0.1:$K3S_PORT: kubectl --kubeconfig $WORK/k3s.kubeconfig"
+}
+
+k3s_down() {
+  docker rm -f -v sl-k3s sl-k3s-kitva >/dev/null 2>&1 || true
+  rm -f "$WORK/k3s.kubeconfig"
+}
+
 s3() { curl -s --aws-sigv4 aws:amz:us-east-1:s3 --user $S3_KEY:$S3_SECRET "$@"; }
 
 case "${1:-}" in
@@ -307,10 +415,17 @@ case "${1:-}" in
     docker rm -f "sl-$2-scratch" >/dev/null
     scratch_up "$2" ;;
   etcd-site-up)
-    docker run -d --name "sl-$2-etcd" --network "$NET-$2" -p "127.0.0.1:$(port "$2" 0):2379" -v "sl-$2-data:/var/lib/etcd" $ETCD_IMAGE etcd --name "$2" \
-      --data-dir /var/lib/etcd/d --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls "http://sl-$2-etcd:2379" \
-      --heartbeat-interval=10 --election-timeout=100 >/dev/null
-    control_up "$2" "http://sl-$2-etcd:2379" ;;
+    docker run -d --name "sl-$2-etcd" --network "$NET-$2" -p "127.0.0.1:$(port "$2" 0):2379" -v "sl-$2-data:/var/lib/etcd" -v "$P:/pki:ro" $ETCD_IMAGE etcd --name "$2" \
+      --data-dir /var/lib/etcd/d --listen-client-urls https://0.0.0.0:2379 --advertise-client-urls "https://sl-$2-etcd:2379" \
+      --heartbeat-interval=10 --election-timeout=100 $(tls_flags "sl-$2-etcd") >/dev/null
+    apiserver_up "$2" "https://sl-$2-etcd:2379"
+    controllers_up "$2" ;;
+  apiserver-restart)
+    docker rm -f "sl-$2-apiserver" >/dev/null
+    site_apiserver "$2" ;;
+  rotate) rotate "$2" ;;
+  k3s-up) k3s_up ;;
+  k3s-down) k3s_down ;;
   site-kill)
     docker rm -f -v "sl-$2-apiserver" "sl-$2-ledger" "sl-$2-scratch" "sl-$2-kcm" "sl-$2-sched" "sl-$2-etcd" >/dev/null 2>&1 || true
     docker volume rm "sl-$2-data" >/dev/null 2>&1 || true ;;
@@ -342,6 +457,7 @@ case "${1:-}" in
   clean)
     docker ps -a --format '{{.Names}}' | grep '^sl-' | xargs -r docker rm -f -v >/dev/null 2>&1 || true
     docker volume ls --format '{{.Name}}' | grep '^sl-' | xargs -r docker volume rm >/dev/null 2>&1 || true
+    rm -f "$WORK/k3s.kubeconfig"
     for n in $NET-a $NET-b $NET-c $NET; do docker network rm $n >/dev/null 2>&1 || true; done
     if [ -n "$S3_BUCKET" ]; then
       sudo iptables -S DOCKER-USER | sed -n 's/^-A \(.* -j DROP\)$/-D \1/p' | while read -r rule; do sudo iptables $rule; done
