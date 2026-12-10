@@ -153,6 +153,8 @@ Kitva keeps a lock in the journal and renews it with one `replace` request each 
 | a quiet cluster | `-lock-renew 20s -lock-ttl 60s` | 3 a minute | 60 s |
 
 The 30 a minute ran on 2026-12-10 in CI on arm64 with k3s and on a Mac without k3s, and the 3 a minute ran on 2026-12-10 on a Mac without k3s, with an idle Kitva.
+The takeover column is each row's `-lock-ttl`, the lock's validity ([the lock](../decisions/the-lock.md)), and CI did not time it.
+In Docker on a Mac on 2026-12-10, at the defaults, a Kitva that `docker restart -t 0` killed was the writer again 6.3 s after the restart began, and the 60 s was timed nowhere.
 A Kitva that crashed, was killed or lost its host leaves the lock valid, and the one that starts after it serves only once the lock's validity has run out, plus one renewal's round trip.
 Until then the API server cannot write.
 A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
@@ -203,7 +205,6 @@ If the node does not appear, `journalctl -u k3s` shows why, as it does when Kitv
   - `gateway-api-crd` is a HelmChart that k3s bundles ([`manifests/gateway-api-crd.yaml`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/manifests/gateway-api-crd.yaml)), one of the items `--disable` takes ([`pkg/cli/cmds/stage.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/cli/cmds/stage.go#L9)); `--disable=traefik` does not cover it.
     A Job installs the Gateway API's CRDs once the node's network is up and the Job's image is pulled, which is later on a slow host, and the API server registers them.
     In CI on 2026-12-10 the API server registered them 4 s after the check began to restart Kitva, and the log took 41 appends in the first minute at rest and none in the next two.
-    In Docker on a Mac on 2026-12-10, a cluster with the item took 382 appends in its first 70 s, and two clusters without it took 454 each.
 - `--write-kubeconfig-mode` is left out, so k3s writes its kubeconfig, `/etc/rancher/k3s/k3s.yaml`, at mode 600 ([`server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/server/server.go#L442-L451)), and only root reads the admin certificate in it.
   The block after the installer copies it with `sudo install -m 600` to `k3s.kubeconfig` in the repository's root, owned by you, so that `kubectl` needs no `sudo`.
   The repository's `.gitignore` lists `*.kubeconfig`, so the copy stays out of a commit.
@@ -295,5 +296,7 @@ rm -f k3s.kubeconfig
 
 - AWS S3 as the bucket.
 - The renewal of the client certificate and of the CA.
-- A Kitva killed rather than stopped, and a reboot of the host.
+- The k3s installer asking `sudo` for a password.
+- A Kitva killed rather than stopped: it was killed only in Docker on a Mac on 2026-12-10, with `docker restart -t 0`, where the check failed by design on `released=false`, and never in CI.
+- A reboot of the host.
 - amd64: CI runs this recipe on arm64.
