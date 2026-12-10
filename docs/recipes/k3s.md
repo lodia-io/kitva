@@ -116,8 +116,10 @@ The containers mount it read-only, and k3s, which runs as root, reads it in plac
 
 ```sh
 sudo install -d -m 700 "$PKI"
-sudo openssl genrsa -out "$PKI/ca.key" 2048
-sudo openssl req -x509 -new -key "$PKI/ca.key" -subj /CN=kitva-k3s-ca -days 3650 -out "$PKI/ca.crt"
+sudo test -e "$PKI/ca.key" || {
+  sudo openssl genrsa -out "$PKI/ca.key" 2048
+  sudo openssl req -x509 -new -key "$PKI/ca.key" -subj /CN=kitva-k3s-ca -days 3650 -out "$PKI/ca.crt"
+}
 
 issue() {
   local name=$1 subject=$2 days=$3
@@ -133,11 +135,13 @@ sudo chmod 600 "$PKI/ca.key" "$PKI/server.key" "$PKI/client.key"
 ```
 
 The CA lasts ten years and the other two certificates one year.
+The block makes the CA only when `ca.key` is absent, so running the block again issues the server and the client certificate again from the same CA.
+In a new shell, set `PKI=/etc/kitva-k3s` first, as the settings block does.
 Kitva reads `-cert-file` and `-key-file` again at every handshake and `-trusted-ca-file` once, at its start.
-So a server certificate is renewed by `issue server …` again, with no restart: the next handshake is served from the new pair, and since the two files are replaced one after the other, a handshake between them can fail and its client retries.
-Run in Docker on a Mac on 2026-12-10, the handshake after it was served the new certificate and Kitva's start time had not changed.
-A client certificate is `issue client …` again and `sudo systemctl restart k3s`, which presents the new files.
-A new CA, which Kitva takes only at its start, means a new CA's files, both certificates issued again, and a restart of both Kitvas and of k3s.
+So a renewed server certificate needs no restart: the next handshake is served from the new pair, and since the two files are replaced one after the other, a handshake between them can fail and its client retries.
+Run in Docker on a Mac on 2026-12-10, in bash and in zsh, running the block again left `ca.crt` as it was, and the next handshake of both Kitvas was served the new server certificate while Kitva's start time had not changed.
+A renewed client certificate is presented after `sudo systemctl restart k3s`.
+A new CA, which Kitva takes only at its start, means removing `ca.key` and `ca.crt`, running the block again, and a restart of both Kitvas and of k3s.
 
 ## The lock
 
@@ -148,6 +152,7 @@ Kitva keeps a lock in the journal and renews it with one `replace` request each 
 | the defaults | `-lock-renew 2s -lock-ttl 6s` | 30 a minute | 6 s |
 | a quiet cluster | `-lock-renew 20s -lock-ttl 60s` | 3 a minute | 60 s |
 
+The 30 a minute ran on 2026-12-10 in CI on arm64 with k3s and on a Mac without k3s, and the 3 a minute ran on 2026-12-10 on a Mac without k3s, with an idle Kitva.
 A Kitva that crashed, was killed or lost its host leaves the lock valid, and the one that starts after it serves only once the lock's validity has run out, plus one renewal's round trip.
 Until then the API server cannot write.
 A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
@@ -251,7 +256,7 @@ Run on 2026-12-10, before the recipe served TLS, with k3s v1.37.3+k3s1 in Docker
 
 On 2026-12-10 on the arm64 runner in CI, also before TLS, with the scratch, the log took 1 append in three minutes.
 Each append and each renewal is a conditional `PUT`, and S3 Standard charged $5.40 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
-So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s.
+So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s, which is computed from the 3 a minute of [the lock](#the-lock).
 
 ## The check
 
