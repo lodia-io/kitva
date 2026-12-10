@@ -10,20 +10,22 @@ A block fenced as `sh skip` is shown and not run.
 | what | how | listens on |
 |---|---|---|
 | the bucket | RustFS in the container `k3s-bucket`, for trying | `127.0.0.1:9000` |
-| the journal's Kitva | the container `k3s-kitva` | `127.0.0.1:2379`, admin `127.0.0.1:9090` |
-| the scratch | the container `k3s-kitva-scratch`, which is `kitva run -memory` | `127.0.0.1:2381`, admin `127.0.0.1:9091` |
+| the certificates | files that `openssl` makes in `/etc/kitva-k3s`, which only root reads | no port |
+| the journal's Kitva | the container `k3s-kitva` | `127.0.0.1:2379` over TLS, admin `127.0.0.1:9090` |
+| the scratch | the container `k3s-kitva-scratch`, which is `kitva run -memory` | `127.0.0.1:2381` over TLS, admin `127.0.0.1:9091` |
 | k3s | the systemd service `k3s`, installed by `get.k3s.io` | its own ports |
 
 Both Kitva containers use the host's network and restart with Docker (`--restart unless-stopped`).
-They listen on `127.0.0.1` in plain text: k3s hands an `http://` datastore endpoint to its API server unchanged, and on one host TLS between them protects nothing that the host does not already hold.
+Kitva authenticates a client only by its TLS certificate, so the recipe serves TLS even on one host.
+The admin ports stay in plain HTTP: they serve metrics, health and the checkpoint trigger, none of the cluster's data.
 The scratch holds what the cluster writes in volume and can lose, as [leases](../decisions/leases.md) describes.
 
 ## Before you start
 
 - A Linux host with systemd and Docker, where your user may run `docker`.
-- This repository checked out, with Go of the version in `go.mod`, `make` and `curl` 7.75 or newer.
+- This repository checked out, with Go of the version in `go.mod`, `make`, `openssl` and `curl` 7.75 or newer.
 - `127.0.0.1:9000`, `2379`, `2381`, `9090` and `9091` free.
-- `sudo`, which k3s's installer calls itself and nothing else here needs.
+- `sudo`, which the certificates' directory needs and k3s's installer calls itself.
 
 Run the blocks from the repository's root, in order, in one shell, since they share variables.
 They run alike in bash and zsh.
@@ -89,6 +91,40 @@ JOURNAL='s3://<bucket>?prefix=k3s/&region=<region>'
 KITVA_ENV=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY)
 ```
 
+## The certificates
+
+Kitva serves no authentication but a client's TLS certificate ([serving Kubernetes](../decisions/serving-kubernetes.md)), so without TLS any process on the host could read and write every key, the cluster's Secrets among them.
+So both Kitvas serve TLS and refuse a client without a certificate that the CA below signed.
+`openssl` makes the CA, one server certificate for `127.0.0.1` and `localhost` that both Kitvas use, and one client certificate that k3s presents to both.
+The files go in `/etc/kitva-k3s`, a directory only root reads, with the keys at mode 600.
+The containers mount it read-only, and k3s, which runs as root, reads it in place.
+
+```sh
+PKI=/etc/kitva-k3s
+sudo install -d -m 700 "$PKI"
+sudo openssl genrsa -out "$PKI/ca.key" 2048
+sudo openssl req -x509 -new -key "$PKI/ca.key" -subj /CN=kitva-k3s-ca -days 3650 -out "$PKI/ca.crt"
+
+issue() {
+  local name=$1 subject=$2 days=$3
+  shift 3
+  sudo openssl genrsa -out "$PKI/$name.key" 2048
+  sudo openssl req -new -key "$PKI/$name.key" -subj "$subject" -out "$PKI/$name.csr"
+  printf '%s\n' "$@" | sudo openssl x509 -req -in "$PKI/$name.csr" -CA "$PKI/ca.crt" -CAkey "$PKI/ca.key" \
+    -CAcreateserial -days "$days" -extfile /dev/stdin -out "$PKI/$name.crt"
+}
+issue server /CN=kitva 365 'subjectAltName = IP:127.0.0.1, DNS:localhost' 'extendedKeyUsage = serverAuth'
+issue client /CN=k3s 365 'extendedKeyUsage = clientAuth'
+sudo chmod 600 "$PKI/ca.key" "$PKI/server.key" "$PKI/client.key"
+```
+
+The CA lasts ten years and the other two certificates one year.
+Kitva reads `-cert-file` and `-key-file` again at every handshake and `-trusted-ca-file` once, at its start.
+So a server certificate is renewed by `issue server …` again, with no restart: the next handshake is served from the new pair, and since the two files are replaced one after the other, a handshake between them can fail and its client retries.
+Run in Docker on a Mac on 2026-12-10, the handshake after it was served the new certificate and Kitva's start time had not changed.
+A client certificate is `issue client …` again and `sudo systemctl restart k3s`, which presents the new files.
+A new CA, which Kitva takes only at its start, means a new CA's files, both certificates issued again, and a restart of both Kitvas and of k3s.
+
 ## The lock
 
 Kitva keeps a lock in the journal and renews it with one `replace` request each time ([the lock](../decisions/the-lock.md)).
@@ -109,13 +145,15 @@ LOCK=(-lock-renew 2s -lock-ttl 6s)
 
 ## Kitva and its scratch
 
+Both mount the certificates read-only and take etcd's TLS flags ([README](../../README.md#run-it)).
 `/readyz` passes on the writer only, so the blocks wait for it before k3s starts.
 
 ```sh
-docker run -d --name k3s-kitva-scratch --restart unless-stopped --network host \
-  "$KITVA_IMAGE" run -memory -listen 127.0.0.1:2381 -admin 127.0.0.1:9091
-docker run -d --name k3s-kitva --restart unless-stopped --network host "${KITVA_ENV[@]}" \
-  "$KITVA_IMAGE" run -listen 127.0.0.1:2379 -admin 127.0.0.1:9090 -journal "$JOURNAL" "${LOCK[@]}"
+TLS=(-cert-file /pki/server.crt -key-file /pki/server.key -trusted-ca-file /pki/ca.crt -client-cert-auth)
+docker run -d --name k3s-kitva-scratch --restart unless-stopped --network host -v "$PKI:/pki:ro" \
+  "$KITVA_IMAGE" run -memory -listen 127.0.0.1:2381 -admin 127.0.0.1:9091 "${TLS[@]}"
+docker run -d --name k3s-kitva --restart unless-stopped --network host -v "$PKI:/pki:ro" "${KITVA_ENV[@]}" \
+  "$KITVA_IMAGE" run -listen 127.0.0.1:2379 -admin 127.0.0.1:9090 -journal "$JOURNAL" "${LOCK[@]}" "${TLS[@]}"
 
 waitfor 120 curl -sf http://127.0.0.1:9090/readyz
 waitfor 60 curl -sf http://127.0.0.1:9091/readyz
@@ -127,9 +165,10 @@ The installer runs `sudo` itself.
 It returns once k3s reports ready, which k3s does once its API server answers, so a Kitva that is not serving keeps it waiting; `journalctl -u k3s` shows why.
 
 - `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
-- `--datastore-endpoint=http://127.0.0.1:2379` becomes the API server's `--etcd-servers`.
+- `--datastore-endpoint=https://127.0.0.1:2379` becomes the API server's `--etcd-servers`, and `--datastore-cafile`, `--datastore-certfile` and `--datastore-keyfile` become its `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile` ([`pkg/daemons/control/server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/daemons/control/server.go#L343-L359)).
 - `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
   The format is `group/resource#servers`, overrides separated by commas; the core group is empty, so its resources start with a slash.
+  An override changes only the servers, so the files above serve the scratch too.
   - `/events` and `coordination.k8s.io/leases` are most of an idle cluster's writes: in the lab, about 6 revisions a minute with them in a scratch and about 78 with them in the log.
   - `/apiServerIPInfo` and `/apiServerPeerIPInfo` are the records the API server keeps of itself every 10 s, each with an etcd lease: k3s keeps the lease endpoint reconciler, which writes the first, and the peer reconciler writes the second.
   - A scratch that restarts loses all four; what that does to the control plane's own leader elections is not measured ([leases](../decisions/leases.md)).
@@ -139,9 +178,10 @@ It returns once k3s reports ready, which k3s does once its API server answers, s
   The file holds the admin certificate, so on a host with other users leave the mode at its default of 600 and read the file with `sudo`.
 
 ```sh
-SCRATCH=http://127.0.0.1:2381
+SCRATCH=https://127.0.0.1:2381
 curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -s - server \
-  --datastore-endpoint=http://127.0.0.1:2379 \
+  --datastore-endpoint=https://127.0.0.1:2379 \
+  --datastore-cafile="$PKI/ca.crt" --datastore-certfile="$PKI/client.crt" --datastore-keyfile="$PKI/client.key" \
   --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \
   --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage \
   --write-kubeconfig-mode=644
@@ -177,14 +217,14 @@ curl -sf http://127.0.0.1:9091/metrics | grep -E '^kitva_(keys|leases) '
 
 ## What the scratch saves
 
-Run on 2026-12-10 with k3s v1.37.3+k3s1 in Docker on a Mac: two clusters side by side, each on a bucket of its own, the lock at the defaults, ten minutes at rest after the node had been Ready for two.
+Run on 2026-12-10, before the recipe served TLS, with k3s v1.37.3+k3s1 in Docker on a Mac: two clusters side by side, each on a bucket of its own, the lock at the defaults, ten minutes at rest after the node had been Ready for two.
 
 | | appends to the log a minute | renewals a minute |
 |---|---|---|
 | without the scratch | 158 | 30 |
 | with the scratch and the four overrides | 0.4 | 30 |
 
-On the host in CI, with the scratch, the log took 1 append in three minutes.
+On 2026-12-10 on the arm64 runner in CI, also before TLS, with the scratch, the log took 1 append in three minutes.
 Each append and each renewal is a conditional `PUT`, and S3 Standard charged $5.40 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
 So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s.
 
@@ -205,16 +245,18 @@ At rest the `replace` calls are the lock's renewals, and each `append` is a segm
 ## Remove it
 
 k3s encrypts its bootstrap data in the datastore under the server token and asks that the token be kept with the datastore ([k3s](https://docs.k3s.io/cli/token)), so a new install over an earlier install's journal needs that token.
-Remove the bucket's volume with k3s, and everything starts from nothing.
+Remove the bucket's volume and the certificates with k3s, and everything starts from nothing.
 
 ```sh skip
 /usr/local/bin/k3s-uninstall.sh
 docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
 docker volume rm k3s-bucket
+sudo rm -rf /etc/kitva-k3s
 ```
 
 ## What was not run
 
 - AWS S3 as the bucket.
+- The renewal of the client certificate and of the CA.
 - A Kitva killed rather than stopped, and a reboot of the host.
 - amd64: CI runs this recipe on arm64.
