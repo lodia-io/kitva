@@ -22,6 +22,8 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.image.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,3 +69,31 @@ jobs:
           for platform in linux/amd64 linux/arm64; do
             grep -Eq "^ +Platform: +$platform$" <<< "$index" || { echo "$TAG does not list $platform"; exit 1; }
           done
+
+  run:
+    needs: image
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          TAG: ${{ needs.image.outputs.tag }}
+        run: |
+          docker run -d --name kitva -p 127.0.0.1:9090:9090 "$TAG" run -memory -admin :9090
+          arch=$(docker image inspect --format '{{.Architecture}}' "$TAG")
+          [ "$arch" = "$(dpkg --print-architecture)" ] || { echo "pulled $arch on $(dpkg --print-architecture)"; exit 1; }
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.1:9090/readyz && exit 0
+            sleep 1
+          done
+          docker logs kitva
+          exit 1

@@ -12,7 +12,7 @@ test:
 
 image:
 	$(call build,$(ARCH))
-	docker build -q -t kitva:dev .
+	docker build -q --platform linux/$(ARCH) -t kitva:dev .
 
 binaries:
 	$(call build,amd64)
