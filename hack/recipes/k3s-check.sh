@@ -73,6 +73,7 @@ sample() {
   curl -sf --max-time 10 "$JOURNAL/metrics" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' > "$1"
   [ -s "$1" ] || fail "$JOURNAL/metrics has no kitva_bucket_seconds_count"
 }
+sleep 60 # the writes that follow the restart settle first
 sample "$tmp/0"
 for minute in 1 2 3; do
   sleep 60 # the window to measure, not a wait for anything
