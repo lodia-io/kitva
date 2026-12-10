@@ -1,6 +1,8 @@
 ARCH ?= $(shell docker version --format '{{.Server.Arch}}')
 
-.PHONY: generate test image
+build = CGO_ENABLED=0 GOOS=linux GOARCH=$(1) go build -trimpath -ldflags='-s -w' -o bin/kitva-linux-$(1) ./cmd/kitva
+
+.PHONY: generate test image binaries
 
 generate:
 	buf generate --path proto/kitva
@@ -9,5 +11,9 @@ test:
 	KUBECONFIG=/nonexistent go test -count=1 -race ./...
 
 image:
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -trimpath -ldflags='-s -w' -o bin/kitva-linux ./cmd/kitva
+	$(call build,$(ARCH))
 	docker build -q -t kitva:dev .
+
+binaries:
+	$(call build,amd64)
+	$(call build,arm64)

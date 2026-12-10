@@ -10,7 +10,7 @@ mv .work/alive-ag2.log .work/alive-ag2-first.log
 S3_BUCKET=$B KITVA_IMAGE=kitva:dev python3 run.py alive ag2 > .work/alive-ag2.log 2>&1 || echo "   FAILED: see .work/alive-ag2.log"
 pkill -f 'lab/prober.py' 2>/dev/null
 echo "== build $(date +%H:%M:%S)"
-{ (cd .. && CGO_ENABLED=0 /usr/local/go/bin/go build -o bin/kitva-linux ./cmd/kitva) && docker build -t kitva:dynamo ..; } > .work/build-dynamo.log 2>&1 ||
+{ (cd .. && CGO_ENABLED=0 /usr/local/go/bin/go build -o "bin/kitva-linux-$(/usr/local/go/bin/go env GOARCH)" ./cmd/kitva) && docker build -t kitva:dynamo ..; } > .work/build-dynamo.log 2>&1 ||
   { echo "   FAILED: see .work/build-dynamo.log"; exit 1; }
 turn() {
   local label=$1 scenario
