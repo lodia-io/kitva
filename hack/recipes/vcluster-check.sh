@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks the cluster that docs/recipes/vcluster.md leaves: that the scratch holds keys and leases, the seconds to the
-# next acknowledged write after a stop in order and after a kill of the writer, a ConfigMap written before each read
-# back after it, that the stop handed the lock over released, and the requests each Kitva sends the bucket at rest.
-# Every wait has a bound.
+# Checks the cluster that docs/recipes/vcluster.md leaves: that Kitva refuses a client without a certificate and answers
+# one with the client certificate, that the scratch holds keys and leases, the seconds to the next acknowledged write
+# after a stop in order and after a kill of the writer, a ConfigMap written before each read back after it, that the stop
+# handed the lock over released, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -12,6 +12,7 @@ VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 NODE=kitva-control-plane
 REST=${REST:-180}
 MAX_APPENDS=6
+ETCD_PORT=12379
 WORK=$(mktemp -d)
 
 now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
@@ -103,6 +104,36 @@ unrestarted() {
   [ "$(restarts "$leader" "$follower")" = "$restarted" ] || fail "a container of $leader or $follower restarted during the rest: restartCount was $restarted, is $(restarts "$leader" "$follower")"
 }
 
+# Exits 0 if the server on 127.0.0.1:$1, dialled as $2 and trusted by the CA file $3, sends its first bytes to a client
+# with the pair $4 and $5 (or none), 1 if it answers with a TLS alert, and 2 on anything else. gRPC's server enforces
+# ALPN, so the client offers h2.
+probe() {
+  python3 - "$@" <<'PY'
+import socket, ssl, sys
+
+port, name, ca, *pair = sys.argv[1:]
+context = ssl.create_default_context(cafile=ca)
+context.set_alpn_protocols(["h2"])
+if pair:
+    context.load_cert_chain(*pair)
+try:
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
+        with context.wrap_socket(raw, server_hostname=name) as tls:
+            if not tls.recv(1):
+                print("the server closed the connection and sent nothing", file=sys.stderr)
+                sys.exit(2)
+except ssl.SSLCertVerificationError as err:
+    print(err, file=sys.stderr)
+    sys.exit(2)
+except ssl.SSLError as err:
+    print(err, file=sys.stderr)
+    sys.exit(1)
+except OSError as err:
+    print(err, file=sys.stderr)
+    sys.exit(2)
+PY
+}
+
 acknowledged() {
   local deadline=$(($(date +%s) + 120))
   until write; do
@@ -115,7 +146,8 @@ acknowledged() {
 "${TENANT[@]}" get secret vc-tenant-a -o go-template='{{index .data "config" | base64decode}}' > tenant-a.kubeconfig
 "${TENANT[@]}" port-forward svc/tenant-a 8443:443 >/dev/null &
 forward=$!
-trap 'kill "$forward" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+etcd=
+trap 'kill "$forward" ${etcd:+"$etcd"} 2>/dev/null || true; rm -rf "$WORK"' EXIT
 retry 60 "${VIRTUAL[@]}" get --raw /readyz >/dev/null 2>&1 || fail "the virtual cluster does not answer on 127.0.0.1:8443"
 
 "${VIRTUAL[@]}" delete configmap check-roundtrip --ignore-not-found >/dev/null
@@ -126,6 +158,20 @@ echo "a ConfigMap written and read back through the virtual cluster"
 retry 120 settled || fail "two Kitva pods, one of them the writer, did not settle in 120 s"
 "${KITVA[@]}" get deployment kitva
 "${KITVA[@]}" get pods -l app=kitva
+
+for file in ca.crt tls.crt tls.key; do
+  "${TENANT[@]}" get secret kitva-client -o go-template="{{index .data \"$file\" | base64decode}}" > "$WORK/$file"
+done
+"${KITVA[@]}" port-forward svc/kitva "$ETCD_PORT":2379 >/dev/null &
+etcd=$!
+dial=(probe "$ETCD_PORT" kitva.tenant-a-kitva.svc "$WORK/ca.crt")
+retry 30 "${dial[@]}" "$WORK/tls.crt" "$WORK/tls.key" 2>"$WORK/probe" || fail "Kitva did not answer a client with the client certificate through its Service: $(cat "$WORK/probe")"
+refused=0
+"${dial[@]}" 2>"$WORK/probe" || refused=$?
+[ "$refused" -eq 1 ] || fail "Kitva did not end the handshake of a client without a certificate (probe exit $refused): $(cat "$WORK/probe")"
+echo "Kitva answers a client with the client certificate, and refuses one without: $(cat "$WORK/probe")"
+kill "$etcd"
+etcd=
 
 scratch=$("${KITVA[@]}" get pods -l app=kitva-scratch -o jsonpath='{.items[0].metadata.name}')
 keys=$(gauge "$scratch" kitva_keys)

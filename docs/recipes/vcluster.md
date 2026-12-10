@@ -173,6 +173,7 @@ That ConfigMap is in Kitva's log, and the bucket holds the log.
 ## What a stop and a kill cost
 
 `hack/recipes/vcluster-check.sh` forwards the port again.
+It fails unless a client that presents no certificate is refused by Kitva and one that presents the client certificate is served; it dials the Service `kitva` through a port-forward, with the CA and the client pair that it reads from the Secret `kitva-client`.
 It fails unless the scratch holds keys and leases, which it reads from the scratch's `/metrics`.
 Then it measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
