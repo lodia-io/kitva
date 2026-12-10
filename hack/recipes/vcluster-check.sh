@@ -79,6 +79,16 @@ kept() { [ "$("${VIRTUAL[@]}" --request-timeout=10s get configmap "$1" -o jsonpa
 
 write() { "${VIRTUAL[@]}" --request-timeout=5s create configmap "check-$(now)" --from-literal=at=now >/dev/null 2>&1; }
 
+# A deleted writer goes on serving until the kubelet sends it SIGTERM, so a write is counted only once it has stopped.
+stopped() {
+  local serving
+  if serving=$(gauge "$1" kitva_writer 2>/dev/null); then
+    [ "$serving" != 1 ]
+  else
+    [ -z "$("${KITVA[@]}" get pod "$1" --ignore-not-found -o name 2>/dev/null)" ]
+  fi
+}
+
 acknowledged() {
   local deadline=$(($(date +%s) + 120))
   until write; do
@@ -110,6 +120,11 @@ start=$(now)
 "${KITVA[@]}" delete pod "$old" --wait=false >/dev/null
 { "${KITVA[@]}" wait --for=delete pod/"$old" --timeout=120s >/dev/null && since "$start" > "$WORK/gone"; } &
 waiter=$!
+deadline=$(($(date +%s) + 120))
+until stopped "$old"; do
+  [ "$(date +%s)" -lt "$deadline" ] || fail "$old still served 120 s after the delete was sent"
+  sleep 0.2
+done
 acked=$(acknowledged "$start")
 wait "$waiter" || fail "$old was not gone in 120 s"
 echo "stop in order: the first write acknowledged came $acked s after the delete was sent; $old was gone after $(cat "$WORK/gone") s"
