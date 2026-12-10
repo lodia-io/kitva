@@ -112,3 +112,10 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The tests dial `localhost` and kitva binds 127.0.0.1, as upstream's embedded etcd does.
   On a Mac `localhost` tries ::1 first, so another etcd API server listening on `[::]` or `[::1]` at the drawn port takes the test's requests, and the test can pass against it; on the runner Go reads `localhost` from /etc/hosts, 127.0.0.1 first.
 - Two more packages of k8s.io/apiserver reach a server only through `RunEtcd` and are not run: `pkg/reconcilers` and `pkg/util/peerproxy`.
+
+## The robustness harness
+
+- `dropUnpersistedTxns` in `test/robustness/filter.go` hands etcd's validator a copy of the client reports without each failed `Txn` that is unique by etcd's `isUniqueTxn` and none of whose unique operations persisted, since `validate/patch_history.go:136-180` of `go.etcd.io/etcd/tests/v3` v3.7.4 keeps a failed `Txn` as persisted, with an infinite return time, as soon as any of its operations has a persisted count (a put by its key and value, a delete by its key), before it checks that the operation is unique.
+  A failed `Txn` with a unique put that never landed and a delete of a key another client deleted is kept so, and five to seven of them in one history made porcupine time out in runs of `LoseTheWritersAnswers`, `RefuseTheWritersCalls` and `StallTheWritersJournal` on `EtcdHighTraffic` with three processes.
+  Undo it once etcd counts a failed `Txn` as persisted only by its unique operations: delete `filter.go`, `filter_test.go` and the `// @todo` call in `Run`, and run those three failpoints on that profile with three processes, ten scenarios each, with no timeout.
+- A scenario whose cluster does not start, or does not serve within the start's timeout, fails with neither the processes' logs nor the journal's record in its report: `Run` removes the logs on its way out and saves the journal only after the traffic.

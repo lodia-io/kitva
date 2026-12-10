@@ -1,0 +1,138 @@
+package robustness
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	clientv3 "go.etcd.io/etcd/client/v3"
+)
+
+func startedCluster(t *testing.T, processes int) *Cluster {
+	t.Helper()
+	c, err := NewCluster(Options{Processes: processes, Binary: kitvaBinary(t), LogDir: t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	require.NoError(t, c.Start())
+	ctx, cancel := context.WithTimeout(t.Context(), startTimeout)
+	defer cancel()
+	require.NoError(t, c.Front.WaitReady(ctx))
+	return c
+}
+
+func clientOf(t *testing.T, c *Cluster) *clientv3.Client {
+	t.Helper()
+	cli, err := clientv3.New(clientv3.Config{Endpoints: []string{c.Front.Address()}, DialTimeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cli.Close() })
+	return cli
+}
+
+func putThrough(t *testing.T, cli *clientv3.Client, key, value string) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err := cli.Put(ctx, key, value)
+	return err
+}
+
+func writerIs(c *Cluster, i int) func() bool {
+	return func() bool {
+		for _, p := range c.Procs {
+			if c.Front.Ready(p.Index) != (p.Index == i) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func TestTheEtcdClusterIsTheFrontAlone(t *testing.T) {
+	c, err := NewCluster(Options{Processes: 3, Binary: "none", LogDir: t.TempDir()})
+	require.NoError(t, err)
+	defer c.Close()
+
+	clus := c.Etcd(nil)
+	require.Equal(t, []string{c.Front.Address()}, clus.EndpointsGRPC())
+	require.Len(t, clus.Procs, 1)
+	require.Panics(t, func() { _ = clus.Procs[0].Config() }, "a call the front does not implement panics where it is made")
+}
+
+func TestOneOfThreeProcessesIsTheWriterAndTheFrontServesIt(t *testing.T) {
+	c := startedCluster(t, 3)
+	writer, err := c.Writer(t.Context())
+	require.NoError(t, err)
+	require.Eventually(t, writerIs(c, writer.Index), 2*time.Second, 10*time.Millisecond)
+
+	cli := clientOf(t, c)
+	require.NoError(t, putThrough(t, cli, "a", "1"))
+	got, err := cli.Get(t.Context(), "a")
+	require.NoError(t, err)
+	require.Equal(t, "1", string(got.Kvs[0].Value))
+}
+
+func TestAKilledWriterIsReplacedByAStandbyWhichHasItsWrites(t *testing.T) {
+	c := startedCluster(t, 3)
+	old, err := c.Writer(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, putThrough(t, clientOf(t, c), "a", "1"))
+
+	old.Kill()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, c.Store.Wait(ctx, "another writer", func() bool {
+		w, err := c.Writer(ctx)
+		return err == nil && w != old
+	}))
+	got, err := clientOf(t, c).Get(t.Context(), "a")
+	require.NoError(t, err)
+	require.Equal(t, "1", string(got.Kvs[0].Value))
+
+	require.NoError(t, old.Start())
+	require.Never(t, func() bool { return c.Front.Ready(old.Index) }, 3*time.Second, 50*time.Millisecond, "the writer that came back stands by")
+}
+
+func TestAConnectionToAPausedWriterStaysWithIt(t *testing.T) {
+	c := startedCluster(t, 3)
+	old, err := c.Writer(t.Context())
+	require.NoError(t, err)
+	cli := clientOf(t, c)
+	require.NoError(t, putThrough(t, cli, "a", "1"))
+
+	old.Pause()
+	defer old.Resume()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, c.Store.Wait(ctx, "another writer", func() bool {
+		w, err := c.Writer(ctx)
+		return err == nil && w != old
+	}))
+
+	require.Error(t, putThrough(t, cli, "b", "2"), "the open connection still reaches the paused writer")
+	require.NoError(t, putThrough(t, clientOf(t, c), "b", "2"), "a new connection reaches the new writer")
+}
+
+func TestAProcessThatEndsOnItsOwnStartsAgain(t *testing.T) {
+	c := startedCluster(t, 1)
+	p := c.Procs[0]
+	first := p.Exited()
+	require.NoError(t, p.cmd.Process.Kill())
+	<-first
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, c.Store.Wait(ctx, "the process to start again", func() bool { return p.Exited() != first && c.Front.Ready(0) }))
+	require.NoError(t, putThrough(t, clientOf(t, c), "a", "1"))
+}
+
+func TestAKilledProcessStaysDownUntilItIsStarted(t *testing.T) {
+	c := startedCluster(t, 1)
+	c.Procs[0].Kill()
+	becomesWithinAPoll(t, func() bool { return !c.Front.Ready(0) })
+	require.Never(t, func() bool { return c.Front.Ready(0) }, 2*time.Second, 50*time.Millisecond)
+	require.NoError(t, c.Procs[0].Start())
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	require.NoError(t, c.Front.WaitReady(ctx))
+}
