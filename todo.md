@@ -99,4 +99,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   GHCR also lists each platform's manifest and each attestation as a version without a tag ([build-push-action#894](https://github.com/docker/build-push-action/issues/894)).
   Before the package is made public while the repository is private, every version is deleted, those without a tag too, or the package starts anew; turning the provenance off changes only the builds after it.
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
+- After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
+  Whether the scratch should answer such a write by granting the lease again is open.
 - In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.

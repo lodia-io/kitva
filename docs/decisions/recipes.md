@@ -16,6 +16,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
   The package is private and linked to the repository; until the first release the recipes build `kitva:dev` with `make image`.
 - **Every Kitva of a recipe serves TLS and asks for a client certificate.**
 - **k3s on one host**: Kitva and a scratch run as containers on `127.0.0.1`, with a CA, a server certificate and a client certificate for k3s that openssl makes in a directory only root reads, and a stop timeout of 10 s.
+  k3s keeps its admin kubeconfig at its default mode, readable by root only, and the recipe copies it to `k3s.kubeconfig`, mode 600, owned by the user who runs it.
   The bucket's secret is random and kept in that directory too; RustFS and Kitva read it from files there.
   k3s is installed without starting it and started with `systemctl start --no-block`, so that neither waits without a bound, and `--disable` takes `gateway-api-crd` beside traefik, servicelb, metrics-server and local-storage.
   k3s's API server sends `/events`, `coordination.k8s.io/leases`, `/apiServerIPInfo` and `/apiServerPeerIPInfo` to the scratch with `--etcd-servers-overrides`.
@@ -28,9 +29,9 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - **A document that CI does not run drifts from what works**, and a reader runs the document, not the test.
 - **A recipe run on every pull request would no longer be nightly**, and would hold every change to Kitva's code behind a cluster's start; the gate for each pull request is `ci.yml`.
 - **A check that only prints lets a recipe pass while its claim fails.**
-  So each check fails on a lock that a new writer waited out instead of taking it released, on a client without a certificate that Kitva serves or one with it that Kitva refuses, on the scratch holding no keys or no leases, and on more than 6 appends to the log in three minutes at rest.
-  The k3s check also fails when an Event it makes does not reach the scratch, and tries both ports; the vCluster check tries the journal's Kitva through its Service, and fails on a write acknowledged before a takeover that does not read back after it, on a standby that sent no `get` of the lock, and on a writer that changed or a Kitva that restarted during the count at rest.
-  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases, and the check failed only at the Event it makes.
+  So each check fails on a lock that a new writer waited out instead of taking it released; on a client that Kitva serves without a certificate or with one another CA signed, or refuses with the recipe's own, tried on the journal's Kitva and on the scratch; on the scratch holding no keys or no leases, or not taking an Event the check makes; and on more than 6 appends to the log in three minutes at rest.
+  The vCluster check reaches each Kitva by a port-forward to one ready pod of its Service, not through the Service's endpoints, and also fails on a write acknowledged before a takeover that does not read back after it, on a standby that sent no `get` of the lock, and on a writer that changed or a Kitva that restarted during the count at rest.
+  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the k3s log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases in both recipes, and each check failed only at the Event it makes.
 - **Kitva authenticates a client only by its TLS certificate**, so a Kitva in plain text answers every process that reaches its port, with every key, Secrets among them.
   On one host that is every process of every user; so the k3s recipe serves TLS too, and keeps the bucket's secret where only root reads it, since a secret in the document would give every local user the log; kine v0.17.8 passes an `https://` endpoint and k3s's three datastore files through unchanged (`pkg/drivers/remote/remote.go`, `pkg/endpoint/endpoint.go`).
   vCluster's external etcd is always `https://` (`pkg/k8s/k8s.go` at v0.38.0).
@@ -66,7 +67,8 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - `READY 1/2` is a Kitva Deployment's steady state; `kubectl rollout status` never reports it done, and after the progress deadline, 600 s by default, the Deployment's `Progressing` turns `False` with `ProgressDeadlineExceeded`, so it reads as a stalled rollout.
   The vCluster recipe waits for `readyReplicas` of 1.
 - A rollout stops the writer before a new pod has read the log, so it costs a start from the journal, where a takeover by the standby would not.
-- A scratch that restarts loses what it holds; what that does to the control plane's leader elections is not measured ([leases](leases.md)).
+- A scratch that restarts loses what it holds, its leases among them: the API server reuses a lease it granted for up to 60 s ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.36.6/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and on a Mac on 2026-12-10 an Event made 10 s and 16 s after a scratch restarted failed with `etcdserver: requested lease not found`, and one made more than 60 s after it succeeded.
+  What a restart does to the control plane's leader elections is not measured ([leases](leases.md)).
 - Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` stays on GHCR, with its provenance; nothing removes them.
 - Not run: kubeadm's external etcd, which follows; AWS S3 as the bucket, with its keys; a node lost rather than a process killed; a tenant's pod joining a Service of Kitva's; the renewal of a client certificate and of a CA; the k3s installer asking `sudo` for a password; the k3s recipe on amd64 and the vCluster recipe on arm64 in CI.
 

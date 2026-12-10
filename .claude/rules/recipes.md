@@ -17,5 +17,5 @@ The decision is in [docs/decisions/recipes.md](../../docs/decisions/recipes.md).
 - A recipe's workflow runs at night, on demand, and on a pull request that changes the recipe's own files or `hack/recipes/run.sh`, never on Kitva's code.
 - A check fails on every claim of its document that it can test; a number it only prints is not a check.
 - A number in a recipe is one that ran, with its date and where it ran.
-- A recipe's secrets are random, never written in the document; on a host others share they live in files only root reads.
+- A recipe's secrets are random, never written in the document; on a host others share they live in files only root, or the user who runs the recipe, reads.
 - The image is built from the binaries `make binaries` cross-compiles, with no emulation, and stays private on GHCR until the first release, so the recipes build `kitva:dev`.
