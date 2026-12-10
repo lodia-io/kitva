@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,7 +67,7 @@ func quantiles(name string, d []time.Duration) {
 	if len(d) == 0 {
 		return
 	}
-	sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
+	slices.Sort(d)
 	q := func(p float64) time.Duration { return d[int(p*float64(len(d)-1))].Round(time.Millisecond) }
 	fmt.Fprintf(lockOut, "locktimes %s: n=%d p50=%v p90=%v p99=%v p99.9=%v max=%v\n", name, len(d), q(.5), q(.9), q(.99), q(.999), d[len(d)-1].Round(time.Millisecond))
 }
