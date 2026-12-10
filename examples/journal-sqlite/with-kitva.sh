@@ -74,7 +74,7 @@ took "a provider restarted under kitva run"
 
 failed=0
 for i in 1 2 3 4 5; do
-	(cd "$root" && KUBECONFIG=/nonexistent KITVA_TEST_LOCKTIMES="$work/locktimes" KITVA_TEST_JOURNAL="unix://$work/a.sock?prefix=suite$i/" go test -count=1 -race ./internal/server/) || failed=1
+	(cd "$root" && KUBECONFIG=/nonexistent KITVA_TEST_SCALE=4 KITVA_TEST_LOCKTIMES="$work/locktimes" KITVA_TEST_JOURNAL="unix://$work/a.sock?prefix=suite$i/" go test -count=1 -race ./internal/server/) || failed=1
 	sed "s/^/run $i: /" "$work/locktimes" | head -6
 done
 [ "$failed" = 0 ]
