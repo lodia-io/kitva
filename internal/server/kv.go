@@ -126,8 +126,9 @@ func (k *kvServer) DeleteRange(ctx context.Context, r *pb.DeleteRangeRequest) (*
 	return out.Responses[0].GetResponseDeleteRange(), nil
 }
 
-// Compact goes through the committer so that it never runs beside a write. The log does not record it: a
-// start from the bucket can read back to its checkpoint, whatever was compacted before.
+// Compact goes through the committer, and the log records it at its place in its batch. It takes effect once its
+// batch is durable, as a write does, so by then every revision up to it is visible. It answers by the compacted
+// revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
 func (k *kvServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.CompactionResponse, error) {
 	s := k.Server
 	out := &pb.CompactionResponse{}
@@ -135,18 +136,13 @@ func (k *kvServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.Co
 		if r.Revision > s.kv.Rev() {
 			return nil, nil, rpctypes.ErrGRPCFutureRev
 		}
-		if r.Revision <= s.kv.CompactRev() {
+		if r.Revision <= max(s.kv.CompactRev(), s.compacting) {
 			return nil, nil, rpctypes.ErrGRPCCompacted
 		}
-		s.kv.Compact(r.Revision)
-		keep := 0
-		for keep < len(s.history) && s.history[keep].rev <= r.Revision {
-			keep++
-		}
-		s.history = append([]entry(nil), s.history[keep:]...)
+		s.compacting = r.Revision
 		out.Header = s.header()
 		out.Header.Revision = s.kv.Rev()
-		return nil, nil, nil
+		return []*kitvapb.Record{{Kind: &kitvapb.Record_Compaction{Compaction: &kitvapb.Compaction{Revision: r.Revision}}}}, nil, nil
 	})
 	return out, err
 }

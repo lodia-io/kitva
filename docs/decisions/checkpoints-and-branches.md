@@ -1,11 +1,12 @@
 # A checkpoint is one object taken from pointers beside the writes, and a branch is a prefix that names its source and copies nothing
 
-Decided 2026-12-07, changed 2026-12-08.
+Decided 2026-12-07, changed 2026-12-10.
 Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Checkpoint`, `Collect`) and `internal/ledger/branch.go` (`Fork`) hold it, `kitva fork` and `POST /checkpoint` call it.
 
 ## Decision
 
-- **A checkpoint is one object**, `checkpoint/<index, 20 digits>`: a header (the revision, the log's index, the term, the leases) and every key that lives at that revision, each a length-delimited `mvccpb.KeyValue`.
+- **A checkpoint is one object**, `checkpoint/<index, 20 digits>`: a header (the revision, the compacted revision, the log's index, the term, the leases) and every key that lives at that revision, each a length-delimited `mvccpb.KeyValue`.
+  A start from it answers `Compact` by the compacted revision and holds nothing below the checkpoint's revision ([watch and compaction](watch-and-compaction.md)).
   It is taken between two batches, where the state and the log's end agree, from pointers, and the write of it runs beside the writes of the log.
 - **When one is written.**
   Once the log after the last has 4,096 segments (`-checkpoint-segments`), or 64 MiB (`-checkpoint-bytes`) and no less than the state holds, and on `POST /checkpoint` on the admin port.
@@ -19,7 +20,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   A collection asks the renewals for the older checkpoint's index as the lock's floor, waits until a renewal that carries it has taken effect, unless the lock carries it already, and only then lists the pins and deletes and trims, so a writer that was replaced removes nothing above the floor its lock already carried ([the lock](the-lock.md)).
   One collection runs at a time, after its checkpoint is written; the next checkpoint does not wait for it, and `POST /checkpoint` answers once it is over.
 - **A branch is a prefix whose `root` object names its source**: `{parent, checkpoint, through}`, the source's newest checkpoint and the last segment of its log.
-  It starts from that checkpoint and the source's segments up to `through`, read in place, and writes its own log from `through + 1` under its own prefix.
+  It starts from that checkpoint and the source's segments up to `through`, read in place, and so inherits every compaction its source made up to there, and writes its own log from `through + 1` under its own prefix.
   A branch is therefore taken at the source's last write, not at its last checkpoint, without asking the source's writer for anything, and copies nothing.
   `Fork` finds `through` by reading the source's log: the indexes `c+1`, `c+2`, `c+4` and on, `c` being the checkpoint's, until one is absent, then a binary search between the last present and that one.
   It lists no log, and a source with neither a checkpoint nor a log is refused.

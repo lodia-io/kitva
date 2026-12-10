@@ -72,6 +72,9 @@ type Server struct {
 	history []entry
 	streams map[*stream]struct{}
 	expiry  map[int64]time.Time
+	// compacting is the revision of the last Compact accepted in the batch being written, which takes effect once
+	// the batch is durable, as a write does; 0 for none.
+	compacting int64
 
 	proposals     chan *proposal
 	stopped       chan struct{}
@@ -124,7 +127,7 @@ func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValu
 	for _, kv := range kvs {
 		s.kv.Restore(kv)
 	}
-	s.kv.Restored(header.Revision)
+	s.kv.Restored(header.Revision, header.CompactRevision)
 	s.visible, s.history = header.Revision, nil
 }
 
@@ -141,9 +144,22 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 			_ = s.kv.GrantLease(k.LeaseGrant.Id, k.LeaseGrant.Ttl)
 		case *kitvapb.Record_LeaseRevoke:
 			s.kv.DropLease(k.LeaseRevoke.Id)
+		case *kitvapb.Record_Compaction:
+			s.compact(k.Compaction.Revision)
 		}
 	}
 	s.visible = s.kv.Rev()
+}
+
+// compact applies a durable compaction to the state and to the watch history; one at or below the compacted
+// revision changes nothing.
+func (s *Server) compact(rev int64) {
+	s.kv.Compact(rev)
+	keep := 0
+	for keep < len(s.history) && s.history[keep].rev <= rev {
+		keep++
+	}
+	s.history = append([]entry(nil), s.history[keep:]...)
 }
 
 func (s *Server) header() *pb.ResponseHeader {
@@ -280,6 +296,10 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
 			}
 		}
 	}
+	if s.compacting != 0 {
+		s.compact(s.compacting)
+		s.compacting = 0
+	}
 	s.mu.Unlock()
 	for _, p := range batch {
 		close(p.done)
@@ -376,7 +396,7 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 		return
 	}
 	s.mu.RLock()
-	header := &kitvapb.CheckpointHeader{Revision: s.visible}
+	header := &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}
 	for _, l := range s.kv.Leases() {
 		header.Leases = append(header.Leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
 	}

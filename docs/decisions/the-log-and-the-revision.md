@@ -1,13 +1,14 @@
 # The log is a row of segments appended at the next index if it is absent, and one committer assigns the revisions
 
-Decided 2026-12-07, changed 2026-12-08.
+Decided 2026-12-07, changed 2026-12-10.
 Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim` ([journals](journals.md)), `internal/server/server.go` the committer.
 
 ## Decision
 
 - **A segment is one entry of the log**, at an index from 1: the records of one group commit.
   A journal keeps it where it suits the store; the S3 and directory journals as the object `<prefix>log/<20 digits>`.
-  A record is what a transaction did (its revision and its events, as `mvccpb.Event` without `prev_kv`), a lease granted, a lease revoked, or the start of a term.
+  A record is what a transaction did (its revision and its events, as `mvccpb.Event` without `prev_kv`), a lease granted, a lease revoked, a compaction accepted, or the start of a term.
+  A batch's records keep the order in which its proposals were evaluated, a compaction's among them ([watch and compaction](watch-and-compaction.md)).
   The log is the watch stream, stored.
 - **Segment `n+1` is appended only after segment `n` exists, and an append succeeds only if its index is absent.**
   Above the lock's floor the log has no holes and no forks, whoever writes it, and the revisions in it are one sequence.
@@ -22,6 +23,7 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
   While an upload is in flight the next batch gathers; nothing waits for a timer.
 - **Durable before visible.**
   Evaluation appends versions past the visible revision; reads and watches see the state as of `visible`, which moves only when the journal has answered.
+  A compaction takes effect at the same moment, under the same lock and before any answer of its batch, so a read at the visible revision never misses a version that a compaction not yet durable would drop ([watch and compaction](watch-and-compaction.md)).
   A transaction whose compare failed is answered after the same append, since what it saw may not be durable yet.
 - **A lost answer is settled by reading.**
   If the journal's answer to an append is not known, the writer appends the same bytes again, after 20 ms and then after twice as long up to a second; a refusal is then settled by reading the entry: its own bytes mean the first attempt landed, anything else means it has been replaced.
@@ -57,7 +59,7 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 
 ## Code
 
-- `internal/ledger/log.go` — `Append`, `Begin`, `Load`, `follow`; `internal/ledger/ledger.go` — `key`, which names a segment in messages; `proto/kitva/v1/kitva.proto` — the records.
+- `internal/ledger/log.go` — `Append`, `Begin`, `Load`, `follow`; `internal/ledger/ledger.go` — `key`, which names a segment in messages; `proto/kitva/v1/kitva.proto` — the records, `Compaction` among them.
 - `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, an append sent before a takeover that lands after the next writer collected its index, and `TestAStaleCreateMeetsAKeptTermStart`, the same when the answer was lost and the append sent again.
 - `internal/server/server.go` — the committer, `propose`, `fail`.
 - `internal/server/takeover_test.go` — `TestAWriteInFlightAtATakeoverIsNotAcknowledged`, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAKillAtEveryBucketCall`; `internal/server/server_test.go` — `TestAStartFromTheBucketAlone`.

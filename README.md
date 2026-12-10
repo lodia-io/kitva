@@ -19,7 +19,7 @@ It has no followers, a checkpoint is built in memory before it is sent, and noth
 ## What it is not
 
 It is not a faster or cheaper etcd for a busy cluster.
-Kitva holds every key and its history back to the compacted revision in memory, which is right for a state of tens to hundreds of MiB and wrong past a few GiB.
+Kitva keeps every key and its history, back to the oldest revision it holds, in memory, which is right for a state of tens to hundreds of MiB and wrong past a few GiB.
 A write waits for one conditional append to the journal, which on S3 is a conditional `PUT` and is slower than a local disk.
 
 Prior art: [etcd](https://etcd.io) and [kine](https://github.com/k3s-io/kine), which serves etcd's API over SQL.
