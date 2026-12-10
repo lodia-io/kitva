@@ -44,12 +44,18 @@ func (l *leaseServer) LeaseGrant(ctx context.Context, r *pb.LeaseGrantRequest) (
 
 func (l *leaseServer) LeaseRevoke(ctx context.Context, r *pb.LeaseRevokeRequest) (*pb.LeaseRevokeResponse, error) {
 	s := l.Server
-	if err := s.propose(ctx, 0, s.revoke(r.ID)); err != nil {
-		return nil, err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return &pb.LeaseRevokeResponse{Header: s.header()}, nil
+	out := &pb.LeaseRevokeResponse{}
+	revoke := s.revoke(r.ID)
+	err := s.propose(ctx, 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		records, events, err := revoke()
+		if err != nil {
+			return nil, nil, err
+		}
+		out.Header = s.header()
+		out.Header.Revision = s.kv.Rev()
+		return records, events, nil
+	})
+	return out, err
 }
 
 // LeaseKeepAlive renews in memory only, as etcd does: a start gives every lease its full time again.
