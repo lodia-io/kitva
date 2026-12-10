@@ -88,3 +88,10 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
 - On the CI runner a write of the lock through it took up to about 300 ms, half the test lock's TTL, so its job runs the server suite with the lock's times scaled by 4; what of that is the sync on Linux, the runner's two cores or `modernc.org/sqlite` under the race detector is not measured apart.
 - Two `journal-sqlite` processes started at the same instant on a new file: one stops with `SQLITE_BUSY` at its open, when it switches to WAL; started one after the other, both serve.
+
+## Recipes
+
+- The recipes build and load `kitva:dev`, since the image is private; at the first release they name `ghcr.io/lodia-io/kitva:<version>`.
+- The vCluster recipe runs vCluster's default distro, Kubernetes v1.36.6, which pages its lists: on v1.37.3 vCluster 0.38.0's controller manager does not start ([vcluster#4286](https://github.com/loft-sh/vcluster/issues/4286)); 1.37 once a release carries the fix.
+- Every `:pr-<n>` and `:sha-<12 hex>` image stays on GHCR; nothing removes old ones.
+- In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.

@@ -34,6 +34,7 @@ go build -o bin/kitva ./cmd/kitva
 make test        # the unit tests under the race detector, the differential test against an embedded etcd among them
 make generate    # the protobuf code, after a change in proto/kitva
 make image       # the image kitva:dev, which needs Docker
+make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
 ```
 
 The tests run on a journal in memory.
@@ -90,6 +91,14 @@ Without them the API is served in plain text; one of them without the other, or 
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
 Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.
+
+## Recipes
+
+- [k3s on one host](docs/recipes/k3s.md): Kitva and a scratch for Events and Leases beside k3s, the journal in a bucket.
+- [vCluster](docs/recipes/vcluster.md): two Kitvas, a writer and a standby behind one Service, and a scratch, under a virtual cluster on kind.
+
+CI runs each document as it stands every night ([recipes](docs/decisions/recipes.md)).
+The image `ghcr.io/lodia-io/kitva` is private until the first release, so the recipes build `kitva:dev`.
 
 ## The lab
 
