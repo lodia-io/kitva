@@ -102,3 +102,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
   Whether the scratch should answer such a write by granting the lease again is open.
 - In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
+
+## The storage tests
+
+- The tests dial `localhost` and kitva binds 127.0.0.1, as upstream's embedded etcd does.
+  On a Mac `localhost` tries ::1 first, so another etcd API server listening on `[::]` or `[::1]` at the drawn port takes the test's requests, and the test can pass against it; on the runner Go reads `localhost` from /etc/hosts, 127.0.0.1 first.
+- Two more packages of k8s.io/apiserver reach a server only through `RunEtcd` and are not run: `pkg/reconcilers` and `pkg/util/peerproxy`.
