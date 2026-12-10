@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-K=(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml)
+K=(kubectl --kubeconfig k3s.kubeconfig)
 Q=("${K[@]}" --request-timeout=10s)
 PKI=/etc/kitva-k3s
 JOURNAL=http://127.0.0.1:9090

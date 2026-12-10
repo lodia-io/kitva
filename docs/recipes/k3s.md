@@ -25,7 +25,7 @@ The scratch holds what the cluster writes in volume and can lose, as [leases](..
 - A Linux host with systemd and Docker, where your user may run `docker`.
 - This repository checked out, with Go of the version in `go.mod`, `make`, `openssl` and `curl` 7.75 or newer.
 - `127.0.0.1:9000`, `2379`, `2381`, `9090` and `9091` free.
-- `sudo`, which the directory of the secret and the certificates needs, k3s's installer calls itself, and the check uses to read the certificates.
+- `sudo`, which the directory of the secret and the certificates needs, k3s's installer calls itself, the copy of k3s's kubeconfig needs, and the check uses to read the certificates.
 
 Run the blocks from the repository's root, in order, in one shell, since they share variables.
 They run alike in bash and zsh.
@@ -33,7 +33,7 @@ They run alike in bash and zsh.
 ## Settings
 
 `waitfor` retries a command once a second until the seconds it is given have passed, and then fails and says how long it waited.
-`K` is how every `kubectl` call names k3s's kubeconfig, which k3s writes at `/etc/rancher/k3s/k3s.yaml`.
+`K` is how every `kubectl` call names `k3s.kubeconfig`, the copy of k3s's kubeconfig that the block after the installer makes in the repository's root.
 `PKI` is the directory that holds the bucket's secret and the certificates.
 
 ```sh
@@ -41,7 +41,7 @@ KITVA_IMAGE=kitva:dev
 BUCKET=kitva-k3s
 S3_KEY=kitva
 PKI=/etc/kitva-k3s
-K=(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml)
+K=(kubectl --kubeconfig k3s.kubeconfig)
 
 waitfor() {
   local seconds=$1 start=$SECONDS
@@ -183,7 +183,7 @@ waitfor 60 curl -sf http://127.0.0.1:9091/readyz
 ## k3s
 
 The installer runs `sudo` itself, so it runs in your shell and not under `timeout`, which would move it out of the terminal's foreground and stop a password prompt.
-It installs k3s and its service and does not start it; the block after it starts the service and waits for the node with a bound.
+It installs k3s and its service and does not start it; the block after it starts the service, copies its kubeconfig and waits for the node, each with a bound.
 If the node does not appear, `journalctl -u k3s` shows why, as it does when Kitva is not serving.
 
 - `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
@@ -204,8 +204,9 @@ If the node does not appear, `journalctl -u k3s` shows why, as it does when Kitv
     A Job installs the Gateway API's CRDs once the node's network is up and the Job's image is pulled, which is later on a slow host, and the API server registers them.
     In CI on 2026-12-10 the API server registered them 4 s after the check began to restart Kitva, and the log took 41 appends in the first minute at rest and none in the next two.
     In Docker on a Mac on 2026-12-10, a cluster with the item took 382 appends in its first 70 s, and two clusters without it took 454 each.
-- `--write-kubeconfig-mode=644` lets `kubectl` read the kubeconfig without `sudo`.
-  The file holds the admin certificate, so on a host with other users leave the mode at its default of 600 and read the file with `sudo`.
+- `--write-kubeconfig-mode` is left out, so k3s writes its kubeconfig, `/etc/rancher/k3s/k3s.yaml`, at mode 600 ([`server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/server/server.go#L442-L451)), and only root reads the admin certificate in it.
+  The block after the installer copies it with `sudo install -m 600` to `k3s.kubeconfig` in the repository's root, owned by you, so that `kubectl` needs no `sudo`.
+  The repository's `.gitignore` lists `*.kubeconfig`, so the copy stays out of a commit.
 
 ```sh
 SCRATCH=https://127.0.0.1:2381
@@ -213,15 +214,17 @@ curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 INSTALL_K3S_SKIP
   --datastore-endpoint=https://127.0.0.1:2379 \
   --datastore-cafile="$PKI/ca.crt" --datastore-certfile="$PKI/client.crt" --datastore-keyfile="$PKI/client.key" \
   --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \
-  --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage --disable=gateway-api-crd \
-  --write-kubeconfig-mode=644
+  --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage --disable=gateway-api-crd
 ```
 
 The installer links a `kubectl` into `/usr/local/bin` when the host has none.
-The service starts here, and the node registers a moment after the API server answers.
+The service starts here, k3s writes its kubeconfig, and the node registers a moment after the API server answers.
 
 ```sh
 sudo systemctl start --no-block k3s
+kubeconfig_written() { sudo test -s /etc/rancher/k3s/k3s.yaml; }
+waitfor 300 kubeconfig_written
+sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /etc/rancher/k3s/k3s.yaml k3s.kubeconfig
 node_exists() { [ -n "$("${K[@]}" get nodes -o name)" ]; }
 waitfor 300 node_exists
 "${K[@]}" wait --for=condition=Ready node --all --timeout=180s
@@ -261,7 +264,7 @@ So at rest the log costs about $37 a month without the scratch and $0.09 with it
 
 ## The check
 
-[`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) runs on the cluster these blocks made, and each of its waits has a bound.
+[`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) runs from the repository's root on the cluster these blocks made, and each of its waits has a bound.
 It checks that
 
 - the node is Ready;
@@ -278,13 +281,14 @@ At rest the `replace` calls are the lock's renewals, and each `append` is a segm
 ## Remove it
 
 k3s encrypts its bootstrap data in the datastore under the server token and asks that the token be kept with the datastore ([k3s](https://docs.k3s.io/cli/token)), so a new install over an earlier install's journal needs that token.
-Remove the bucket's volume and the directory of the secret and the certificates with k3s, and everything starts from nothing.
+Remove the bucket's volume, the directory of the secret and the certificates, and the copy of the kubeconfig with k3s, and everything starts from nothing.
 
 ```sh skip
 /usr/local/bin/k3s-uninstall.sh
 docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
 docker volume rm k3s-bucket
 sudo rm -rf /etc/kitva-k3s
+rm -f k3s.kubeconfig
 ```
 
 ## What was not run
