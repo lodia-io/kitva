@@ -3,7 +3,11 @@ package ledger
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -363,6 +367,535 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 		t.Logf("S took over at %d with the lock's collected %d; its first collection trimmed %v", w.Loaded(), s.lock.Collected, trimmed)
 		if len(trimmed) != 10 {
 			t.Errorf("S's first collection trimmed %d indexes, want one interval of 10", len(trimmed))
+		}
+	})
+}
+
+func TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		a.Release(h.ctx)
+
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		rev := int64(2)
+		checkpoint := func() uint64 {
+			rev++
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			return w.Loaded()
+		}
+		rev++
+		h.must(w.Append(h.ctx, txn(rev)))
+		checkpoint()
+		h.must(w.Collect(h.ctx))
+		lists := 0
+		h.mem.onLanded(func(c mem.Call) {
+			if c.Op == "list" && c.Keys[0] == "t/checkpoint/" {
+				lists++
+			}
+		})
+
+		held := ww.on("replace", "t/lock", hold, every)
+		for range 7 {
+			checkpoint()
+			w.CollectSoon(h.ctx)
+			synctest.Wait()
+		}
+		forced := checkpoint()
+		answered := make(chan error, 1)
+		go func() { answered <- w.Collect(h.ctx) }()
+		synctest.Wait()
+		held.open()
+		err := <-answered
+		ran, floor := lists, h.mem.lockOf("t/").Floor
+		t.Logf("%d collections ran; the forced checkpoint %d answered %v with the lock's floor %d; checkpoints %v, log %v", ran, forced, err, floor, h.list("t/checkpoint/"), h.mem.Indexes("t/"))
+		if err != nil || floor+1 < forced {
+			t.Errorf("the collection asked after checkpoint %d answered %v with the lock's floor %d, below the checkpoint before it", forced, err, floor)
+		}
+		if ran != 2 {
+			t.Errorf("8 collections asked while one waited for its renewal ran as %d, want the one waiting and one more", ran)
+		}
+		if got, want := h.list("t/checkpoint/"), []string{key("t/", "checkpoint", 12), key("t/", "checkpoint", 13)}; !slices.Equal(got, want) {
+			t.Errorf("the checkpoints left are %v, want %v", got, want)
+		}
+		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 3, 13}) {
+			t.Errorf("the log keeps %v, want the two term starts and what is above the floor 12: [1 3 13]", got)
+		}
+	})
+}
+
+func TestACollectionKeepsWhatACheckpointInFlightNeeds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 4; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.checkpoint(w, w.Loaded(), rev)
+		}
+		h.must(w.Append(h.ctx, txn(5)))
+		inFlight := ww.on("create", key("t/", "checkpoint", 5), hold)
+		written := make(chan error, 1)
+		go func() { written <- w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0) }()
+		<-inFlight.reached
+		h.must(w.Collect(h.ctx))
+		t.Logf("with checkpoint 5 in flight: checkpoints %v, log %v, the lock's floor %d", h.list("t/checkpoint/"), h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor)
+		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 4, 5}) {
+			t.Errorf("the log keeps %v while checkpoint 5 is not durable, want what is above checkpoint 3: [1 4 5]", got)
+		}
+		inFlight.open()
+		h.must(<-written)
+	})
+}
+
+func TestACallsCancellationEndsOnlyItsOwnWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 4; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+		}
+		held := ww.on("replace", "t/lock", hold, every)
+		ctx, cancel := context.WithCancel(h.ctx)
+		first := make(chan error, 1)
+		go func() { first <- w.Collect(ctx) }()
+		synctest.Wait()
+		second := make(chan error, 1)
+		go func() { second <- w.Collect(h.ctx) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		held.open()
+		errFirst, errSecond := <-first, <-second
+		t.Logf("the call whose ctx was cancelled answered %v, the one that joined with a live ctx %v; log %v", errFirst, errSecond, h.mem.Indexes("t/"))
+		if !errors.Is(errFirst, context.Canceled) {
+			t.Errorf("the call whose ctx was cancelled answered %v, want its own ctx's error", errFirst)
+		}
+		if errSecond != nil {
+			t.Errorf("the call that joined with a live ctx answered %v, another call's cancellation", errSecond)
+		}
+		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 4}) {
+			t.Errorf("the log keeps %v, want the term start and what is above the floor 3: [1 4]", got)
+		}
+	})
+}
+
+var ends = []struct {
+	how  string
+	end  func(*Ledger)
+	want error
+}{
+	{"stopped", (*Ledger).Abandon, errStopped},
+	{"fenced", func(l *Ledger) { l.fenced("another writer has taken the lock") }, ErrFenced},
+}
+
+func TestACollectionStopsWithItsWriter(t *testing.T) {
+	for _, c := range []struct {
+		call, op, key string
+		branch        bool
+	}{
+		{"the list of checkpoints", "list", "t/checkpoint/", false},
+		{"the list of pins", "list", "t/pins/", false},
+		{"the read of a pin", "get", "t/pins/x", false},
+		{"the delete of old checkpoints", "delete", "t/checkpoint/*", false},
+		{"a trim", "trim", "*", false},
+		{"the delete of a branch's pin", "delete", "t/pins/x", true},
+		{"the renewal that carries a branch's through", "replace", "x/lock", true},
+	} {
+		for _, e := range ends {
+			t.Run(e.how+" in "+c.call, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					l, lw := h.sourceWithAPin()
+					if c.branch {
+						l, lw = h.branchWithACheckpoint()
+					}
+					held := lw.on(c.op, c.key, hold)
+					collected := make(chan error, 1)
+					go func() { collected <- l.Collect(h.ctx) }()
+					<-held.reached
+					synctest.Wait()
+					e.end(l)
+					synctest.Wait()
+					select {
+					case err := <-collected:
+						t.Logf("the collection whose writer was %s in %s answered %v", e.how, c.call, err)
+						if !errors.Is(err, e.want) {
+							t.Errorf("the collection whose writer was %s in %s answered %v, want %v", e.how, c.call, err, e.want)
+						}
+					default:
+						t.Errorf("the collection goes on after its writer was %s in %s", e.how, c.call)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
+	for _, c := range []struct {
+		after   string
+		setup   func(*harness) *Ledger
+		matches func(mem.Call) bool
+	}{
+		{"the list of a branch's checkpoints", func(h *harness) *Ledger {
+			h.sourceWithAPin()
+			x, _ := h.branchWithACheckpoint()
+			h.must(x.Collect(h.ctx))
+			h.must(x.Append(h.ctx, txn(11)))
+			h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 11}, nil, 0, 0))
+			return x
+		}, func(c mem.Call) bool { return c.Op == "list" && c.Keys[0] == "x/checkpoint/" }},
+		{"the read of a pin", func(h *harness) *Ledger {
+			w, _ := h.sourceWithAPin()
+			return w
+		}, func(c mem.Call) bool { return c.Op == "get" && c.Keys[0] == "t/pins/x" }},
+		{"a trim", func(h *harness) *Ledger {
+			w, _ := h.open()
+			h.must(w.Acquire(h.ctx, func() {}))
+			h.must(w.Begin(h.ctx, &recorded{}))
+			for rev := int64(2); rev <= 350; rev++ {
+				h.must(w.Append(h.ctx, txn(rev)))
+			}
+			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+			h.must(w.Append(h.ctx, txn(351)))
+			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+			return w
+		}, func(c mem.Call) bool { return c.Op == "trim" && c.Log == "t/" }},
+	} {
+		for _, e := range ends {
+			t.Run(e.how+" after "+c.after, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					l := c.setup(h)
+					var ended atomic.Bool
+					var mu sync.Mutex
+					var late []string
+					h.mem.onLanded(func(call mem.Call) {
+						switch {
+						case ended.Load():
+							if call.Op == "delete" || call.Op == "trim" {
+								mu.Lock()
+								late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
+								mu.Unlock()
+							}
+						case c.matches(call):
+							ended.Store(true)
+							synctest.Wait()
+							e.end(l)
+							synctest.Wait()
+						}
+					})
+					err := l.Collect(h.ctx)
+					mu.Lock()
+					landed := slices.Clone(late)
+					mu.Unlock()
+					t.Logf("the collection whose writer was %s after %s answered %v; landed after: %v", e.how, c.after, err, landed)
+					if !errors.Is(err, e.want) {
+						t.Errorf("the collection whose writer was %s after %s answered %v, want %v", e.how, c.after, err, e.want)
+					}
+					if len(landed) > 0 {
+						t.Errorf("the collection whose writer was %s after %s went on with %v", e.how, c.after, landed)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestACollectionSeesItsWritersEndWithoutWaitingForItsContext(t *testing.T) {
+	for _, c := range []struct {
+		after   string
+		setup   func(*harness) *Ledger
+		matches func(mem.Call) bool
+	}{
+		{"the read of a pin", func(h *harness) *Ledger {
+			w, _ := h.sourceWithAPin()
+			return w
+		}, func(c mem.Call) bool { return c.Op == "get" && c.Keys[0] == "t/pins/x" }},
+		{"a trim", func(h *harness) *Ledger {
+			w, _ := h.open()
+			h.must(w.Acquire(h.ctx, func() {}))
+			h.must(w.Begin(h.ctx, &recorded{}))
+			for rev := int64(2); rev <= 350; rev++ {
+				h.must(w.Append(h.ctx, txn(rev)))
+			}
+			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+			h.must(w.Append(h.ctx, txn(351)))
+			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+			return w
+		}, func(c mem.Call) bool { return c.Op == "trim" && c.Log == "t/" }},
+	} {
+		for _, e := range ends {
+			t.Run(e.how+" after "+c.after, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					l := c.setup(h)
+					l.mu.Lock()
+					stopped := l.done
+					l.mu.Unlock()
+					var ended atomic.Bool
+					var mu sync.Mutex
+					var late []string
+					h.mem.onLanded(func(call mem.Call) {
+						switch {
+						case ended.Load():
+							if call.Op == "delete" || call.Op == "trim" {
+								mu.Lock()
+								late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
+								mu.Unlock()
+							}
+						case c.matches(call):
+							ended.Store(true)
+							e.end(l)
+						}
+					})
+					err := l.collect(h.ctx, stopped, h.list("t/checkpoint/"))
+					mu.Lock()
+					landed := slices.Clone(late)
+					mu.Unlock()
+					t.Logf("the collection whose writer was %s after %s answered %v; landed after: %v", e.how, c.after, err, landed)
+					if !errors.Is(err, e.want) {
+						t.Errorf("the collection whose writer was %s after %s answered %v, want %v", e.how, c.after, err, e.want)
+					}
+					if len(landed) > 0 {
+						t.Errorf("the collection whose writer was %s after %s went on with %v", e.how, c.after, landed)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestACollectionAskedAfterItsWriterEndedWritesNothing(t *testing.T) {
+	for _, c := range []struct {
+		whose string
+		setup func(*harness) *Ledger
+	}{
+		{"a source whose lock carries the floor", func(h *harness) *Ledger {
+			w, ww := h.open()
+			h.must(w.Acquire(h.ctx, func() {}))
+			h.must(w.Begin(h.ctx, &recorded{}))
+			for rev := int64(2); rev <= 250; rev++ {
+				h.must(w.Append(h.ctx, txn(rev)))
+			}
+			h.must(w.Checkpoint(h.ctx, 250, &kitvapb.CheckpointHeader{Revision: 250}, nil, 0, 0))
+			h.must(w.Append(h.ctx, txn(251)))
+			h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, 0, 0))
+			ww.on("trim", key("t/", "log", 101)+"*", fail)
+			if err := w.Collect(h.ctx); err == nil {
+				h.t.Fatal("the first collection did not fail at its second batch")
+			}
+			return w
+		}},
+		{"a branch whose lock carries through", func(h *harness) *Ledger {
+			h.sourceWithAPin()
+			x, _ := h.branchWithACheckpoint()
+			h.must(x.Collect(h.ctx))
+			return x
+		}},
+	} {
+		for _, e := range ends {
+			t.Run(e.how+" "+c.whose, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					l := c.setup(h)
+					e.end(l)
+					synctest.Wait()
+					var mu sync.Mutex
+					var late []string
+					h.mem.onLanded(func(call mem.Call) {
+						if call.Op == "delete" || call.Op == "trim" {
+							mu.Lock()
+							late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
+							mu.Unlock()
+						}
+					})
+					err := l.Collect(h.ctx)
+					mu.Lock()
+					landed := slices.Clone(late)
+					mu.Unlock()
+					t.Logf("a collection asked after the writer of %s was %s answered %v; landed: %v", c.whose, e.how, err, landed)
+					if !errors.Is(err, e.want) {
+						t.Errorf("a collection asked after the writer of %s was %s answered %v, want %v", c.whose, e.how, err, e.want)
+					}
+					if len(landed) > 0 {
+						t.Errorf("a collection asked after the writer of %s was %s went on with %v", c.whose, e.how, landed)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestACollectionQueuedWhenItsWriterEndsWritesNothing(t *testing.T) {
+	for _, e := range ends {
+		t.Run(e.how, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				w, ww := h.open()
+				h.must(w.Acquire(h.ctx, func() {}))
+				h.must(w.Begin(h.ctx, &recorded{}))
+				for rev := int64(2); rev <= 350; rev++ {
+					h.must(w.Append(h.ctx, txn(rev)))
+				}
+				h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+				h.must(w.Append(h.ctx, txn(351)))
+				h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+				held := ww.on("trim", key("t/", "log", 101)+"*", hold)
+				running := make(chan error, 1)
+				go func() { running <- w.Collect(h.ctx) }()
+				<-held.reached
+				synctest.Wait()
+				queued := make(chan error, 1)
+				go func() { queued <- w.Collect(h.ctx) }()
+				synctest.Wait()
+				var mu sync.Mutex
+				var late []string
+				h.mem.onLanded(func(call mem.Call) {
+					if call.Op == "delete" || call.Op == "trim" {
+						mu.Lock()
+						late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
+						mu.Unlock()
+					}
+				})
+				e.end(w)
+				errRunning, errQueued := <-running, <-queued
+				synctest.Wait()
+				mu.Lock()
+				landed := slices.Clone(late)
+				mu.Unlock()
+				t.Logf("the writer %s with a trim held: the running collection answered %v, the queued one %v; landed before the held trim was let through: %v", e.how, errRunning, errQueued, landed)
+				if !errors.Is(errRunning, e.want) {
+					t.Errorf("the running collection answered %v, want %v", errRunning, e.want)
+				}
+				if !errors.Is(errQueued, e.want) {
+					t.Errorf("the queued collection answered %v, want %v", errQueued, e.want)
+				}
+				if len(landed) > 0 {
+					t.Errorf("the queued collection went on with %v after its writer was %s", landed, e.how)
+				}
+			})
+		})
+	}
+}
+
+func TestACollectionLeavesNoGoroutineBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, _ := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		synctest.Wait()
+		before := runtime.NumGoroutine()
+		for rev := int64(2); rev <= 41; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.checkpoint(w, w.Loaded(), rev)
+		}
+		synctest.Wait()
+		after := runtime.NumGoroutine()
+		t.Logf("%d goroutines before and %d after 40 collections", before, after)
+		if after > before+3 {
+			t.Errorf("%d goroutines more after 40 collections", after-before)
+		}
+	})
+}
+
+func TestEveryCallThatJoinsTheWaitingCollectionReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, ww := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		checkpoint := func(rev int64) {
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+		}
+		checkpoint(2)
+		checkpoint(3)
+		held := ww.on("replace", "t/lock", hold, every)
+		w.CollectSoon(h.ctx)
+		synctest.Wait()
+		var calls []chan error
+		for rev := int64(4); rev <= 5; rev++ {
+			checkpoint(rev)
+			answered := make(chan error, 1)
+			go func() { answered <- w.Collect(h.ctx) }()
+			synctest.Wait()
+			calls = append(calls, answered)
+		}
+		held.open()
+		for i, answered := range calls {
+			select {
+			case err := <-answered:
+				if err != nil {
+					t.Errorf("call %d answered %v", i+1, err)
+				}
+			case <-time.After(time.Minute):
+				t.Errorf("call %d of 2 that joined the waiting collection never returned", i+1)
+			}
+		}
+		if floor := h.mem.lockOf("t/").Floor; floor < 4 {
+			t.Errorf("the lock's floor is %d, below the checkpoint 4 before the last", floor)
+		}
+	})
+}
+
+func TestEveryCallThatAsksForACollectionIsAnswered(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		w, _ := h.open()
+		h.must(w.Acquire(h.ctx, func() {}))
+		h.must(w.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 3; rev++ {
+			h.must(w.Append(h.ctx, txn(rev)))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+		}
+		h.must(w.Collect(h.ctx))
+		for round := range 3000 {
+			var calls sync.WaitGroup
+			for g := range 6 {
+				calls.Go(func() {
+					if (round+g)%3 == 0 {
+						w.CollectSoon(h.ctx)
+						return
+					}
+					if err := w.Collect(h.ctx); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			answered := make(chan struct{})
+			go func() {
+				calls.Wait()
+				close(answered)
+			}()
+			select {
+			case <-answered:
+			case <-time.After(time.Minute):
+				t.Fatalf("round %d: a call that asked for a collection was never answered", round)
+			}
 		}
 	})
 }

@@ -70,45 +70,133 @@ var (
 	errStopped   = errors.New("ledger: the lock is no longer renewed")
 )
 
-// Collect deletes what no start needs any more: all but the two newest checkpoints, and trims the log up to the
-// older of them, except what a branch has pinned and the terms' first segments. It deletes and trims only once the
-// lock carries a floor at or above what it trims, so it waits for a renewal unless the lock carries it already; a
-// branch that has a checkpoint of its own raises its floor to through the same way before it deletes the pin at its
-// key in the source, which a branch whose name flattens alike shares. One collection runs at a time; while it waits
-// for a renewal, it returns once the ledger is fenced or stopped or ctx ends.
+// Collect asks for a collection and returns once it is over, with its error. A collection deletes what no start needs
+// any more: all but the two newest checkpoints, and trims the log up to the older of them, except what a branch has
+// pinned and the terms' first segments. It deletes and trims only once the lock carries a floor at or above what it
+// trims, so it waits for a renewal unless the lock carries it already; a branch that has a checkpoint of its own
+// raises its floor to through the same way before it deletes the pin at its key in the source, which a branch whose
+// name flattens alike shares. A collection ends once it is over or the ledger is fenced or stopped, whatever becomes
+// of the ctx of any call that asked for it: ctx bounds only this call's wait, so once ctx ends Collect returns its
+// error and the collection goes on.
 func (l *Ledger) Collect(ctx context.Context) error {
+	c := l.ask(ctx)
+	select {
+	case <-c.done:
+		return c.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// CollectSoon asks for a collection, as Collect does, and returns at once; the collection's error goes to the log.
+func (l *Ledger) CollectSoon(ctx context.Context) { l.ask(ctx) }
+
+// collection is one run of collectOnce, which every call that asks for a collection before it starts joins.
+type collection struct {
+	done chan struct{}
+	err  error
+}
+
+// ask returns the collection that starts next. One collection runs at a time, and a call made while one runs joins
+// the one that starts after it, which lists the checkpoints only then: so a collection covers every checkpoint
+// written before a call it answers, and at most one runs and one waits however often calls come. The goroutine that
+// runs them is started by the call that finds none running, with its ctx's values but not its end, which the calls
+// that join later do not share.
+func (l *Ledger) ask(ctx context.Context) *collection {
 	l.mu.Lock()
-	begun := l.done != nil
+	defer l.mu.Unlock()
+	if l.next == nil {
+		l.next = &collection{done: make(chan struct{})}
+	}
+	if !l.running {
+		l.running = true
+		go l.collections(context.WithoutCancel(ctx))
+	}
+	return l.next
+}
+
+func (l *Ledger) collections(ctx context.Context) {
+	for {
+		l.mu.Lock()
+		c := l.next
+		l.next, l.running = nil, c != nil
+		l.mu.Unlock()
+		if c == nil {
+			return
+		}
+		if c.err = l.collectOnce(ctx); c.err != nil {
+			l.Log.WarnContext(ctx, "the collection failed", "err", c.err)
+		}
+		close(c.done)
+	}
+}
+
+func (l *Ledger) collectOnce(ctx context.Context) (err error) {
+	l.mu.Lock()
+	stopped := l.done
 	l.mu.Unlock()
-	if !begun {
+	if stopped == nil {
 		return errNotWriter
 	}
-	l.collecting.Lock()
-	defer l.collecting.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = l.ended(stopped)
+		}
+	}()
+	go func() {
+		select {
+		case <-l.lost:
+		case <-stopped:
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
 	checkpoints, err := list(ctx, l.Journal, l.Prefix+"checkpoint/")
 	if err != nil {
 		return err
 	}
 	if l.root != nil && len(checkpoints) > 0 {
-		if err := l.raise(ctx, l.root.Through); err != nil {
+		if err := l.raise(ctx, stopped, l.root.Through); err != nil {
 			return err
 		}
 		if err := l.Journal.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
 			return err
 		}
 	}
-	return l.collect(ctx, checkpoints)
+	return l.collect(ctx, stopped, checkpoints)
+}
+
+// ended returns ErrFenced once the ledger is fenced, else errStopped once stopped is closed. A collection checks it
+// before each write, since the goroutine that cancels the collection's ctx may not have run yet.
+func (l *Ledger) ended(stopped <-chan struct{}) error {
+	select {
+	case <-l.lost:
+		return ErrFenced
+	default:
+	}
+	select {
+	case <-stopped:
+		return errStopped
+	default:
+		return nil
+	}
 }
 
 // raise asks the renewals for floor and returns once the lock as last written carries it: a renewal sent before
-// the floor was asked for does not.
-func (l *Ledger) raise(ctx context.Context, floor uint64) error {
+// the floor was asked for does not. It returns ErrFenced or errStopped if the ledger is fenced or stopped before it
+// reads the lock, and ctx's error if ctx ends while it waits.
+func (l *Ledger) raise(ctx context.Context, stopped <-chan struct{}, floor uint64) error {
 	l.mu.Lock()
 	l.want = max(l.want, floor)
 	l.mu.Unlock()
 	for {
+		if err := l.ended(stopped); err != nil {
+			return err
+		}
 		l.mu.Lock()
-		have, renewed, done := l.lock.Floor, l.renewed, l.done
+		have, renewed := l.lock.Floor, l.renewed
 		l.mu.Unlock()
 		if have >= floor {
 			return nil
@@ -117,10 +205,6 @@ func (l *Ledger) raise(ctx context.Context, floor uint64) error {
 		case <-renewed:
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-l.lost:
-			return ErrFenced
-		case <-done:
-			return errStopped
 		}
 	}
 }
@@ -129,12 +213,12 @@ func (l *Ledger) raise(ctx context.Context, floor uint64) error {
 // the lowest pinned one, in ascending batches, and moves collected past each batch that was wholly trimmed, so a
 // collection cut short goes on from there. No log is listed: the collector has restored or followed every index it
 // trims, so it knows each term start among them.
-func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
+func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoints []string) error {
 	if len(checkpoints) < 2 {
 		return nil
 	}
 	floor, _ := index(checkpoints[len(checkpoints)-2])
-	if err := l.raise(ctx, floor); err != nil {
+	if err := l.raise(ctx, stopped, floor); err != nil {
 		return err
 	}
 	pinned := map[uint64]bool{}
@@ -160,6 +244,10 @@ func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 			drop = append(drop, k)
 		}
 	}
+	// A journal may ignore ctx, and a collection whose writer is fenced or stopped deletes and trims nothing more.
+	if err := l.ended(stopped); err != nil {
+		return err
+	}
 	if len(drop) > 0 {
 		if err := l.Journal.Delete(ctx, drop...); err != nil {
 			return err
@@ -174,6 +262,9 @@ func (l *Ledger) collect(ctx context.Context, checkpoints []string) error {
 	l.Log.InfoContext(ctx, "collecting", "checkpoints", len(drop), "log from", from, "log floor", floor)
 	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
 	for lo := from; lo < floor; {
+		if err := l.ended(stopped); err != nil {
+			return err
+		}
 		hi := min(lo+100, floor)
 		var trim []uint64
 		l.mu.Lock()

@@ -353,8 +353,8 @@ func (s *Server) expired() []*proposal {
 	return batch
 }
 
-// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once the collection is over,
-// and its error may be the collection's, with the checkpoint written.
+// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once a collection that listed the
+// checkpoint is over, and its error may be the collection's, with the checkpoint written.
 func (s *Server) Checkpoint(ctx context.Context) error {
 	if s.Ledger == nil {
 		return errors.New("kitva: nothing is kept, so there is nothing to checkpoint")
@@ -373,8 +373,9 @@ func (s *Server) Checkpoint(ctx context.Context) error {
 	}
 }
 
-// checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given. The
-// committer calls it between two batches, where the state and the log's end agree; the upload runs beside it.
+// checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given, and then asks
+// for a collection, which only done waits for. The committer calls it between two batches, where the state and the
+// log's end agree; the upload runs beside it.
 func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	if s.Ledger == nil {
 		return
@@ -411,14 +412,16 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 			s.Checkpoints.Add(1)
 		}
 		s.checkpointing.Store(false)
-		if err == nil {
-			if err = s.Ledger.Collect(ctx); err != nil {
-				s.Log.WarnContext(ctx, "the collection failed", "err", err)
+		if done == nil {
+			if err == nil {
+				s.Ledger.CollectSoon(ctx)
 			}
+			return
 		}
-		if done != nil {
-			done <- err
+		if err == nil {
+			err = s.Ledger.Collect(ctx)
 		}
+		done <- err
 	}()
 }
 

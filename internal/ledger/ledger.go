@@ -86,8 +86,10 @@ type Ledger struct {
 	// collected is how far collections finished, from the lock this ledger took and its own collections since, and
 	// at least through on a branch; the next renewal writes it into the lock.
 	collected uint64
-
-	collecting sync.Mutex
+	// next is the collection that starts once the one running is over, which every call that asks for one joins
+	// meanwhile; running says a goroutine runs them.
+	next    *collection
+	running bool
 
 	lost     chan struct{}
 	lostOnce sync.Once

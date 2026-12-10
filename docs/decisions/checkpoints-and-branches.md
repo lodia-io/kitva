@@ -12,13 +12,16 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   Once the log after the last has 4,096 segments (`-checkpoint-segments`), or 64 MiB (`-checkpoint-bytes`) and no less than the state holds, and on `POST /checkpoint` on the admin port.
 - **Garbage collection.**
   The two newest checkpoints are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start, but on a branch with one checkpoint of its own, which deleted its pin at that checkpoint.
-  Everything older is deleted after each checkpoint, but each term's first segment, which an earlier writer's late append must still meet; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
+  Everything older is deleted by a collection that starts after the checkpoint is written, but each term's first segment, which an earlier writer's late append must still meet; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
   The old checkpoints go in one `Delete`.
   The log goes by `Trim`, in ascending batches of 100 indexes, from where the last collection stopped, and no log is listed: the collector has restored or followed every index it trims, so it knows each term start among them.
   The lock's `collected` moves up past each batch that was wholly trimmed, so that a collection cut short goes on from there ([the lock](the-lock.md)).
 - **Nothing is deleted or trimmed before the lock carries a floor at or above it.**
   A collection asks the renewals for the older checkpoint's index as the lock's floor, waits until a renewal that carries it has taken effect, unless the lock carries it already, and only then lists the pins and deletes and trims, so a writer that was replaced removes nothing above the floor its lock already carried ([the lock](the-lock.md)).
-  One collection runs at a time, after its checkpoint is written; the next checkpoint does not wait for it, and `POST /checkpoint` answers once it is over.
+- **Collections are combined.**
+  A checkpoint, once written, asks for a collection; one runs at a time, and every checkpoint written while it runs joins the one that starts after it, which lists the checkpoints only then, so it covers them all, and at most one collection waits however fast checkpoints come.
+  No checkpoint waits for its collection but the one `POST /checkpoint` writes, which answers once a collection that listed it is over, with that collection's error; when that error is nil, the lock carries a floor at or above the checkpoint before it.
+  A collection runs until it is over or its writer is stopped or fenced, whatever becomes of the calls that asked for it: a call's context bounds only its own wait, so a call that joined is never ended by another's.
 - **A branch is a prefix whose `root` object names its source**: `{parent, checkpoint, through}`, the source's newest checkpoint and the last segment of its log.
   It starts from that checkpoint and the source's segments up to `through`, read in place, and so inherits every compaction its source made up to there, and writes its own log from `through + 1` under its own prefix.
   A branch is therefore taken at the source's last write, not at its last checkpoint, without asking the source's writer for anything, and copies nothing.
@@ -39,6 +42,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 - **A checkpoint costs as much as the state is large**, so the log must have grown as much to be worth one.
   A rule of a checkpoint every 512 segments whatever the state's size made a writer holding 200 MiB hold 1.7 GiB.
 - **Two checkpoints are kept** because a start must survive the newest being unreadable.
+- **Collections are combined** because each waits for a renewal, so they finish at one per renewal at most, while a small state checkpoints far faster: at `-checkpoint-segments 20` under etcd's `EtcdHighTraffic`, with a collection per checkpoint, a writer wrote 409 checkpoints in its first 16 s, a dump then held 377 of their goroutines waiting in `Collect`, and a `POST /checkpoint` sent 15 s earlier had not answered.
 - **A branch that reads its source in place** is ready as soon as its `root` exists: in the lab, registered in 0.2 s with its instance leading at 0.4 s, its prefix holding 7 objects of 765 bytes and the source never asked for anything.
 
 ## Rejected
@@ -61,7 +65,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 
 ## Code
 
-- `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
-- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before, a branch's prefix that holds a lock or is empty.
+- `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `CollectSoon`, `ask`, `collectOnce`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
+- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionStopsWithItsWriter`, `TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced`, `TestACollectionAskedAfterItsWriterEndedWritesNothing`, `TestACollectionQueuedWhenItsWriterEndsWritesNothing`, `TestACollectionLeavesNoGoroutineBehind`, `TestEveryCallThatJoinsTheWaitingCollectionReturns`, `TestEveryCallThatAsksForACollectionIsAnswered`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before, a branch's prefix that holds a lock or is empty.
 - `internal/server/server.go` — `checkpoint`, the rule for when one is written; `cmd/kitva/main.go` — `fork`, `POST /checkpoint`.
-- `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.
+- `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, by automatic checkpoints and then a forced one, `TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection`, `TestAForcedCheckpointAnswersItsCollectionsError`, `TestAForcedCheckpointThatIsNotWrittenFails`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.

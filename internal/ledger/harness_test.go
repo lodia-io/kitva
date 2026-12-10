@@ -455,6 +455,33 @@ func (h *harness) sourceUpToA() *Ledger {
 	return a
 }
 
+func (h *harness) sourceWithAPin() (*Ledger, *wire) {
+	h.t.Helper()
+	w, ww := h.open()
+	h.must(w.Acquire(h.ctx, func() {}))
+	h.must(w.Begin(h.ctx, &recorded{}))
+	h.must(w.Append(h.ctx, txn(2)))
+	h.must(w.Checkpoint(h.ctx, 2, &kitvapb.CheckpointHeader{Revision: 2}, nil, 0, 0))
+	_, err := Fork(h.ctx, h.mem, "t/", "x/")
+	h.must(err)
+	for rev := int64(3); rev <= 5; rev++ {
+		h.must(w.Append(h.ctx, txn(rev)))
+		h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+	}
+	return w, ww
+}
+
+func (h *harness) branchWithACheckpoint() (*Ledger, *wire) {
+	h.t.Helper()
+	x, xw := h.openAt("x/")
+	h.must(x.Load(h.ctx, &recorded{}))
+	h.must(x.Acquire(h.ctx, func() {}))
+	h.must(x.Begin(h.ctx, &recorded{}))
+	h.must(x.Append(h.ctx, txn(10)))
+	h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 10}, nil, 0, 0))
+	return x, xw
+}
+
 func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {
 	h.t.Helper()
 	held := bw.on("append", key("t/", "log", 3), strand, meanwhile(func() { h.must(a.Append(h.ctx, txn(3))) }))

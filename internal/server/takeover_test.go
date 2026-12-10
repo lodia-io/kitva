@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
@@ -323,19 +326,23 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	segments := func() int {
+		left := 0
+		for n := uint64(1); n <= a.Ledger.Loaded(); n++ {
+			if _, err := mem.Read(t.Context(), "t/", n); err == nil {
+				left++
+			}
+		}
+		return left
+	}
+	eventually(t, "the automatic checkpoints' collections to bound the log", func() bool { return segments() <= 40 })
 	for a.Checkpoint(short(t)) != nil {
 		time.Sleep(10 * time.Millisecond)
 	}
 	a.stopInOrder(t)
-	segments := 0
-	for n := uint64(1); n <= a.Ledger.Loaded(); n++ {
-		if _, err := mem.Read(t.Context(), "t/", n); err == nil {
-			segments++
-		}
-	}
 	checkpoints, _ := mem.List(t.Context(), "t/checkpoint/")
-	if len(checkpoints) != 2 || segments > 40 {
-		t.Fatalf("%d checkpoints and %d segments are left", len(checkpoints), segments)
+	if left := segments(); len(checkpoints) != 2 || left > 40 {
+		t.Fatalf("%d checkpoints and %d segments are left", len(checkpoints), left)
 	}
 
 	b := startNode(t, mem, "t/", nil)
@@ -346,6 +353,131 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 	}
 	if n, at := counter(t, b.client); n != 100 || at != rev {
 		t.Fatalf("the counter is %d at %d", n, at)
+	}
+}
+
+func TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection(t *testing.T) {
+	mem := testBucket(t)
+	var holding atomic.Bool
+	renewals := make(chan struct{})
+	release := sync.OnceFunc(func() {
+		holding.Store(false)
+		close(renewals)
+	})
+	a := newNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 1 })
+	a.gate.onCall = func(_ int, op, key string) {
+		if op == "replace" && key == "t/lock" && holding.Load() {
+			<-renewals
+		}
+	}
+	a.serve(t)
+	defer release()
+	a.waitServing(t)
+	put := func(i int) {
+		t.Helper()
+		if _, err := a.client.Put(short(t), "k", strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 5 {
+		put(i)
+	}
+
+	holding.Store(true)
+	before, written := runtime.NumGoroutine(), a.Checkpoints.Load()
+	for i := 0; a.Checkpoints.Load() < written+20; i++ {
+		put(i)
+	}
+	eventually(t, "the last checkpoint to be written", func() bool { return !a.checkpointing.Load() })
+	during, written := runtime.NumGoroutine(), a.Checkpoints.Load()
+	forced := async(func() error { return a.Checkpoint(short(t)) })
+	eventually(t, "the forced checkpoint to be written", func() bool { return a.Checkpoints.Load() > written })
+	at := a.Ledger.Loaded()
+	release()
+	err := <-forced
+
+	checkpoints, _ := mem.List(t.Context(), "t/checkpoint/")
+	slices.Sort(checkpoints)
+	data, _, _ := mem.Get(t.Context(), "t/lock")
+	lock := &kitvapb.Lock{}
+	_ = protojson.Unmarshal(data, lock)
+	t.Logf("%d goroutines before and %d after the checkpoints written behind a held renewal, %d in all; the forced checkpoint %d answered %v; checkpoints %v, the lock's floor %d", before, during, written, at, err, checkpoints, lock.Floor)
+	if during > before+5 {
+		t.Errorf("%d goroutines more after 20 checkpoints written behind a held renewal", during-before)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoints) != 2 || checkpoints[1] != fmt.Sprintf("t/checkpoint/%020d", at) || fmt.Sprintf("t/checkpoint/%020d", lock.Floor) < checkpoints[0] {
+		t.Errorf("the forced checkpoint %d answered before a collection that listed it: checkpoints %v, the lock's floor %d", at, checkpoints, lock.Floor)
+	}
+}
+
+type failingTrims struct {
+	journal.Journal
+	failing atomic.Bool
+}
+
+func (f *failingTrims) Trim(ctx context.Context, log string, indexes ...uint64) error {
+	if f.failing.Load() {
+		return errors.New("the trim is cut")
+	}
+	return f.Journal.Trim(ctx, log, indexes...)
+}
+
+func TestAForcedCheckpointAnswersItsCollectionsError(t *testing.T) {
+	f := &failingTrims{Journal: testBucket(t)}
+	a := startNode(t, f, "t/", nil)
+	a.waitServing(t)
+	put := func(i int) {
+		t.Helper()
+		if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		put(i)
+	}
+	if err := a.Checkpoint(short(t)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		put(10 + i)
+	}
+	f.failing.Store(true)
+	err := a.Checkpoint(short(t))
+	t.Logf("the forced checkpoint whose collection could not trim answered %v", err)
+	if err == nil {
+		t.Errorf("the forced checkpoint answered nil though its collection could not trim")
+	}
+}
+
+type failingCheckpoints struct {
+	journal.Journal
+	failing atomic.Bool
+}
+
+func (f *failingCheckpoints) Create(ctx context.Context, key string, data []byte) (string, error) {
+	if f.failing.Load() && strings.Contains(key, "checkpoint/") {
+		return "", errors.New("the checkpoint's create is cut")
+	}
+	return f.Journal.Create(ctx, key, data)
+}
+
+func TestAForcedCheckpointThatIsNotWrittenFails(t *testing.T) {
+	f := &failingCheckpoints{Journal: testBucket(t)}
+	a := startNode(t, f, "t/", nil)
+	a.waitServing(t)
+	for i := range 3 {
+		if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.failing.Store(true)
+	err := a.Checkpoint(short(t))
+	t.Logf("the forced checkpoint whose create failed answered %v", err)
+	if err == nil {
+		t.Errorf("the forced checkpoint answered nil though it was not written")
 	}
 }
 
