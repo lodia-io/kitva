@@ -170,7 +170,8 @@ It returns once k3s reports ready, which k3s does once its API server answers, s
 - `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
   The format is `group/resource#servers`, overrides separated by commas; the core group is empty, so its resources start with a slash.
   An override changes only the servers, so the files above serve the scratch too.
-  - `/events` and `coordination.k8s.io/leases` are most of an idle cluster's writes: in the lab, about 6 revisions a minute with them in a scratch and about 78 with them in the log.
+  At rest the log took 0.4 appends a minute with the four and 158 without them ([what the scratch saves](#what-the-scratch-saves)).
+  - `/events` and `coordination.k8s.io/leases` are the Events and the Leases of an idle cluster.
   - `/apiServerIPInfo` and `/apiServerPeerIPInfo` are the records the API server keeps of itself every 10 s, each with an etcd lease: k3s keeps the lease endpoint reconciler, which writes the first, and the peer reconciler writes the second.
   - A scratch that restarts loses all four; what that does to the control plane's own leader elections is not measured ([leases](../decisions/leases.md)).
 - `--disable` turns off traefik, servicelb, metrics-server and local-storage, as the lab runs k3s: the node starts with fewer images to pull and fewer objects written, and the requests counted at rest are the cluster's own.
