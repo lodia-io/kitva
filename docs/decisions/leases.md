@@ -22,7 +22,8 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 ## Consequences
 
 - A scratch that restarts loses its Leases and Events.
-  For Events that is harmless; what it does to a cluster's own leader elections is not measured.
+  An Event written under a lease the API server granted before the restart then fails with `requested lease not found`, for up to the 60 s the API server reuses a lease ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.36.6/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and client-go does not send again an Event the server rejected ([event.go](https://github.com/kubernetes/kubernetes/blob/v1.36.6/staging/src/k8s.io/client-go/tools/record/event.go)), so Events of that minute are lost ([recipes](recipes.md)).
+  What a restart does to a cluster's own leader elections is not measured.
 - A lease granted before a start may live up to a lock's validity longer than its TTL says.
 
 ## Code
