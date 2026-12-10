@@ -60,14 +60,15 @@ The access key is made here and kept in a Secret.
 "${KITVA[@]}" wait --for=condition=Complete job/bucket-make --timeout=180s
 ```
 
-A bucket on AWS S3 takes RustFS's place by a different `-journal` URL in `kitva.yaml` (see "Run it" in the README); that was not run here.
+A bucket on AWS S3 takes RustFS's place by a different `-journal` URL in `kitva.yaml` (see "Run it" in the README), and by the Secret `bucket` holding the keys of an AWS identity that may write the prefix, which `kitva.yaml` passes to the pods as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
+That was not run here.
 
 ### Why the namespaces are apart
 
 vCluster syncs the pods of the virtual cluster into the host namespace it is installed in, `tenant-a`, and keeps their labels:
 `release` and its own three marker labels are rewritten ([`LabelsToTranslate`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/single_namespace.go#L138-L148)), every pod goes to the one namespace ([`HostNamespace`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/single_namespace.go#L150-L156)), and every other label is copied as it is ([`HostLabelsMap`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/labels.go#L43-L55), used for a pod by [`HostMetadata`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/controllers/resources/pods/translate/translator.go#L216)).
 A Service takes the pods of its own namespace that match its selector ([`endpointslice_controller.go:407`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/endpointslice/endpointslice_controller.go#L407)).
-So with the Services `kitva`, `kitva-scratch` and `bucket` in `tenant-a`, whose selectors hold only `app`, a pod that the tenant made in its virtual cluster with `app: bucket` would join the Service `bucket`, and a share of the journal's requests, which carry the whole log, would go to it.
+So with the Services `kitva`, `kitva-scratch` and `bucket` in `tenant-a`, whose selectors hold only `app`, a pod that the tenant made in its virtual cluster with `app: bucket` and a container port named `s3` would join the Service `bucket`, and a share of the requests that Kitva sends the bucket, the log among them, would go to it.
 vCluster keeps its own Service apart with a selector on `release` ([`chart/templates/service.yaml:47-51`](https://github.com/loft-sh/vcluster/blob/v0.38.0/chart/templates/service.yaml#L47-L51)), a label that a synced pod does not carry as it was.
 A Service never selects across namespaces, so in `tenant-a-kitva` no pod that vCluster syncs can match these Services.
 This was read from the sources and not run.
@@ -105,7 +106,10 @@ The other two certificates last cert-manager's default of 90 days and are renewe
 Only one of the two Kitvas writes: the one that holds the lock in the journal.
 The other, the standby, opens port 2379 but does not serve etcd's API until it has taken the lock, and `/readyz` answers 200 on the writer only.
 So the writer is the only ready pod, and the Service, which sends traffic only to ready pods, leads a client to it and never to the standby, where a handshake would hang.
-`READY 1/2` is therefore the steady state, and `kubectl rollout status deployment/kitva` does not end: the Deployment is never available by its own count, and its condition `Available` stays `False`.
+`READY 1/2` is therefore the steady state, and the Deployment is never complete by its own count: `kubectl rollout status deployment/kitva` never reports it done, and its condition `Available` stays `False`.
+After the Deployment's progress deadline, 600 s by default and left as it is here, its condition `Progressing` turns `False` with the reason `ProgressDeadlineExceeded`, so the steady state reads as a stalled rollout ([Failed Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#failed-deployment)).
+`kubectl rollout status` then ends with `error: deployment "kitva" exceeded its progress deadline` and a non-zero exit.
+On Docker Desktop on an arm64 Mac, 2026-12-10, the condition turned `False` 601 s after its last update, which came during the check, and `rollout status` printed that error.
 The block above waits for `readyReplicas` of 1 instead.
 
 The readiness probe asks every second, so that a new writer is in the Service within a second of taking the lock.
@@ -114,10 +118,14 @@ The liveness probe uses `/livez`, which passes on a standby and on a start that 
 ### Why `Recreate`, and no PodDisruptionBudget
 
 A rolling update starts a new pod before it stops an old one, and that new pod is a standby that is not ready.
-Tried on 2026-12-10 with the default strategy and `kubectl rollout restart`: 45 seconds later the new pod was still `0/1`, both old pods still ran, and the rollout had not moved.
+The default `maxUnavailable` of 25 % of 2 pods rounds down to 0, and the default `maxSurge` of 25 % rounds up to 1 ([Max Unavailable](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#max-unavailable), [Max Surge](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#max-surge)).
+So the rollout adds one pod and keeps both old ones, since it must keep 2 pods available at all times and only the writer is.
+Tried by hand on 2026-12-10, with no log kept: with the default strategy and `kubectl rollout restart` the new pod stayed `0/1`, both old pods ran on, and the rollout did not move.
 With `Recreate` a rollout stops both old pods first, the writer in order, which releases the lock, and a new pod takes the lock at once after it has read the log.
 
-A PodDisruptionBudget of `minAvailable: 1` was tried too: it allowed no disruption, and the eviction of the writer was refused with `TooManyRequests`, since the writer is the only pod that counts as available.
+A PodDisruptionBudget of `minAvailable: 1` would refuse the eviction of the writer.
+An eviction is allowed only if it leaves `minAvailable` healthy pods behind, a pod is healthy when its `Ready` condition is true ([Healthiness of a Pod](https://kubernetes.io/docs/tasks/run-application/configure-pdb/#healthiness-of-a-pod)), and the writer is the only ready pod.
+The refusal is a `429 Too Many Requests` ([API-initiated eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/api-eviction/#how-api-initiated-eviction-works)); tried by hand on 2026-12-10, with no log kept, it came back as `TooManyRequests`.
 A drain of the writer's node would wait for that, so the recipe has none.
 
 ### What the scratch holds
@@ -166,7 +174,7 @@ That ConfigMap is in Kitva's log, and the bucket holds the log.
 
 `hack/recipes/vcluster-check.sh` forwards the port again and measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
-- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and the standby takes the released lock at once;
+- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and a standby takes the released lock at once;
 - a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once it has seen the same renewal for the lock's whole validity, 6 s at the defaults ([the lock](../decisions/the-lock.md)).
 
 For the stop the check sends the delete without waiting for the pod, writes in a loop from that moment, and times the first acknowledged write, and the pod's disappearance apart from it.
@@ -178,11 +186,11 @@ It fails if the writer is another pod after the rest, if a count went down, or i
 The writer renews the lock every 2 s, one `replace` each.
 A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
 
-Run on 2026-12-10 on Docker Desktop (arm64) with kind v0.33.0: after a stop in order the first write came 3.6 s after the stop began, and the pod was gone after 2.5 s.
-After a kill it came 8.2 s later.
-In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 714, 357 `get` of the lock and 357 `read` of the log's next index.
+On Docker Desktop on an arm64 Mac, 2026-12-10, with kind v0.33.0: after a stop in order the first write came 3.9 s after the delete was sent, and the pod was gone after 2.4 s.
+After a kill the first write came 6.1 s later.
+In 180 s at rest the writer sent 90 requests, all `replace`, which are the renewals, and the standby sent 714, 357 `get` of the lock and 357 `read` of the log's next index.
 The log took no `append`.
-At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals cost about $7.00 a month and the standby's reads about $4.40.
+At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $7.00 a month of 30 days and the standby's reads about $4.40.
 In CI on 2026-12-10, on amd64, the first write came 5.0 s after a stop in order and 6.0 s after a kill, and the requests at rest differed by at most one per call.
 
 The workflow runs the check after this document, and it is run by hand as follows.
