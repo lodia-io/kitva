@@ -163,11 +163,13 @@ waitfor 60 curl -sf http://127.0.0.1:9091/readyz
 
 ## k3s
 
-The installer runs `sudo` itself.
-It returns once k3s reports ready, which k3s does once its API server answers, so a Kitva that is not serving keeps it waiting; `journalctl -u k3s` shows why.
+The installer runs `sudo` itself, so it runs in your shell and not under `timeout`, which would move it out of the terminal's foreground and stop a password prompt.
+It installs k3s and its service and does not start it; the block after it starts the service and waits for the node with a bound.
+If the node does not appear, `journalctl -u k3s` shows why, as it does when Kitva is not serving.
 
 - `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
-- `timeout 600` ends the installer after ten minutes, where its wait for k3s to report ready has no bound of its own.
+- `INSTALL_K3S_SKIP_START=true` makes the installer stop once the service is enabled ([`install.sh`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/install.sh#L1173-L1183)).
+  The unit is `Type=notify` with `TimeoutStartSec=0` ([`install.sh`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/install.sh#L1049-L1062)), so a plain `systemctl start` waits without a bound until k3s reports ready, which it does once its API server answers; `sudo systemctl start --no-block k3s` returns at once.
 - `--datastore-endpoint=https://127.0.0.1:2379` becomes the API server's `--etcd-servers`, and `--datastore-cafile`, `--datastore-certfile` and `--datastore-keyfile` become its `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile` ([`pkg/daemons/control/server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/daemons/control/server.go#L343-L359)).
 - `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
   The format is `group/resource#servers`, overrides separated by commas; the core group is empty, so its resources start with a slash.
@@ -187,7 +189,7 @@ It returns once k3s reports ready, which k3s does once its API server answers, s
 
 ```sh
 SCRATCH=https://127.0.0.1:2381
-curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 timeout 600 sh -s - server \
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 INSTALL_K3S_SKIP_START=true sh -s - server \
   --datastore-endpoint=https://127.0.0.1:2379 \
   --datastore-cafile="$PKI/ca.crt" --datastore-certfile="$PKI/client.crt" --datastore-keyfile="$PKI/client.key" \
   --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \
@@ -196,11 +198,12 @@ curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 timeout 600 sh -
 ```
 
 The installer links a `kubectl` into `/usr/local/bin` when the host has none.
-The node registers a moment after the API server answers.
+The service starts here, and the node registers a moment after the API server answers.
 
 ```sh
+sudo systemctl start --no-block k3s
 node_exists() { [ -n "$("${K[@]}" get nodes -o name)" ]; }
-waitfor 120 node_exists
+waitfor 300 node_exists
 "${K[@]}" wait --for=condition=Ready node --all --timeout=180s
 ```
 
