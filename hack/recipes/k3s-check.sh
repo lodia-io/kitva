@@ -7,6 +7,7 @@ JOURNAL=http://127.0.0.1:9090
 SCRATCH=http://127.0.0.1:9091
 OLD=registry.k8s.io/pause:3.10
 NEW=registry.k8s.io/pause:3.9
+MAX_APPENDS=6
 
 fail() {
   echo "FAILED: $*" >&2
@@ -42,8 +43,10 @@ revisions=$("${K[@]}" rollout history deployment/check | grep -c '^[0-9]')
 
 echo "== the scratch"
 keys=$(metric "$SCRATCH" kitva_keys)
-echo "the scratch holds $keys keys and $(metric "$SCRATCH" kitva_leases) leases"
+leases=$(metric "$SCRATCH" kitva_leases)
+echo "the scratch holds $keys keys and $leases leases"
 awk -v keys="$keys" 'BEGIN { exit !(keys > 0) }' || fail "the scratch holds no keys, so the overrides did not reach it"
+awk -v leases="$leases" 'BEGIN { exit !(leases > 0) }' || fail "the scratch holds no leases, so the overrides of the Events and of the API server's records did not reach it"
 
 echo "== Kitva restarted in order"
 SECONDS=0
@@ -68,7 +71,7 @@ for minute in 1 2 3; do
   sleep 60 # the window to measure, not a wait for anything
   sample "$tmp/$minute"
 done
-awk '
+awk -v max="$MAX_APPENDS" '
   FNR == 1 { file++ }
   { if (!($1 in seen)) { seen[$1] = 1; calls[++n] = $1 } count[$1, file] = $2 }
   END {
@@ -78,10 +81,13 @@ awk '
       for (m = 2; m <= 4; m++) {
         d = count[calls[i], m] - count[calls[i], m - 1]
         total[m] += d
+        if (calls[i] == "append") appends += d
         printf " %9d", d
       }
       printf "\n"
     }
     printf "%-10s %9d %9d %9d\n", "total", total[2], total[3], total[4]
+    printf "appends in the three minutes: %d, at most %d allowed\n", appends, max
+    exit (appends > max)
   }
-' "$tmp/0" "$tmp/1" "$tmp/2" "$tmp/3"
+' "$tmp/0" "$tmp/1" "$tmp/2" "$tmp/3" || fail "the journal's log took more than $MAX_APPENDS appends in three minutes at rest, so a resource that the overrides name no longer reaches the scratch"
