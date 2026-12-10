@@ -3,6 +3,7 @@
 This recipe runs k3s on one Linux host with Kitva as its datastore and the journal in a bucket.
 Kitva is a draft and not for production ([README](../../README.md)).
 CI runs the `sh` blocks of this document in order, every night, and then [`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) ([`recipe-k3s.yml`](../../.github/workflows/recipe-k3s.yml)).
+A block fenced as `sh skip` is shown and not run.
 
 ## What runs
 
@@ -83,10 +84,10 @@ For AWS S3 leave this block out and set the two variables the later blocks read.
 Kitva reads credentials and the region as the AWS SDK reads them ([README](../../README.md#run-it)).
 This was not run against AWS.
 
-  ```sh
-  JOURNAL='s3://<bucket>?prefix=k3s/&region=<region>'
-  KITVA_ENV=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY)
-  ```
+```sh skip
+JOURNAL='s3://<bucket>?prefix=k3s/&region=<region>'
+KITVA_ENV=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY)
+```
 
 ## The lock
 
@@ -193,11 +194,11 @@ At rest the `replace` calls are the lock's renewals, and each `append` is a segm
 k3s encrypts its bootstrap data in the datastore under the server token and asks that the token be kept with the datastore ([k3s](https://docs.k3s.io/cli/token)), so a new install over an earlier install's journal needs that token.
 Remove the bucket's volume with k3s, and everything starts from nothing.
 
-  ```sh
-  /usr/local/bin/k3s-uninstall.sh
-  docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
-  docker volume rm k3s-bucket
-  ```
+```sh skip
+/usr/local/bin/k3s-uninstall.sh
+docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
+docker volume rm k3s-bucket
+```
 
 ## What was not run
 
