@@ -4,7 +4,7 @@
 set -euo pipefail
 doc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")/../.."
-script=$(awk '/^```sh$/ { on = 1; next } /^```$/ { on = 0 } on' "$doc")
+script=$(awk '/^```sh[[:space:]]*$/ { on = 1; next } /^```[[:space:]]*$/ { on = 0 } on' "$doc")
 if [ -z "$script" ]; then
   echo "$1 has no sh block" >&2
   exit 1
