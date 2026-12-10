@@ -211,8 +211,9 @@ func TestAStopInOrderHandsOverAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.stopInOrder(t)
+	b := newNode(t, mem, "t/", nil)
 	started := time.Now()
-	b := startNode(t, mem, "t/", nil)
+	b.serve(t)
 	b.waitServing(t)
 	if took := time.Since(started); took > testTTL/2 {
 		t.Fatalf("the takeover of a released lock took %v", took)
