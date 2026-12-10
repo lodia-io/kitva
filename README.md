@@ -114,7 +114,8 @@ cd lab && ./lab.sh clean && ./lab.sh init && ./lab.sh ledger-up a
 until curl -sf http://127.0.0.1:27921/readyz; do sleep 0.2; done       # the ledger leads
 ./lab.sh site-up a && ./lab.sh door a && ./lab.sh node-up
 K=(kubectl --kubeconfig .work/admin.kubeconfig)
-"${K[@]}" get nodes                                                    # sl-node Ready
+until "${K[@]}" get node sl-node >/dev/null 2>&1; do sleep 1; done    # the kubelet registers
+"${K[@]}" wait --for=condition=Ready node/sl-node --timeout=120s
 docker logs sl-a-apiserver 2>&1 | grep -c 'falling back to paginated list'   # 0
 "${K[@]}" get --raw /api/v1/namespaces/default/events >/dev/null       # a list that reaches storage
 "${K[@]}" get --raw /metrics | grep -E '^(apiserver_storage_list_duration_seconds_count|etcd_request_duration_seconds_count.*listStream)'

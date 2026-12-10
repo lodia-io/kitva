@@ -385,9 +385,10 @@ K3S_ADMIN=27951
 K3S_TOKEN=sl-lab
 
 k3s_running() {
-  [ "$(docker inspect -f '{{.State.Running}}' sl-k3s 2>/dev/null)" = true ] && return
-  docker logs --tail 5 sl-k3s >&2
-  echo "sl-k3s is not running" >&2
+  local c=${1:-sl-k3s}
+  [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] && return
+  docker logs --tail 5 "$c" >&2
+  echo "$c is not running" >&2
   return 1
 }
 
@@ -395,7 +396,7 @@ k3s_up() {
   docker run -d --name sl-k3s-kitva --network $NET -v "$P:/pki:ro" -p "127.0.0.1:$K3S_ADMIN:9090" \
     $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :2379 --admin :9090 --journal "$(journal_url k3s)" \
     --lock-renew "${LWI}s" --lock-ttl "$((LWI * 3))s" $(tls_flags sl-k3s-kitva) >/dev/null
-  until curl -sf "http://127.0.0.1:$K3S_ADMIN/readyz" >/dev/null; do sleep 0.2; done
+  until curl -sf "http://127.0.0.1:$K3S_ADMIN/readyz" >/dev/null; do k3s_running sl-k3s-kitva || return 1; sleep 0.2; done
   docker run -d --name sl-k3s --hostname sl-k3s --network $NET --privileged --tmpfs /run --tmpfs /var/run \
     -v "$P:/pki:ro" -p "127.0.0.1:$K3S_PORT:6443" "$K3S_IMAGE" server \
     --datastore-endpoint=https://sl-k3s-kitva:2379 --datastore-cafile=/pki/ca.crt \

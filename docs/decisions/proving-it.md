@@ -210,7 +210,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 
-- **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 30 breaks of TLS from files, `t1` to `t8`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r13`, and of `/metrics` and `/livez`, `m1` to `m9`, each fail a test under `-race`:
+- **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 37 breaks of TLS from files, `t1` to `t11`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r15`, and of `/metrics` and `/livez`, `m1` to `m11`, each fail a test under `-race`:
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -222,19 +222,24 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | t6. `-cert-file` and `-key-file` alone serving plain text | `TestRunWithCertFileAndKeyFileAloneServesTLSToAClientWithoutACertificateAndRefusesPlainText` |
 | t7. A client certificate always required | `TestRunWithCertFileAndKeyFileAloneServesTLSToAClientWithoutACertificateAndRefusesPlainText` |
 | t8. `-client-cert-auth` alone trusting no root | `TestRunWithClientCertAuthAloneServesAClientWhoseCertificateTheSystemsRootsVerify` |
+| t9. A CA file's blocks that do not parse skipped | `TestRunRefusesTLSFlagsItCannotServeAndNamesTheFlag` |
+| t10. A CA file with no certificate served | `TestRunRefusesTLSFlagsItCannotServeAndNamesTheFlag` |
+| t11. The tests' `//go:debug x509usefallbackroots=1` removed | `TestRunWithClientCertAuthAloneServesAClientWhoseCertificateTheSystemsRootsVerify` |
 | r1. The header on the first chunk and not the last | `TestALargeRangeStreamsInChunksUpToTheBound` |
-| r2. `count` as the number of keys sent | `TestAnEmptyRangeOrACountStreamsOneChunkWithTheHeader`, `TestTheSameAnswersAsEtcd` |
-| r3. `more` dropped | `TestTheSameAnswersAsEtcd` |
+| r2. `count` as the number of keys sent | `TestARangeStreamServesKeyOrderAscendingAsEtcdDoes`, `TestAnEmptyRangeOrACountStreamsOneChunkWithTheHeader`, `TestTheSameAnswersAsEtcd` |
+| r3. `more` dropped | `TestARangeStreamServesKeyOrderAscendingAsEtcdDoes`, `TestTheSameAnswersAsEtcd` |
 | r4. Each chunk read afresh at the newest revision | `TestAStreamReadSlowlyIsTheStateAtItsStart` |
 | r5. An empty range answered with no chunk | `TestAnEmptyRangeOrACountStreamsOneChunkWithTheHeader`, `TestTheSameAnswersAsEtcd` |
 | r6. A pinned read's header carrying the pinned revision | `TestTheSameAnswersAsEtcd` |
 | r7. A custom sort served | `TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort`, `TestARangeStreamRefusesWhatEtcdRefuses` |
-| r8. `serving()` not asked | `TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader`, `TestTheSameAnswersAsEtcd` |
+| r8. `serving()` not asked | `TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader` |
 | r9. The revision's check not asked | `TestTheSameAnswersAsEtcd` |
 | r10. A cut before a chunk's first key when that key alone is past the bound | `TestALargeRangeStreamsInChunksUpToTheBound` |
 | r11. Sort order none with a target other than the key served | `TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort` |
 | r12. A negative limit taken as a limit | `TestTheSameAnswersAsEtcd` |
 | r13. A negative revision answered as compacted | `TestTheSameAnswersAsEtcd` |
+| r14. Sort order ascend with target key refused | `TestARangeStreamServesKeyOrderAscendingAsEtcdDoes` |
+| r15. A negative revision checked as the newest but read at itself | `TestTheSameAnswersAsEtcd` |
 | m1. `/livez` answering as `/readyz` | `TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter`, `TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes` |
 | m2. The gRPC metrics not registered | `TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade` |
 | m3. `kitva_writer` counting a standby as the writer | `TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter` |
@@ -244,6 +249,8 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | m7. `kitva_revision` and `kitva_keys` swapped | `TestTheNodesGaugesHoldTheNodesOwnValues` |
 | m8. `kitva_term` holding the log index | `TestTheNodesGaugesHoldTheNodesOwnValues` |
 | m9. `/livez` not waiting for the state's lock | `TestLivezWaitsForTheStateAndAnswersOKOnceItIsReleased` |
+| m10. `/livez` answering 200 when the request ends | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
+| m11. `/livez` reading the state without its lock | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
 
 ## Why
 
