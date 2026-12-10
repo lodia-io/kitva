@@ -113,10 +113,14 @@ probe() {
 import socket, ssl, sys
 
 port, name, ca, *pair = sys.argv[1:]
-context = ssl.create_default_context(cafile=ca)
-context.set_alpn_protocols(["h2"])
-if pair:
-    context.load_cert_chain(*pair)
+try:
+    context = ssl.create_default_context(cafile=ca)
+    context.set_alpn_protocols(["h2"])
+    if pair:
+        context.load_cert_chain(*pair)
+except Exception as err:
+    print(f"the probe could not load its CA or pair: {err}", file=sys.stderr)
+    sys.exit(2)
 try:
     with socket.create_connection(("127.0.0.1", int(port)), timeout=10) as raw:
         with context.wrap_socket(raw, server_hostname=name) as tls:
@@ -131,7 +135,7 @@ except (ssl.SSLEOFError, ssl.SSLZeroReturnError) as err:
     sys.exit(2)
 except ssl.SSLError as err:
     print(err, file=sys.stderr)
-    sys.exit(1)
+    sys.exit(1 if "ALERT" in (err.reason or "") else 2)
 except OSError as err:
     print(err, file=sys.stderr)
     sys.exit(2)
