@@ -67,7 +67,11 @@ scratch_took_the_event() { awk -v now="$(metric "$SCRATCH" kitva_keys)" -v befor
 waitfor 10 scratch_took_the_event
 echo "the scratch holds $(metric "$SCRATCH" kitva_keys) keys after an Event"
 
-echo "== TLS: a client without a certificate is refused, one with it is served"
+echo "== TLS: a client without a certificate or with one from another CA is refused, one with the client certificate is served"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+made=$(openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=other -days 1 -addext extendedKeyUsage=clientAuth \
+  -keyout "$tmp/other.key" -out "$tmp/other.crt" 2>&1) || fail "openssl made no certificate of another CA: $made"
 tls_status() {
   local port=$1
   shift
@@ -76,9 +80,11 @@ tls_status() {
 for port in 2379 2381; do
   without=$(tls_status "$port")
   with=$(tls_status "$port" --cert "$PKI/client.crt" --key "$PKI/client.key")
-  echo "127.0.0.1:$port answered HTTP $without without a certificate and HTTP $with with the client certificate"
+  foreign=$(tls_status "$port" --cert "$tmp/other.crt" --key "$tmp/other.key")
+  echo "127.0.0.1:$port answered HTTP $without without a certificate, HTTP $with with the client certificate and HTTP $foreign with one from another CA"
   [ "$with" != 000 ] || fail "127.0.0.1:$port did not serve a client with the client certificate"
   [ "$without" = 000 ] || fail "127.0.0.1:$port served a client without a certificate"
+  [ "$foreign" = 000 ] || fail "127.0.0.1:$port served a client whose certificate another CA signed"
 done
 
 echo "== Kitva restarted in order"
@@ -98,8 +104,6 @@ echo "the cluster accepted a write $(elapsed "$began") s after the restart began
 "${K[@]}" rollout status deployment/check --timeout=60s
 
 echo "== at rest: the requests the journal's Kitva sent the bucket, per minute"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 sample() {
   curl -sf --max-time 10 "$JOURNAL/metrics" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' > "$1"
   [ -s "$1" ] || fail "$JOURNAL/metrics has no kitva_bucket_seconds_count"

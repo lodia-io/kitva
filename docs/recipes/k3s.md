@@ -270,7 +270,7 @@ It checks that
 - the node is Ready;
 - a Deployment is created, rolled from `registry.k8s.io/pause:3.10` to `3.9` and has two revisions;
 - the scratch holds keys and leases, and holds one key more after the check creates an Event, so that `/events` reaches it;
-- the journal's Kitva and the scratch refuse a client without a certificate and serve one with the client certificate, on `127.0.0.1:2379` and `127.0.0.1:2381`, which the check tries with `sudo curl`;
+- the journal's Kitva and the scratch refuse a client without a certificate and a client whose certificate another CA signed, a throwaway one that the check makes, and serve one with the client certificate, on `127.0.0.1:2379` and `127.0.0.1:2381`, which the check tries with `sudo curl`;
 - Kitva restarts in order with `docker restart k3s-kitva`, the log of the new start says it took a lock that was released, and the cluster answers and accepts a write after it;
 - the journal's log took no more than 6 appends in the three minutes at rest; with the override of `/apiServerIPInfo` alone left out, it took 18 appends a minute (in Docker on a Mac on 2026-12-10, with TLS).
 
