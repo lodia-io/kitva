@@ -250,7 +250,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | m8. `kitva_term` holding the log index | `TestTheNodesGaugesHoldTheNodesOwnValues` |
 | m9. `/livez` not waiting for the state's lock | `TestLivezWaitsForTheStateAndAnswersOKOnceItIsReleased` |
 | m10. `/livez` answering 200 when the request ends | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
-| m11. `/livez` reading the state without its lock | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
+| m11. `/livez` reading whether the node serves, which takes no lock, in place of the state | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
 
 ## Why
 

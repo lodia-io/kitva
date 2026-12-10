@@ -17,7 +17,7 @@
 #                                         not restarted
 #        lab.sh k3s-up                    a Kitva on the bucket under the prefix k3s/ (its admin port on 127.0.0.1:27951),
 #                                         and k3s on it, kubeconfig in .work/k3s.kubeconfig, API server on 127.0.0.1:27950,
-#                                         returned once the node has registered
+#                                         returned once the node's kubelet of this start has reported
 #        lab.sh k3s-down                  both removed; k3s/ stays in the journal, and the next k3s-up continues from it
 #        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
 #        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
@@ -392,6 +392,16 @@ k3s_running() {
   return 1
 }
 
+# A node kept in the journal from an earlier start answers at once; its Ready heartbeat is new only once this start's
+# kubelet has reported.
+k3s_node_reported() {
+  local started heartbeat
+  started=$(docker inspect -f '{{.State.StartedAt}}' sl-k3s)
+  heartbeat=$(kubectl --kubeconfig "$WORK/k3s.kubeconfig" get node sl-k3s \
+    -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastHeartbeatTime}' 2>/dev/null)
+  [[ -n $heartbeat && $heartbeat > ${started%%.*}Z ]]
+}
+
 k3s_up() {
   docker run -d --name sl-k3s-kitva --network $NET -v "$P:/pki:ro" -p "127.0.0.1:$K3S_ADMIN:9090" \
     $S3_ENV $J_MOUNT $KITVA_IMAGE run --listen :2379 --admin :9090 --journal "$(journal_url k3s)" \
@@ -408,7 +418,7 @@ k3s_up() {
   sed -i.bak "s#https://127.0.0.1:6443#https://127.0.0.1:$K3S_PORT#" "$WORK/k3s.kubeconfig"
   rm "$WORK/k3s.kubeconfig.bak"
   until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get --raw /readyz >/dev/null 2>&1; do k3s_running || return 1; sleep 1; done
-  until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get node sl-k3s >/dev/null 2>&1; do k3s_running || return 1; sleep 1; done
+  until k3s_node_reported; do k3s_running || return 1; sleep 1; done
   echo "k3s answers on 127.0.0.1:$K3S_PORT: kubectl --kubeconfig $WORK/k3s.kubeconfig"
 }
 

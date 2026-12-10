@@ -35,7 +35,7 @@ Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and 
 
 - The CA file is not read again: a new CA needs a restart, as in etcd.
 - A rotation that replaces the two files one after the other can fail the handshakes between the two writes; a client retries.
-  In the lab on Docker Desktop the first handshake after the pair was replaced by renames failed in three of four rotations, the certificate file briefly absent inside the container, as Docker Desktop's bind mount shows a file replaced by a rename.
+  In the lab on Docker Desktop the first handshake after the pair was replaced by renames failed in three of the five rotations recorded, the certificate file briefly absent inside the container, as Docker Desktop's bind mount shows a file replaced by a rename.
 - A slow reader of a stream holds the answer's keys alive until it has read them, as a slow reader of `Range` does.
 - No flags choose TLS versions or ciphers; TLS 1.2 is the oldest served.
 
