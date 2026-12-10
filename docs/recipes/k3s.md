@@ -188,6 +188,7 @@ If the node does not appear, `journalctl -u k3s` shows why, as it does when Kitv
 
 - `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
 - `INSTALL_K3S_SKIP_START=true` makes the installer stop once the service is enabled ([`install.sh`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/install.sh#L1173-L1183)).
+  It also skips the step before the start that removes an earlier k3s's `KUBE-` and flannel rules from iptables ([`install.sh`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/install.sh#L1185-L1195)), so the recipe expects a host where k3s has not run, or one that `k3s-uninstall.sh` cleaned.
   The unit is `Type=notify` with `TimeoutStartSec=0` ([`install.sh`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/install.sh#L1049-L1062)), so a plain `systemctl start` waits without a bound until k3s reports ready, which it does once its API server answers; `sudo systemctl start --no-block k3s` returns at once.
 - `--datastore-endpoint=https://127.0.0.1:2379` becomes the API server's `--etcd-servers`, and `--datastore-cafile`, `--datastore-certfile` and `--datastore-keyfile` become its `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile` ([`pkg/daemons/control/server.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/daemons/control/server.go#L343-L359)).
 - `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
