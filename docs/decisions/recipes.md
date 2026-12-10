@@ -30,7 +30,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - **A check that only prints lets a recipe pass while its claim fails.**
   So each check fails on a lock that a new writer waited out instead of taking it released, on a client without a certificate that Kitva serves or one with it that Kitva refuses, on the scratch holding no keys or no leases, and on more than 6 appends to the log in three minutes at rest.
   The k3s check also fails when an Event it makes does not reach the scratch, and tries both ports; the vCluster check tries the journal's Kitva through its Service, and fails on a write acknowledged before a takeover that does not read back after it, on a standby that sent no `get` of the lock, and on a writer that changed or a Kitva that restarted during the count at rest.
-  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases, which only the Event the check makes told apart.
+  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases, and the check failed only at the Event it makes.
 - **Kitva authenticates a client only by its TLS certificate**, so a Kitva in plain text answers every process that reaches its port, with every key, Secrets among them.
   On one host that is every process of every user; so the k3s recipe serves TLS too, and keeps the bucket's secret where only root reads it, since a secret in the document would give every local user the log; kine v0.17.8 passes an `https://` endpoint and k3s's three datastore files through unchanged (`pkg/drivers/remote/remote.go`, `pkg/endpoint/endpoint.go`).
   vCluster's external etcd is always `https://` (`pkg/k8s/k8s.go` at v0.38.0).
@@ -58,7 +58,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - **Measured in CI on 2026-12-10**: the k3s recipe took 4 minutes on arm64, the vCluster recipe 6.8 on amd64.
   GitHub Free gives a private repository's organization $12 of runner time a month, about 2,000 minutes on Linux x64; the two recipes take about 330 a month.
 - **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
-  So a stop in order handed over no sooner than a kill there; on a Mac it came after 3.3 s against 8.2 s.
+  So a stop in order was not reliably sooner than a kill there, 5.2–6.1 s against 5.5–8.3 s, and its first write came 1.7–2.5 s after the old pod was gone; on a Mac it came after 3.3 s against 8.2 s.
   At rest for 180 s the writer sent 89 or 90 requests, all renewals, the standby 716 or 718, half reads of the lock and half reads of the log's next index, and the log took no append.
 - **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 2.6 s after the restart began, with the lock released, and the cluster accepted a write 2.8 s after it; at rest the log took 2 appends in three minutes and the journal's Kitva sent 30 renewals a minute.
   Before `gateway-api-crd` was disabled, k3s registered the Gateway API's resources 4 s after the restart, and the log took 41 appends in the first minute at rest.
