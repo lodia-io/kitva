@@ -99,3 +99,4 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   GHCR also lists each platform's manifest and each attestation as a version without a tag ([build-push-action#894](https://github.com/docker/build-push-action/issues/894)).
   Before the package is made public while the repository is private, every version is deleted, those without a tag too, or the package starts anew; turning the provenance off changes only the builds after it.
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
+- In CI on amd64 a stop in order of the vCluster recipe's writer handed over no sooner than a kill: the first write came about 2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.

@@ -16,6 +16,8 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
   The package is private and linked to the repository; until the first release the recipes build `kitva:dev` with `make image`.
 - **Every Kitva of a recipe serves TLS and asks for a client certificate.**
 - **k3s on one host**: Kitva and a scratch run as containers on `127.0.0.1`, with a CA, a server certificate and a client certificate for k3s that openssl makes in a directory only root reads, and a stop timeout of 10 s.
+  The bucket's secret is random and kept in that directory too; RustFS and Kitva read it from files there.
+  k3s is installed without starting it and started with `systemctl start --no-block`, so that neither waits without a bound, and `--disable` takes `gateway-api-crd` beside traefik, servicelb, metrics-server and local-storage.
   k3s's API server sends `/events`, `coordination.k8s.io/leases`, `/apiServerIPInfo` and `/apiServerPeerIPInfo` to the scratch with `--etcd-servers-overrides`.
 - **vCluster**: two Kitvas, a writer and a standby, behind a Service that selects the ready pod, as a Deployment with `strategy: Recreate` and no PodDisruptionBudget.
   Kitva, the scratch and the bucket run in a namespace of their own, `tenant-a-kitva`, apart from the namespace `tenant-a` that vCluster is installed in.
@@ -26,10 +28,11 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 - **A document that CI does not run drifts from what works**, and a reader runs the document, not the test.
 - **A recipe run on every pull request would no longer be nightly**, and would hold every change to Kitva's code behind a cluster's start; the gate for each pull request is `ci.yml`.
 - **A check that only prints lets a recipe pass while its claim fails.**
-  So each check fails on a lock that a new writer waited out instead of taking it released, on the scratch holding no keys or no leases (k3s), on more than 6 appends to the log in three minutes at rest (k3s), on a write acknowledged before a takeover that does not read back after it (vCluster), and on a writer that changed during the count at rest (vCluster).
-  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the log took 18 appends a minute.
+  So each check fails on a lock that a new writer waited out instead of taking it released, on a client without a certificate that Kitva serves or one with it that Kitva refuses, on the scratch holding no keys or no leases, and on more than 6 appends to the log in three minutes at rest.
+  The k3s check also fails when an Event it makes does not reach the scratch, and tries both ports; the vCluster check tries the journal's Kitva through its Service, and fails on a write acknowledged before a takeover that does not read back after it, on a standby that sent no `get` of the lock, and on a writer that changed or a Kitva that restarted during the count at rest.
+  In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases, which only the Event the check makes told apart.
 - **Kitva authenticates a client only by its TLS certificate**, so a Kitva in plain text answers every process that reaches its port, with every key, Secrets among them.
-  On one host that is every process of every user; so the k3s recipe serves TLS too, and kine v0.17.8 passes an `https://` endpoint and k3s's three datastore files through unchanged (`pkg/drivers/remote/remote.go`, `pkg/endpoint/endpoint.go`).
+  On one host that is every process of every user; so the k3s recipe serves TLS too, and keeps the bucket's secret where only root reads it, since a secret in the document would give every local user the log; kine v0.17.8 passes an `https://` endpoint and k3s's three datastore files through unchanged (`pkg/drivers/remote/remote.go`, `pkg/endpoint/endpoint.go`).
   vCluster's external etcd is always `https://` (`pkg/k8s/k8s.go` at v0.38.0).
 - **A standby opens port 2379 but serves gRPC only once it is the writer, and `/readyz` passes on the writer only** (`internal/server/node.go`, `cmd/kitva/main.go`).
   A client must reach the writer through a Service that selects ready pods; a list of endpoints would lead it to a standby whose handshake hangs.
@@ -52,19 +55,20 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 
 ## Consequences
 
-- **Measured in CI on 2026-12-10**: the k3s recipe took 4.5 minutes on arm64 before its check waited a minute more, the vCluster recipe 6.6 on amd64.
-  GitHub Free gives a private repository's organization $12 of runner time a month, about 2,000 minutes on Linux x64; the two recipes take about 360 a month.
-- **vCluster, on the amd64 runner**: after a stop in order the first write the virtual cluster acknowledged came 5.2 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s; after a kill it came 8.3 s later.
-  At rest for 180 s the writer sent 89 requests, all renewals, the standby 718, half reads of the lock and half reads of the log's next index, and the log took no append.
-- **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 3.2 s after the restart began, with the lock released, and the cluster accepted a write 3.4 s after it.
-  In the first minute after the restart the log took 41 appends and in the two after it none, so the check lets the cluster settle a minute before it counts; the journal's Kitva sent 30 renewals a minute.
+- **Measured in CI on 2026-12-10**: the k3s recipe took 4 minutes on arm64, the vCluster recipe 6.8 on amd64.
+  GitHub Free gives a private repository's organization $12 of runner time a month, about 2,000 minutes on Linux x64; the two recipes take about 330 a month.
+- **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
+  So a stop in order handed over no sooner than a kill there; on a Mac it came after 3.3 s against 8.2 s.
+  At rest for 180 s the writer sent 89 or 90 requests, all renewals, the standby 716 or 718, half reads of the lock and half reads of the log's next index, and the log took no append.
+- **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 2.6 s after the restart began, with the lock released, and the cluster accepted a write 2.8 s after it; at rest the log took 2 appends in three minutes and the journal's Kitva sent 30 renewals a minute.
+  Before `gateway-api-crd` was disabled, k3s registered the Gateway API's resources 4 s after the restart, and the log took 41 appends in the first minute at rest.
 - **What the scratch saves**, k3s v1.37.3+k3s1 in Docker on a Mac, two clusters side by side for ten minutes at rest, before the recipe served TLS: the log took 158 appends a minute without the scratch and 0.4 with it, about $37 and $0.09 a month at S3 Standard's price for a `PUT`, $5.40 a million in eu-central-1 on 2026-12-06; the renewals add 30 a minute, $7.00, at the defaults.
 - `READY 1/2` is a Kitva Deployment's steady state; `kubectl rollout status` never reports it done, and after the progress deadline, 600 s by default, the Deployment's `Progressing` turns `False` with `ProgressDeadlineExceeded`, so it reads as a stalled rollout.
   The vCluster recipe waits for `readyReplicas` of 1.
 - A rollout stops the writer before a new pod has read the log, so it costs a start from the journal, where a takeover by the standby would not.
 - A scratch that restarts loses what it holds; what that does to the control plane's leader elections is not measured ([leases](leases.md)).
 - Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` stays on GHCR, with its provenance; nothing removes them.
-- Not run: kubeadm's external etcd, which follows; AWS S3 as the bucket, with its keys; a node lost rather than a process killed; a tenant's pod joining a Service of Kitva's; the renewal of a client certificate and of a CA; the k3s recipe on amd64 and the vCluster recipe on arm64 in CI.
+- Not run: kubeadm's external etcd, which follows; AWS S3 as the bucket, with its keys; a node lost rather than a process killed; a tenant's pod joining a Service of Kitva's; the renewal of a client certificate and of a CA; the k3s installer asking `sudo` for a password; the k3s recipe on amd64 and the vCluster recipe on arm64 in CI.
 
 ## Code
 
