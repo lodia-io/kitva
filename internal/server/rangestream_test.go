@@ -46,6 +46,25 @@ func refusal(t *testing.T, c *clientv3.Client, r *pb.RangeRequest) string {
 	return fmt.Sprintf("%v %s", s.Code(), s.Message())
 }
 
+func streamedAnswer(t *testing.T, c *clientv3.Client, r *pb.RangeRequest) string {
+	t.Helper()
+	stream, err := pb.NewKVClient(c.ActiveConnection()).RangeStream(short(t), r)
+	if err != nil {
+		return answer(nil, err)
+	}
+	merged := &pb.RangeResponse{}
+	for {
+		resp, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return answer((*clientv3.GetResponse)(merged), nil)
+		}
+		if err != nil {
+			return answer(nil, err)
+		}
+		proto.Merge(merged, resp.RangeResponse)
+	}
+}
+
 func TestALargeRangeStreamsInChunksUpToTheBound(t *testing.T) {
 	n := startNode(t, testBucket(t), "t/", nil)
 	n.waitServing(t)
@@ -201,6 +220,26 @@ func TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort(t *te
 	} {
 		if got := refusal(t, n.client, r); got != "Unimplemented RangeStream does not support custom sort orders" {
 			t.Errorf("%v: %s", r, got)
+		}
+	}
+}
+
+func TestARangeStreamServesKeyOrderAscendingAsEtcdDoes(t *testing.T) {
+	etcd := startEtcd(t)
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	for _, c := range []*clientv3.Client{etcd, n.client} {
+		for i := 4; i >= 0; i-- {
+			create(t, c, fmt.Sprintf("/a/%d", i), fmt.Sprint(i), 0)
+		}
+	}
+	key, end := []byte("/a/"), []byte(clientv3.GetPrefixRangeEnd("/a/"))
+	for _, r := range []*pb.RangeRequest{
+		{Key: key, RangeEnd: end, SortOrder: pb.RangeRequest_ASCEND, SortTarget: pb.RangeRequest_KEY},
+		{Key: key, RangeEnd: end, SortOrder: pb.RangeRequest_ASCEND, SortTarget: pb.RangeRequest_KEY, Limit: 2},
+	} {
+		if want, got := streamedAnswer(t, etcd, r), streamedAnswer(t, n.client, r); got != want {
+			t.Errorf("%v:\n  etcd:  %s\n  kitva: %s", r, want, got)
 		}
 	}
 }

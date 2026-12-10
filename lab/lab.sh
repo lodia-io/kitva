@@ -16,8 +16,9 @@
 #                                         serves from its next handshake: the serial before and after, and the container
 #                                         not restarted
 #        lab.sh k3s-up                    a Kitva on the bucket under the prefix k3s/ (its admin port on 127.0.0.1:27951),
-#                                         and k3s on it, kubeconfig in .work/k3s.kubeconfig, API server on 127.0.0.1:27950
-#        lab.sh k3s-down                  both removed
+#                                         and k3s on it, kubeconfig in .work/k3s.kubeconfig, API server on 127.0.0.1:27950,
+#                                         returned once the node has registered
+#        lab.sh k3s-down                  both removed; k3s/ stays in the journal, and the next k3s-up continues from it
 #        lab.sh scratch-restart <site>    the site's scratch is removed and started again, empty
 #        lab.sh etcd-site-up <site>       the same site on one etcd with a volume, for comparison
 #        lab.sh site-kill <site>          the site is gone: every container of it, and with them every byte it held
@@ -365,8 +366,8 @@ rotate() {
   before=$(served_serial "$s")
   started=$(docker inspect -f '{{.State.StartedAt}} restarts={{.RestartCount}}' "$name")
   server_cert "$name"
-  # The key and the certificate are two files moved one after the other, so that a handshake between the moves, or
-  # before the container sees them, fails and is logged; a client retries, as this does.
+  # Docker Desktop's bind mount can show a file replaced by a rename as missing for a moment, so the first handshake
+  # can fail with "no such file" and is logged; a client retries, as this does.
   until after=$(served_serial "$s" 2>/dev/null); do
     failed=$((failed + 1))
     [ "$failed" -lt 50 ] || break
@@ -380,6 +381,15 @@ rotate() {
 
 K3S_PORT=27950
 K3S_ADMIN=27951
+# k3s encrypts its bootstrap data in the datastore under its token: a start over an earlier one's journal needs the same.
+K3S_TOKEN=sl-lab
+
+k3s_running() {
+  [ "$(docker inspect -f '{{.State.Running}}' sl-k3s 2>/dev/null)" = true ] && return
+  docker logs --tail 5 sl-k3s >&2
+  echo "sl-k3s is not running" >&2
+  return 1
+}
 
 k3s_up() {
   docker run -d --name sl-k3s-kitva --network $NET -v "$P:/pki:ro" -p "127.0.0.1:$K3S_ADMIN:9090" \
@@ -389,14 +399,15 @@ k3s_up() {
   docker run -d --name sl-k3s --hostname sl-k3s --network $NET --privileged --tmpfs /run --tmpfs /var/run \
     -v "$P:/pki:ro" -p "127.0.0.1:$K3S_PORT:6443" "$K3S_IMAGE" server \
     --datastore-endpoint=https://sl-k3s-kitva:2379 --datastore-cafile=/pki/ca.crt \
-    --datastore-certfile=/pki/etcd-client.crt --datastore-keyfile=/pki/etcd-client.key \
+    --datastore-certfile=/pki/etcd-client.crt --datastore-keyfile=/pki/etcd-client.key --token=$K3S_TOKEN \
     --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage \
     --write-kubeconfig-mode=644 >/dev/null
-  until docker exec sl-k3s sh -c 'test -s /etc/rancher/k3s/k3s.yaml' 2>/dev/null; do sleep 1; done
+  until docker exec sl-k3s sh -c 'test -s /etc/rancher/k3s/k3s.yaml' 2>/dev/null; do k3s_running || return 1; sleep 1; done
   docker cp sl-k3s:/etc/rancher/k3s/k3s.yaml "$WORK/k3s.kubeconfig"
   sed -i.bak "s#https://127.0.0.1:6443#https://127.0.0.1:$K3S_PORT#" "$WORK/k3s.kubeconfig"
   rm "$WORK/k3s.kubeconfig.bak"
-  until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get --raw /readyz >/dev/null 2>&1; do sleep 1; done
+  until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get --raw /readyz >/dev/null 2>&1; do k3s_running || return 1; sleep 1; done
+  until kubectl --kubeconfig "$WORK/k3s.kubeconfig" get node sl-k3s >/dev/null 2>&1; do k3s_running || return 1; sleep 1; done
   echo "k3s answers on 127.0.0.1:$K3S_PORT: kubectl --kubeconfig $WORK/k3s.kubeconfig"
 }
 

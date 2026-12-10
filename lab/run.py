@@ -1020,7 +1020,7 @@ def stream(label):
             with Peak(site) as peak:
                 ll("apiserver-restart", site, APISERVER_FLAGS=flags)
                 must(lambda: ready(at), 120, "the API server is ready", step=0.1)
-                must(lambda: api("GET", "/api/v1/namespaces/big/configmaps?resourceVersion=0&limit=1", at=at, timeout=60)[0] == 200, 120, "the ConfigMaps' watch cache is ready", step=0.2)
+                must(lambda: api("GET", "/api/v1/namespaces/big/configmaps?resourceVersion=0&limit=1&labelSelector=sl-probe%3D1", at=at, timeout=60)[0] == 200, 120, "the ConfigMaps' watch cache is ready", step=0.2)
                 time.sleep(2)
             raw = api("GET", "/metrics", at=at, timeout=30)[1]
             row["A start's lists, listStream s and count"] = histogram(raw, "etcd_request_duration_seconds", resource="configmaps", operation="listStream")
