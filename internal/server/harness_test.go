@@ -62,17 +62,11 @@ func (p *prefixed) Get(ctx context.Context, key string) ([]byte, string, error) 
 }
 
 func (p *prefixed) Create(ctx context.Context, key string, data []byte) (string, error) {
-	start := time.Now()
-	tag, err := p.Journal.Create(ctx, p.root+key, data)
-	timeLock(p.root+key, data, start, err)
-	return tag, err
+	return p.Journal.Create(ctx, p.root+key, data)
 }
 
 func (p *prefixed) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
-	start := time.Now()
-	newTag, err := p.Journal.Replace(ctx, p.root+key, data, tag)
-	timeLock(p.root+key, data, start, err)
-	return newTag, err
+	return p.Journal.Replace(ctx, p.root+key, data, tag)
 }
 
 func (p *prefixed) List(ctx context.Context, dir string) ([]string, error) {
