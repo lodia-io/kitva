@@ -192,11 +192,11 @@ It fails if the writer is another pod after the rest, if a container of either K
 The writer renews the lock every 2 s, one `replace` each.
 A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
 
-On Docker Desktop on an arm64 Mac, 2026-12-10, with kind v0.33.0: after a stop in order the first write came 3.9 s after the delete was sent, and the pod was gone after 2.4 s.
-After a kill the first write came 6.1 s later.
-In 180 s at rest the writer sent 90 requests, all `replace`, which are the renewals, and the standby sent 714, 357 `get` of the lock and 357 `read` of the log's next index.
+On Docker Desktop on an arm64 Mac, 2026-12-10, with kind v0.33.0: after a stop in order the first write came 3.3 s after the delete was sent, and the pod was gone after 2.8 s.
+After a kill the first write came 8.2 s later.
+In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 716, 358 `get` of the lock and 358 `read` of the log's next index.
 The log took no `append`.
-At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $7.00 a month of 30 days and the standby's reads about $4.40.
+At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $6.90 a month of 30 days and the standby's reads about $4.40.
 In CI on 2026-12-10, on amd64 ([run 48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761)): after a stop in order the first write came 5.2 s after the delete was sent, and the pod was gone after 3.5 s; after a kill it came 8.3 s later; in 180 s at rest the writer sent 89 requests and the standby 718.
 
 The workflow runs the check after this document, and it is run by hand as follows.
