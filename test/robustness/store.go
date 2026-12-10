@@ -95,10 +95,49 @@ func (s *Store) Switch(i int) *Switch { return s.switches[i] }
 // since. It fails if an index is missing.
 func (s *Store) Record(log string) ([][]byte, error) { return s.rec.entries(log) }
 
+func (s *Store) Entries(log string) int { return s.rec.count(log) }
+
 func (s *Store) Events() []Event {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.events)
+}
+
+func (s *Store) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.events)
+}
+
+func (s *Store) Each(f func(Event)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events {
+		f(e)
+	}
+}
+
+func (s *Store) Count(skip int, match func(Event) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, e := range s.events[skip:] {
+		if match(e) {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Store) First(skip int, match func(Event) bool) (Event, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events[skip:] {
+		if match(e) {
+			return e, true
+		}
+	}
+	return Event{}, false
 }
 
 func (s *Store) note(e Event) {
@@ -341,6 +380,12 @@ func (r *recorder) all(log string) map[uint64][]byte {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return maps.Clone(r.first[log])
+}
+
+func (r *recorder) count(log string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.first[log])
 }
 
 func (r *recorder) entries(log string) ([][]byte, error) {

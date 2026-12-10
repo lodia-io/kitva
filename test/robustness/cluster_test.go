@@ -2,6 +2,8 @@ package robustness
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -124,15 +126,31 @@ func TestAProcessThatEndsOnItsOwnStartsAgain(t *testing.T) {
 	defer cancel()
 	require.NoError(t, c.Store.Wait(ctx, "the process to start again", func() bool { return p.Exited() != first && c.Front.Ready(0) }))
 	require.NoError(t, putThrough(t, clientOf(t, c), "a", "1"))
+	require.ErrorContains(t, crashes(filepath.Dir(p.logPath)), "kitva-0.log: --- exit: signal: killed")
 }
 
 func TestAKilledProcessStaysDownUntilItIsStarted(t *testing.T) {
 	c := startedCluster(t, 1)
 	c.Procs[0].Kill()
+	require.NoError(t, crashes(filepath.Dir(c.Procs[0].logPath)))
 	becomesWithinAPoll(t, func() bool { return !c.Front.Ready(0) })
 	require.Never(t, func() bool { return c.Front.Ready(0) }, 2*time.Second, 50*time.Millisecond)
 	require.NoError(t, c.Procs[0].Start())
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	require.NoError(t, c.Front.WaitReady(ctx))
+}
+
+func TestAStandbyThatTheTestStopsLogsItsStopAndIsNoCrash(t *testing.T) {
+	c := startedCluster(t, 2)
+	writer, err := c.Writer(t.Context())
+	require.NoError(t, err)
+	standby := c.Standbys(writer)[0]
+	require.NoError(t, standby.Stop())
+
+	data, err := os.ReadFile(standby.logPath)
+	require.NoError(t, err)
+	require.Contains(t, string(data), sigterm+"\n")
+	require.Contains(t, string(data), " level=ERROR msg=stopped ")
+	require.NoError(t, crashes(filepath.Dir(standby.logPath)))
 }

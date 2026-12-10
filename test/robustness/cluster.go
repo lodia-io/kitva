@@ -25,6 +25,7 @@ const (
 	LockRenew = 500 * time.Millisecond
 
 	restartAfter = 200 * time.Millisecond
+	stopTimeout  = 10 * time.Second
 	socketLimit  = 100
 )
 
@@ -223,28 +224,51 @@ func (p *Process) spawn() error {
 	return nil
 }
 
-func (p *Process) Kill() { p.end(syscall.SIGKILL) }
-
-func (p *Process) Stop() { p.end(syscall.SIGTERM) }
-
-func (p *Process) end(sig syscall.Signal) {
-	p.mu.Lock()
-	p.wanted = false
-	cmd, exited := p.cmd, p.exited
-	p.mu.Unlock()
+func (p *Process) Kill() {
+	cmd, exited := p.down()
 	if cmd == nil {
 		return
 	}
-	_ = cmd.Process.Signal(sig)
-	if sig == syscall.SIGTERM {
-		select {
-		case <-exited:
-			return
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-		}
-	}
+	_ = p.mark(sigkill)
+	_ = cmd.Process.Kill()
 	<-exited
+}
+
+func (p *Process) Stop() error {
+	cmd, exited := p.down()
+	if cmd == nil {
+		return nil
+	}
+	if err := p.mark(sigterm); err != nil {
+		return err
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+		return nil
+	case <-time.After(stopTimeout):
+		_ = p.mark(sigkill)
+		_ = cmd.Process.Kill()
+		<-exited
+		return fmt.Errorf("process %d did not exit within %v of SIGTERM", p.Index, stopTimeout)
+	}
+}
+
+func (p *Process) mark(line string) error {
+	f, err := os.OpenFile(p.logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(f, line)
+	_ = f.Close()
+	return err
+}
+
+func (p *Process) down() (*exec.Cmd, chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.wanted = false
+	return p.cmd, p.exited
 }
 
 func (p *Process) Pause()  { p.signal(syscall.SIGSTOP) }

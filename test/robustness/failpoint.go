@@ -1,0 +1,469 @@
+package robustness
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.kitva.io/kitva/internal/kitvapb"
+	"go.uber.org/zap"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+const (
+	failpointTimeout = time.Minute
+	flakyFor         = 2 * time.Second
+	// flakyAloneFor is how long a flaky fault lasts with no standby: shorter than the lock's validity less a
+	// renewal, it leaves the writer its lock.
+	flakyAloneFor = LockRenew
+	pausedFor     = 2 * LockTTL
+)
+
+// Failpoint is a fault Kitva's own tests inject. Each waits on what it needs in the journal, and fails if the fault
+// did not happen, so that a run which injected nothing cannot pass.
+type Failpoint interface {
+	Name() string
+	Available(processes int) bool
+	Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error
+}
+
+var Failpoints = []Failpoint{
+	kill{}, killAll{}, stopInOrder{}, pauseTheWriter{}, stallTheWritersJournal{},
+	flaky{name: "LoseTheWritersAnswers", mode: Lose}, flaky{name: "RefuseTheWritersCalls", mode: Fail},
+	strandAStandby{}, loseTheNewWritersStart{},
+}
+
+func inject(ctx context.Context, lg *zap.Logger, c *Cluster, f Failpoint) error {
+	ctx, cancel := context.WithTimeout(ctx, failpointTimeout)
+	defer cancel()
+	if err := c.Front.WaitReady(ctx); err != nil {
+		return fmt.Errorf("before %s: %w", f.Name(), err)
+	}
+	lg.Info("Triggering failpoint", zap.String("failpoint", f.Name()))
+	if err := f.Inject(ctx, lg, c); err != nil {
+		return fmt.Errorf("%s: %w", f.Name(), err)
+	}
+	if err := c.Front.WaitReady(ctx); err != nil {
+		return fmt.Errorf("after %s: %w", f.Name(), err)
+	}
+	lg.Info("Finished triggering failpoint", zap.String("failpoint", f.Name()))
+	return nil
+}
+
+func (c *Cluster) Lock() (*kitvapb.Lock, error) {
+	data, _, err := c.Store.Journal().Get(context.Background(), Prefix+"lock")
+	if err != nil {
+		return nil, err
+	}
+	lock := &kitvapb.Lock{}
+	return lock, protojson.Unmarshal(data, lock)
+}
+
+func (c *Cluster) term() (uint64, error) {
+	lock, err := c.Lock()
+	if err != nil {
+		return 0, err
+	}
+	return lock.Term, nil
+}
+
+// servedAbove waits for a process other than not to answer /readyz with 200 under a lock of a term above term.
+func (c *Cluster) servedAbove(ctx context.Context, term uint64, not *Process) (*Process, error) {
+	var found *Process
+	err := c.Store.Wait(ctx, fmt.Sprintf("a writer of a term above %d", term), func() bool {
+		lock, err := c.Lock()
+		if err != nil || lock.Term <= term {
+			return false
+		}
+		for _, p := range c.Procs {
+			if p != not && c.Front.Ready(p.Index) {
+				found = p
+				return true
+			}
+		}
+		return false
+	})
+	return found, err
+}
+
+// reached waits for p to call the journal after mark: a process started again that is not the writer serves nothing,
+// so its calls are the only sign it runs.
+func (c *Cluster) reached(ctx context.Context, p *Process, mark int) error {
+	return c.Store.Wait(ctx, fmt.Sprintf("process %d to call the journal after its start", p.Index), func() bool {
+		return c.Store.Count(mark, func(e Event) bool { return e.Call.Proc == p.Index }) > 0
+	})
+}
+
+func (c *Cluster) resume(ctx context.Context, p *Process) error {
+	mark := c.Store.Len()
+	p.Resume()
+	return c.reached(ctx, p, mark)
+}
+
+func (c *Cluster) writerAndTerm(ctx context.Context) (*Process, uint64, error) {
+	w, err := c.Writer(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	term, err := c.term()
+	return w, term, err
+}
+
+func answered(proc int, mode Mode, op, on string) func(Event) bool {
+	return func(e Event) bool {
+		c := e.Call
+		return e.Done && c.Proc == proc && e.Mode == mode && e.Err != "" && c.Op == op && (c.Log == on || len(c.Keys) > 0 && c.Keys[0] == on)
+	}
+}
+
+type kill struct{}
+
+func (kill) Name() string       { return "Kill" }
+func (kill) Available(int) bool { return true }
+func (kill) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, term, err := c.writerAndTerm(ctx)
+	if err != nil {
+		return err
+	}
+	w.Kill()
+	var not *Process
+	if len(c.Procs) > 1 {
+		not = w
+		if _, err := c.servedAbove(ctx, term, not); err != nil {
+			return err
+		}
+	}
+	mark := c.Store.Len()
+	if err := w.Start(); err != nil {
+		return err
+	}
+	next, err := c.servedAbove(ctx, term, not)
+	if err != nil {
+		return err
+	}
+	if err := c.reached(ctx, w, mark); err != nil {
+		return err
+	}
+	lg.Info("Killed the writer", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Int("next", next.Index))
+	return nil
+}
+
+type killAll struct{}
+
+func (killAll) Name() string       { return "KillAll" }
+func (killAll) Available(int) bool { return true }
+func (killAll) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	term, err := c.term()
+	if err != nil {
+		return err
+	}
+	for _, p := range c.Procs {
+		p.Kill()
+	}
+	for _, p := range c.Procs {
+		select {
+		case <-p.Exited():
+		default:
+			return fmt.Errorf("process %d still ran after the kill", p.Index)
+		}
+	}
+	mark := c.Store.Len()
+	for _, p := range c.Procs {
+		if err := p.Start(); err != nil {
+			return err
+		}
+	}
+	next, err := c.servedAbove(ctx, term, nil)
+	if err != nil {
+		return err
+	}
+	for _, p := range c.Procs {
+		if err := c.reached(ctx, p, mark); err != nil {
+			return err
+		}
+	}
+	lg.Info("Killed every process", zap.Uint64("term", term), zap.Int("next", next.Index))
+	return nil
+}
+
+type stopInOrder struct{}
+
+func (stopInOrder) Name() string       { return "StopInOrder" }
+func (stopInOrder) Available(int) bool { return true }
+func (stopInOrder) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, term, err := c.writerAndTerm(ctx)
+	if err != nil {
+		return err
+	}
+	if err := w.Stop(); err != nil {
+		return err
+	}
+	lock, err := c.Lock()
+	if err != nil {
+		return err
+	}
+	if !lock.Released && lock.Term == term {
+		return fmt.Errorf("the writer exited on SIGTERM and left its lock of term %d held", term)
+	}
+	var not *Process
+	if len(c.Procs) > 1 {
+		not = w
+		if _, err := c.servedAbove(ctx, term, not); err != nil {
+			return err
+		}
+	}
+	mark := c.Store.Len()
+	if err := w.Start(); err != nil {
+		return err
+	}
+	next, err := c.servedAbove(ctx, term, not)
+	if err != nil {
+		return err
+	}
+	if err := c.reached(ctx, w, mark); err != nil {
+		return err
+	}
+	lg.Info("Stopped the writer in order", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Bool("released", lock.Released), zap.Int("next", next.Index))
+	return nil
+}
+
+type pauseTheWriter struct{}
+
+func (pauseTheWriter) Name() string         { return "PauseTheWriter" }
+func (pauseTheWriter) Available(n int) bool { return n > 1 }
+func (pauseTheWriter) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, term, err := c.writerAndTerm(ctx)
+	if err != nil {
+		return err
+	}
+	paused := time.Now()
+	w.Pause()
+	next, err := c.servedAbove(ctx, term, w)
+	if err != nil {
+		return err
+	}
+	if wait := pausedFor - time.Since(paused); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(wait):
+		}
+	}
+	lg.Info("Paused the writer", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Duration("for", time.Since(paused)), zap.Int("next", next.Index))
+	return c.resume(ctx, w)
+}
+
+type stallTheWritersJournal struct{}
+
+func (stallTheWritersJournal) Name() string         { return "StallTheWritersJournal" }
+func (stallTheWritersJournal) Available(n int) bool { return n > 1 }
+func (stallTheWritersJournal) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, term, err := c.writerAndTerm(ctx)
+	if err != nil {
+		return err
+	}
+	sw := c.Store.Switch(w.Index)
+	stalled := time.Now()
+	sw.Always(Hold)
+	defer sw.Release()
+	defer sw.Set(nil)
+	next, err := c.servedAbove(ctx, term, w)
+	if err != nil {
+		return err
+	}
+	if wait := pausedFor - time.Since(stalled); wait > 0 {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(wait):
+		}
+	}
+	held := c.Store.Count(0, func(e Event) bool { return !e.Done && e.Call.Proc == w.Index && e.Mode == Hold })
+	if held == 0 {
+		return errors.New("no call of the writer was held")
+	}
+	sw.Set(nil)
+	sw.Release()
+	landed := 0
+	err = c.Store.Wait(ctx, "the held calls to land", func() bool {
+		landed = c.Store.Count(0, func(e Event) bool { return e.Done && e.Call.Proc == w.Index && e.Mode == Hold })
+		return landed >= held
+	})
+	if err != nil {
+		return err
+	}
+	lg.Info("Stalled the writer's journal", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Duration("for", time.Since(stalled)), zap.Int("held calls", held), zap.Int("landed", landed), zap.Int("next", next.Index))
+	return nil
+}
+
+type flaky struct {
+	name string
+	mode Mode
+}
+
+func (f flaky) Name() string     { return f.name }
+func (flaky) Available(int) bool { return true }
+func (f flaky) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, err := c.Writer(ctx)
+	if err != nil {
+		return err
+	}
+	sw := c.Store.Switch(w.Index)
+	mark := c.Store.Len()
+	sw.Always(f.mode)
+	defer sw.Set(nil)
+	length := flakyFor
+	if len(c.Procs) == 1 {
+		length = flakyAloneFor
+	}
+	until := time.Now().Add(length)
+	appends, locks := 0, 0
+	err = c.Store.Wait(ctx, "the writer's appends and renewals to meet the fault", func() bool {
+		appends = c.Store.Count(mark, answered(w.Index, f.mode, "append", Prefix))
+		locks = c.Store.Count(mark, answered(w.Index, f.mode, "replace", Prefix+"lock"))
+		return time.Now().After(until) && appends > 0 && locks > 0
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %d appends and %d renewals met it", err, appends, locks)
+	}
+	lg.Info("The writer's calls met a fault", zap.Int("writer", w.Index), zap.String("mode", f.mode.String()), zap.Duration("for", time.Since(until)+length), zap.Int("appends", appends), zap.Int("renewals", locks))
+	return nil
+}
+
+type strandAStandby struct{}
+
+func (strandAStandby) Name() string         { return "StrandAStandby" }
+func (strandAStandby) Available(n int) bool { return n > 2 }
+func (strandAStandby) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, err := c.Writer(ctx)
+	if err != nil {
+		return err
+	}
+	standbys := c.Standbys(w)
+	stranded, other := standbys[0], standbys[1]
+	sw := c.Store.Switch(stranded.Index)
+	sw.Always(Hold)
+	defer sw.Release()
+	defer sw.Set(nil)
+
+	err = c.Store.Wait(ctx, "the standby to be held", func() bool {
+		inflight := c.Store.Count(0, func(e Event) bool {
+			return e.Call.Proc == stranded.Index && e.Mode != Hold && !e.Done
+		}) - c.Store.Count(0, func(e Event) bool {
+			return e.Call.Proc == stranded.Index && e.Mode != Hold && e.Done
+		})
+		return inflight == 0 && c.Store.Count(0, func(e Event) bool { return e.Call.Proc == stranded.Index && e.Mode == Hold }) > 0
+	})
+	if err != nil {
+		return err
+	}
+	pass := c.passStart(stranded.Index)
+
+	checkpoints, floor := 0, uint64(0)
+	for checkpoints < 2 || floor <= pass {
+		end := c.Store.Entries(Prefix)
+		if err := c.Store.Wait(ctx, "the log to grow", func() bool { return c.Store.Entries(Prefix) > end }); err != nil {
+			return err
+		}
+		if err := w.Checkpoint(ctx); err != nil {
+			if ctx.Err() != nil {
+				return context.Cause(ctx)
+			}
+			continue
+		}
+		checkpoints++
+		lock, err := c.Lock()
+		if err != nil {
+			return err
+		}
+		floor = lock.Floor
+	}
+
+	other.Pause()
+	w.Kill()
+	mark := c.Store.Len()
+	sw.Set(nil)
+	sw.Release()
+	if err := c.Store.Wait(ctx, "the released standby to serve", func() bool { return c.Front.Ready(stranded.Index) }); err != nil {
+		return err
+	}
+	restored, ok := c.Store.First(mark, func(e Event) bool {
+		return e.Done && e.Call.Proc == stranded.Index && e.Call.Op == "get" && e.Err == "" && strings.HasPrefix(e.Call.Keys[0], Prefix+"checkpoint/")
+	})
+	took, took2 := c.Store.First(mark, func(e Event) bool {
+		return e.Done && e.Call.Proc == stranded.Index && e.Call.Op == "replace" && e.Err == "" && e.Call.Keys[0] == Prefix+"lock"
+	})
+	if !ok || !took2 || restored.Seq > took.Seq {
+		return fmt.Errorf("the released standby took the lock without first restoring from a checkpoint: it started a pass at or below %d and the lock's floor was %d", pass, floor)
+	}
+	lg.Info("Stranded a standby", zap.Int("standby", stranded.Index), zap.Uint64("pass start", pass), zap.Uint64("floor", floor), zap.Int("checkpoints forced", checkpoints), zap.Uint64("checkpoint read at call", restored.Seq), zap.Uint64("lock replaced at call", took.Seq))
+	if err := w.Start(); err != nil {
+		return err
+	}
+	return c.resume(ctx, other)
+}
+
+// passStart is the highest index of the log the process read, or of the checkpoint it restored.
+func (c *Cluster) passStart(proc int) uint64 {
+	var pass uint64
+	c.Store.Each(func(e Event) {
+		if !e.Done || e.Call.Proc != proc || e.Err != "" {
+			return
+		}
+		switch {
+		case e.Call.Op == "read" && e.Call.Log == Prefix:
+			pass = max(pass, e.Call.Indexes[0])
+		case e.Call.Op == "get" && strings.HasPrefix(e.Call.Keys[0], Prefix+"checkpoint/"):
+			if n, err := strconv.ParseUint(e.Call.Keys[0][strings.LastIndexByte(e.Call.Keys[0], '/')+1:], 10, 64); err == nil {
+				pass = max(pass, n)
+			}
+		}
+	})
+	return pass
+}
+
+type loseTheNewWritersStart struct{}
+
+func (loseTheNewWritersStart) Name() string         { return "LoseTheNewWritersStart" }
+func (loseTheNewWritersStart) Available(n int) bool { return n > 1 }
+func (loseTheNewWritersStart) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
+	w, term, err := c.writerAndTerm(ctx)
+	if err != nil {
+		return err
+	}
+	mark := c.Store.Len()
+	for _, p := range c.Standbys(w) {
+		var phase int
+		c.Store.Switch(p.Index).Set(func(call Call) Mode {
+			switch {
+			case phase == 0 && call.Op == "append" && call.Log == Prefix:
+				phase = 1
+				return Lose
+			case phase == 1 && call.Op == "replace" && call.Keys[0] == Prefix+"lock":
+				phase = 2
+				return Lose
+			}
+			return Pass
+		})
+	}
+	defer func() {
+		for _, p := range c.Standbys(w) {
+			c.Store.Switch(p.Index).Set(nil)
+		}
+	}()
+	w.Kill()
+	next, err := c.servedAbove(ctx, term, w)
+	if err != nil {
+		return err
+	}
+	start := c.Store.Count(mark, answered(next.Index, Lose, "append", Prefix))
+	renewal := c.Store.Count(mark, answered(next.Index, Lose, "replace", Prefix+"lock"))
+	if start == 0 || renewal == 0 {
+		return fmt.Errorf("the new writer lost %d answers to its first append and %d to its next renewal", start, renewal)
+	}
+	lg.Info("Lost the new writer's start", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Int("next", next.Index))
+	return w.Start()
+}

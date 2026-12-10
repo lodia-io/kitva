@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,13 +23,13 @@ import (
 	"go.etcd.io/etcd/tests/v3/robustness/validate"
 	"go.kitva.io/kitva/internal/ledger"
 	"go.uber.org/zap"
-	"golang.org/x/sync/errgroup"
 )
 
 var (
 	WaitBeforeFailpoint = time.Second
 	WaitJitter          = 200 * time.Millisecond
 	WaitAfterFailpoint  = time.Second
+	catchUpTimeout      = time.Minute
 )
 
 const startTimeout = 30 * time.Second
@@ -55,14 +56,19 @@ type Scenario struct {
 	Profile            Profile
 	Processes          int
 	CheckpointSegments int
+	Failpoint          Failpoint
 }
 
 func (s Scenario) Name() string {
-	checkpoints := "default"
+	checkpoints := "Default"
 	if s.CheckpointSegments > 0 {
 		checkpoints = strconv.Itoa(s.CheckpointSegments)
 	}
-	return fmt.Sprintf("%s/Processes%d/CheckpointSegments%s", s.Profile.Name, s.Processes, checkpoints)
+	failpoint := "NoFailpoint"
+	if s.Failpoint != nil {
+		failpoint = s.Failpoint.Name()
+	}
+	return fmt.Sprintf("%s/Processes%d/CheckpointSegments%s/%s", s.Profile.Name, s.Processes, checkpoints, failpoint)
 }
 
 // Run follows etcd's testRobustness and runScenario: it starts the cluster, runs the traffic and the watches of
@@ -122,6 +128,7 @@ func Run(ctx context.Context, t *testing.T, lg *zap.Logger, s Scenario, binary s
 	if err != nil {
 		t.Errorf("the persisted requests: %v", err)
 	}
+	lg.Info("The persisted requests", zap.Int("requests", len(persisted)), zap.Int("segments", c.Store.Entries(Prefix)))
 	// @todo drop once etcd counts a failed transaction as persisted only by its unique operations (validate/patch_history.go)
 	validated := dropUnpersistedTxns(clientReports, persisted)
 	result := validate.ValidateAndReturnVisualize(lg, validate.Config{ExpectRevisionUnique: s.Profile.Traffic.ExpectUniqueRevision()}, validated, persisted, 5*time.Minute)
@@ -133,8 +140,15 @@ func Run(ctx context.Context, t *testing.T, lg *zap.Logger, s Scenario, binary s
 	panicked = false
 }
 
-// crashes reports a process that panicked, met a fatal error of the runtime, or stopped with an error other than
-// another writer's taking the log, which its supervisor would otherwise start again unseen.
+// sigterm and sigkill are the lines the test writes into a process's log before it sends the process that signal.
+const (
+	sigterm = "--- SIGTERM from the test"
+	sigkill = "--- SIGKILL from the test"
+)
+
+// crashes reports a process that panicked, met a fatal error of the runtime, stopped with an error, or died of a
+// signal the test did not send, which its supervisor would otherwise start again unseen; a stop because another
+// writer took the log, or after the test sent SIGTERM, is none.
 func crashes(dir string) error {
 	files, err := filepath.Glob(filepath.Join(dir, "kitva-*.log"))
 	if err != nil {
@@ -147,9 +161,20 @@ func crashes(dir string) error {
 		if err != nil {
 			return err
 		}
+		terminated, killed := false, false
 		for line := range strings.SplitSeq(string(data), "\n") {
-			stopped := strings.Contains(line, " level=ERROR msg=stopped ") && !strings.HasSuffix(line, fenced)
-			if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") || stopped {
+			switch {
+			case strings.HasPrefix(line, "--- start "):
+				terminated, killed = false, false
+			case line == sigterm:
+				terminated = true
+			case line == sigkill:
+				killed = true
+			}
+			stopped := strings.Contains(line, " level=ERROR msg=stopped ") && !strings.HasSuffix(line, fenced) && !terminated
+			sent := killed && line == "--- exit: signal: killed" || terminated && line == "--- exit: signal: terminated"
+			signaled := strings.HasPrefix(line, "--- exit: signal: ") && !sent
+			if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") || stopped || signaled {
 				found = append(found, filepath.Base(f)+": "+line)
 			}
 		}
@@ -181,45 +206,63 @@ func runScenario(ctx context.Context, t *testing.T, s Scenario, lg *zap.Logger, 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	clus := c.Etcd(nil)
-	g := errgroup.Group{}
+	var wg sync.WaitGroup
 	failpointInjected := make(chan report.FailpointInjection, 1)
 
 	baseTime := time.Now()
 	ids := identity.NewIDProvider()
-	g.Go(func() error {
+	wg.Go(func() {
 		defer close(failpointInjected)
 		time.Sleep(randomizeTime(WaitBeforeFailpoint, WaitJitter))
+		name := "NoFailpoint"
 		start := time.Since(baseTime)
+		if s.Failpoint != nil {
+			name = s.Failpoint.Name()
+			if err := inject(ctx, lg, c, s.Failpoint); err != nil {
+				t.Error(err)
+				cancel()
+				return
+			}
+		}
 		end := time.Since(baseTime)
 		time.Sleep(randomizeTime(WaitAfterFailpoint, WaitJitter))
-		failpointInjected <- report.FailpointInjection{Start: start, End: end, Name: "none"}
-		return nil
+		failpointInjected <- report.FailpointInjection{Start: start, End: end, Name: name}
 	})
 	trafficSet := client.NewSet(ids, baseTime)
 	defer trafficSet.Close()
 	maxRevisionChan := make(chan int64, 1)
-	g.Go(func() error {
+	wg.Go(func() {
 		defer close(maxRevisionChan)
 		operationReport := traffic.SimulateTraffic(ctx, t, lg, clus, s.Profile.Profile, s.Profile.Traffic, failpointInjected, trafficSet)
 		maxRevision := report.OperationsMaxRevision(operationReport)
 		maxRevisionChan <- maxRevision
 		lg.Info("Finished simulating Traffic", zap.Int64("max-revision", maxRevision))
-		return nil
 	})
 	watchSet := client.NewSet(ids, baseTime)
-	defer watchSet.Close()
-	g.Go(func() error {
-		return client.CollectClusterWatchEvents(ctx, client.CollectClusterWatchEventsParam{
+	watched := make(chan error, 1)
+	go func() {
+		// @todo pass ctx, cancelled catchUpTimeout after the traffic's end, and wait for the collector once etcd's
+		// watchUntilRevision returns when its context ends: on a cancelled context, or once its clients are closed, it
+		// opens a new watch at once, without end, so it gets a context that is never cancelled and is left behind if it
+		// does not catch up.
+		watched <- client.CollectClusterWatchEvents(context.WithoutCancel(ctx), client.CollectClusterWatchEventsParam{
 			Lg:              lg,
 			Endpoints:       clus.EndpointsGRPC(),
 			MaxRevisionChan: maxRevisionChan,
 			ClientSet:       watchSet,
 		})
-	})
-	if err := g.Wait(); err != nil {
-		t.Error(err)
+	}()
+	wg.Wait()
+	select {
+	case err := <-watched:
+		if err != nil {
+			t.Error(err)
+		}
+		return slices.Concat(trafficSet.Reports(), watchSet.Reports())
+	case <-time.After(catchUpTimeout):
+		t.Errorf("the watch did not reach the traffic's last revision within %v of the traffic's end; the report holds the traffic's clients only", catchUpTimeout)
+		return trafficSet.Reports()
 	}
-	return slices.Concat(trafficSet.Reports(), watchSet.Reports())
 }
 
 func randomizeTime(base, jitter time.Duration) time.Duration {
