@@ -9,7 +9,8 @@ Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and 
   Clients must present a certificate once `-trusted-ca-file` is given or `-client-cert-auth` is set; the CA file is read once, at the start, by etcd's own `tlsutil.NewCertPool`, so every PEM block in it must parse.
   `-client-cert-auth` without `-trusted-ca-file` verifies clients against the system's roots, as etcd's does.
   The certificate and key are read at the start, so a bad file stops it, and again at every handshake through `GetCertificate`, with `Certificates` left empty so that a client sending no server name still gets the fresh pair; a handshake whose files cannot be read fails and is logged at warning.
-  Where Kitva differs: one of the two files without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start, where etcd would serve plain text.
+  Where Kitva differs: `-listen` takes no scheme, so TLS is on whenever `-cert-file` and `-key-file` are both given, where etcd turns it on by an `https://` client URL and serves an `http://` one in plain text, ignoring the TLS flags; one of the two files without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start, as etcd's does under `https://`.
+  A `-trusted-ca-file` with no certificate in it stops the start too, where etcd starts and then refuses every client.
 - **`RangeStream` answers from one read.**
   `serving()`, then under the state's read lock the revision's check and the same walk as `Range`, the header taken there; the lock is released, and the answer is sent in chunks that end where the next key would take a chunk past 1.5 MiB, etcd's default request size, the last one carrying the header, `more` and `count`.
   Where Kitva differs: etcd reads each chunk afresh at the pinned revision, so a compaction during a stream ends it with "compacted"; Kitva's chunks come from one read that nothing cuts short.
@@ -34,7 +35,7 @@ Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and 
 
 - The CA file is not read again: a new CA needs a restart, as in etcd.
 - A rotation that replaces the two files one after the other can fail the handshakes between the two writes; a client retries.
-  In the lab on Docker Desktop the first handshake after a swap by `mv` failed once in every run, with the certificate file briefly absent inside the container.
+  In the lab on Docker Desktop the first handshake after the pair was replaced by renames failed in three of four rotations, the certificate file briefly absent inside the container, as Docker Desktop's bind mount shows a file replaced by a rename.
 - A slow reader of a stream holds the answer's keys alive until it has read them, as a slow reader of `Range` does.
 - No flags choose TLS versions or ciphers; TLS 1.2 is the oldest served.
 

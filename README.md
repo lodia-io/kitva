@@ -82,10 +82,11 @@ etcd's flags serve its API over TLS, with etcd's meaning:
 | flag | what |
 |---|---|
 | `-cert-file`, `-key-file` | the server's certificate and key, read at the start, so that a file that cannot be read or parsed stops it, and again at every handshake, so that a pair replaced on disk is served from the next one without a restart; a handshake whose files cannot be read fails and is logged |
-| `-trusted-ca-file` | the CAs, read once at the start, one of which must have signed a client's certificate; a client without one is refused, and a file with no certificate or with one that does not parse stops the start |
+| `-trusted-ca-file` | the CAs, read once at the start, one of which must have signed a client's certificate; a client without one is refused, and a file with no certificate or with one that does not parse stops the start, where etcd starts on a file with no certificate and refuses every client |
 | `-client-cert-auth` | a client must present a certificate that `-trusted-ca-file`, or else the system's roots, verify |
 
-Without `-cert-file` and `-key-file` the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start, where etcd would serve plain text.
+`-listen` takes no scheme: TLS is on when `-cert-file` and `-key-file` are both given, where etcd turns it on by an `https://` client URL.
+Without them the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start.
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
 Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.

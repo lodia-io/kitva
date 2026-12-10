@@ -7,7 +7,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 
 - **The same answers as etcd.**
   1,800 random operations, among them puts, transactions with six kinds of compare, range deletes, ranges at old revisions with limits, streamed or not, leases and compactions, go to an embedded etcd 3.7.0 and to Kitva; every answer and the whole watch stream with `prev_kv` must be equal, revision for revision.
-  Kitva implements `Txn`, `Range` and `Watch` as etcd defines them and does not match the shapes `kube-apiserver` sends today.
+  Kitva implements `Txn`, `Range` and `Watch` by etcd's definitions and does not match the shapes `kube-apiserver` sends today; where it still differs from etcd is in [todo.md](../../todo.md).
 - **A journal in memory with S3's conditional semantics**, `internal/journals/mem`, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
   Among the tests: a kill at every call to the journal, from the node's start through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
 - **The ledger's interleavings in `testing/synctest` bubbles.**

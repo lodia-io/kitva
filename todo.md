@@ -21,7 +21,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## The server
 
 - Unary `Range` ignores the sort order and target, and answers a request with an empty key where etcd refuses it with "key is not provided"; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
-- A range inside a `Txn` with a negative revision answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` compares with a first revision that starts at -1, and Kitva's compacted revision starts at 0.
+- A range inside a `Txn` at revision -1 answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` refuses a revision below its first, which starts at -1, and Kitva's compacted revision starts at 0.
+  Below -1, or after any compaction, both answer "compacted"; the differential test sends no negative revision inside a `Txn`.
+- A watch from a negative revision on a store never compacted is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
 
 ## The probe
