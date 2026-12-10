@@ -5,6 +5,8 @@ Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and 
 
 ## Decision
 
+- **Of etcd's API, Kitva serves** `KV`, `RangeStream` among it, `Watch` and `Lease`, `Status`, `Alarm` and `Defragment` of `Maintenance`, and `MemberList` of `Cluster`.
+  The rest of `Maintenance` and `Cluster` answers `Unimplemented`, and `Auth` is not served.
 - **TLS for clients takes etcd's flags with etcd's meaning**: `-cert-file`, `-key-file`, `-trusted-ca-file`, `-client-cert-auth`.
   Clients must present a certificate once `-trusted-ca-file` is given or `-client-cert-auth` is set; the CA file is read once, at the start, by etcd's own `tlsutil.NewCertPool`, so every PEM block in it must parse.
   `-client-cert-auth` without `-trusted-ca-file` verifies clients against the system's roots, as etcd's does.
