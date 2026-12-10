@@ -18,6 +18,12 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
+## The server
+
+- Unary `Range` ignores the sort order and target, and answers a request with an empty key where etcd refuses it with "key is not provided"; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
+- A range inside a `Txn` with a negative revision answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` compares with a first revision that starts at -1, and Kitva's compacted revision starts at 0.
+- A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
+
 ## The probe
 
 - A start killed inside the probe leaves the probe's objects, up to 400 KiB, under `<prefix>probe/<id>/`.
@@ -67,6 +73,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The kit cannot remove a write, cancelled or answered not known, that lands after it has ended.
 - A check of the kit that finds something after a write whose answer was not known ends with `error` and no verdict, and the provider runs the kit again.
   A model of every check's calls that ends a write not known at the read that settles it, as `create-race`, `append-race` and `replace-race` have, would give one.
+- `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown/replace-race` failed once in CI, "[] after 541 writes not known, want rules 9 and 12": the broken journal it runs, which lets two replaces under one tag both succeed, shows it only when both land within one millisecond.
 
 ## The example provider
 
@@ -74,4 +81,5 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, a `Delete` of more than 32,766 keys and a `Trim` of more than 32,765 indexes answer not known.
 - The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
 - Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
-- Its CI job has not run: the sync's cost on Linux, the runner's two cores and `modernc.org/sqlite` under the race detector there are untried.
+- On the CI runner a write of the lock through it took up to about 300 ms, half the test lock's TTL, so its job runs the server suite with the lock's times scaled by 4; what of that is the sync on Linux, the runner's two cores or `modernc.org/sqlite` under the race detector is not measured apart.
+- Two `journal-sqlite` processes started at the same instant on a new file: one stops with `SQLITE_BUSY` at its open, when it switches to WAL; started one after the other, both serve.

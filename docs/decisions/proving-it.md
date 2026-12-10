@@ -1,12 +1,12 @@
 # Kitva is proved against etcd itself, with a journal that fails on command, and by breaking it
 
-Decided 2026-12-07, changed 2026-12-08.
+Decided 2026-12-07, changed 2026-12-10.
 The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
 
 - **The same answers as etcd.**
-  1,800 random operations, among them puts, transactions with six kinds of compare, range deletes, ranges at old revisions with limits, leases and compactions, go to an embedded etcd 3.7.0 and to Kitva; every answer and the whole watch stream with `prev_kv` must be equal, revision for revision.
+  1,800 random operations, among them puts, transactions with six kinds of compare, range deletes, ranges at old revisions with limits, streamed or not, leases and compactions, go to an embedded etcd 3.7.0 and to Kitva; every answer and the whole watch stream with `prev_kv` must be equal, revision for revision.
   Kitva implements `Txn`, `Range` and `Watch` as etcd defines them and does not match the shapes `kube-apiserver` sends today.
 - **A journal in memory with S3's conditional semantics**, `internal/journals/mem`, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
   Among the tests: a kill at every call to the journal, from the node's start through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
@@ -209,6 +209,41 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y86. `try` passing on an error of the kit's own for a journal's panic | `TestTestRemovesNothingAfterAJournalEndsTheGoroutineOfACheck`, `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
+
+- **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 30 breaks of TLS from files, `t1` to `t8`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r13`, and of `/metrics` and `/livez`, `m1` to `m9`, each fail a test under `-race`:
+
+| Mutant | The tests it fails |
+| --- | --- |
+| t1. The certificate loaded once at the start and never again | `TestRunFailsAHandshakeWhoseFilesCannotBeReadAndLogsItAtWarning`, `TestRunServesACertificateReplacedOnDiskAtTheNextHandshakeToAClientThatDialsAnIPAddress` |
+| t2. `Certificates` filled at the start beside `GetCertificate` | `TestRunFailsAHandshakeWhoseFilesCannotBeReadAndLogsItAtWarning`, `TestRunServesACertificateReplacedOnDiskAtTheNextHandshakeToAClientThatDialsAnIPAddress` |
+| t3. `-trusted-ca-file` given and no client certificate required | `TestRunWithTrustedCAFileRefusesAClientWithoutACertificateAndOneAnotherCASigned` |
+| t4. `ClientCAs` left empty | `TestRunFailsAHandshakeWhoseFilesCannotBeReadAndLogsItAtWarning`, `TestRunOverTLSServesAClientWhoseCertificateItsCASignedReadsWritesAndWatches`, `TestRunServesACertificateReplacedOnDiskAtTheNextHandshakeToAClientThatDialsAnIPAddress`, `TestRunWithTrustedCAFileRefusesAClientWithoutACertificateAndOneAnotherCASigned` |
+| t5. `-client-cert-auth` alone requiring no certificate | `TestRunWithClientCertAuthAloneRefusesAClientWithoutACertificateAndOneTheSystemDoesNotTrust` |
+| t6. `-cert-file` and `-key-file` alone serving plain text | `TestRunWithCertFileAndKeyFileAloneServesTLSToAClientWithoutACertificateAndRefusesPlainText` |
+| t7. A client certificate always required | `TestRunWithCertFileAndKeyFileAloneServesTLSToAClientWithoutACertificateAndRefusesPlainText` |
+| t8. `-client-cert-auth` alone trusting no root | `TestRunWithClientCertAuthAloneServesAClientWhoseCertificateTheSystemsRootsVerify` |
+| r1. The header on the first chunk and not the last | `TestALargeRangeStreamsInChunksUpToTheBound` |
+| r2. `count` as the number of keys sent | `TestAnEmptyRangeOrACountStreamsOneChunkWithTheHeader`, `TestTheSameAnswersAsEtcd` |
+| r3. `more` dropped | `TestTheSameAnswersAsEtcd` |
+| r4. Each chunk read afresh at the newest revision | `TestAStreamReadSlowlyIsTheStateAtItsStart` |
+| r5. An empty range answered with no chunk | `TestAnEmptyRangeOrACountStreamsOneChunkWithTheHeader`, `TestTheSameAnswersAsEtcd` |
+| r6. A pinned read's header carrying the pinned revision | `TestTheSameAnswersAsEtcd` |
+| r7. A custom sort served | `TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort`, `TestARangeStreamRefusesWhatEtcdRefuses` |
+| r8. `serving()` not asked | `TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader`, `TestTheSameAnswersAsEtcd` |
+| r9. The revision's check not asked | `TestTheSameAnswersAsEtcd` |
+| r10. A cut before a chunk's first key when that key alone is past the bound | `TestALargeRangeStreamsInChunksUpToTheBound` |
+| r11. Sort order none with a target other than the key served | `TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort` |
+| r12. A negative limit taken as a limit | `TestTheSameAnswersAsEtcd` |
+| r13. A negative revision answered as compacted | `TestTheSameAnswersAsEtcd` |
+| m1. `/livez` answering as `/readyz` | `TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter`, `TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes` |
+| m2. The gRPC metrics not registered | `TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade` |
+| m3. `kitva_writer` counting a standby as the writer | `TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter` |
+| m4. Stream calls not counted | `TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade` |
+| m5. `/livez` answering without reading the state | `TestLivezAnswersUnavailableWhenTheStateStaysLockedUntilTheRequestEnds` |
+| m6. `kitva_bucket_seconds` in milliseconds | `TestARequestIsTimedInSecondsIntoTheBucketsFromTheFirstBoundAboveItsTime` |
+| m7. `kitva_revision` and `kitva_keys` swapped | `TestTheNodesGaugesHoldTheNodesOwnValues` |
+| m8. `kitva_term` holding the log index | `TestTheNodesGaugesHoldTheNodesOwnValues` |
+| m9. `/livez` not waiting for the state's lock | `TestLivezWaitsForTheStateAndAnswersOKOnceItIsReleased` |
 
 ## Why
 
