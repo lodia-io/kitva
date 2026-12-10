@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the cluster that docs/recipes/vcluster.md leaves: the seconds to the next acknowledged write after a stop in
-# order and after a kill of the writer, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
+# order and after a kill of the writer, a ConfigMap written before each read back after it, that the stop handed the
+# lock over released, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -25,29 +26,36 @@ retry() {
   done
 }
 
-# The writer is the one Kitva pod that is ready; a standby serves nothing and is never ready.
-writer() { "${KITVA[@]}" get pods -l app=kitva -o jsonpath='{.items[?(@.status.containerStatuses[0].ready==true)].metadata.name}'; }
+# A pod that is being deleted is neither a writer nor one of the two that settle. The writer is the one Kitva pod that is
+# ready; a standby serves nothing and is never ready.
+listed() {
+  "${KITVA[@]}" get pods -l app=kitva \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\t"}{.metadata.deletionTimestamp}{"\t"}{.status.containerStatuses[0].ready}{"\n"}{end}'
+}
+writer() { listed | awk -F'\t' '$3 == "" && $4 == "true" { printf "%s%s", sep, $1; sep = " " }'; }
 one_writer() {
   case $(writer) in '' | *' '*) return 1 ;; esac
 }
-pods() {
-  "${KITVA[@]}" get pods -l app=kitva --field-selector status.phase=Running \
-    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}' | awk -F'\t' '$2 == "" { print $1 }'
-}
+pods() { listed | awk -F'\t' '$2 == "Running" && $3 == "" { print $1 }'; }
 metrics() { "${KITVA[@]}" get --raw "/api/v1/namespaces/tenant-a-kitva/pods/$1:9090/proxy/metrics"; }
 gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 requests() { metrics "$1" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \([0-9]*\)$/\1 \2/p'; }
 
 # Two pods run, one is the writer, and the other has opened the journal and read as far as the writer's log.
 settled() {
-  local running a b
-  running=$(pods)
-  set -- $running
-  [ "$#" -eq 2 ] || return 1
+  local names=() a b
+  read -r -a names <<< "$(pods | tr '\n' ' ')" || true
+  [ "${#names[@]}" -eq 2 ] || return 1
   one_writer || return 1
-  a=$(gauge "$1" kitva_log_index) && b=$(gauge "$2" kitva_log_index) || return 1
+  a=$(gauge "${names[0]}" kitva_log_index) && b=$(gauge "${names[1]}" kitva_log_index) || return 1
   [ -n "$a" ] && [ "$a" = "$b" ]
 }
+
+mark() {
+  "${VIRTUAL[@]}" delete configmap "$1" --ignore-not-found >/dev/null
+  "${VIRTUAL[@]}" create configmap "$1" --from-literal=value="$2" >/dev/null
+}
+kept() { [ "$("${VIRTUAL[@]}" --request-timeout=10s get configmap "$1" -o jsonpath='{.data.value}' 2>/dev/null)" = "$2" ] || fail "the ConfigMap $1, acknowledged before the $3, is missing or wrong after it"; }
 
 write() { "${VIRTUAL[@]}" --request-timeout=5s create configmap "check-$(now)" --from-literal=at=now >/dev/null 2>&1; }
 
@@ -75,15 +83,29 @@ retry 120 settled || fail "two Kitva pods, one of them the writer, did not settl
 "${KITVA[@]}" get deployment kitva
 "${KITVA[@]}" get pods -l app=kitva
 
+stop_value=stop-$(now)
+mark before-stop "$stop_value"
 old=$(writer)
 start=$(now)
-"${KITVA[@]}" delete pod "$old" --wait=true --timeout=120s >/dev/null
-gone=$(since "$start")
+"${KITVA[@]}" delete pod "$old" --wait=false >/dev/null
+{ "${KITVA[@]}" wait --for=delete pod/"$old" --timeout=120s >/dev/null && since "$start" > "$WORK/gone"; } &
+waiter=$!
 acked=$(acknowledged "$start")
-echo "stop in order: $old was gone after $gone s; the first write acknowledged after it came $acked s after the stop began"
+wait "$waiter" || fail "$old was not gone in 120 s"
+echo "stop in order: the first write acknowledged came $acked s after the delete was sent; $old was gone after $(cat "$WORK/gone") s"
 retry 120 settled || fail "the Kitva pods did not settle in 120 s after the stop"
-echo "stop in order: $(writer) is the writer"
+new=$(writer)
+[ "$new" != "$old" ] || fail "the writer after the stop is the pod that was stopped"
+taken=$("${KITVA[@]}" logs "$new" | grep -F 'msg="the lock is taken"') || fail "$new did not log that it took the lock"
+case $taken in
+  *' released=true'*) ;;
+  *) fail "$new took the lock after the stop only when it had run out, not released: $taken" ;;
+esac
+kept before-stop "$stop_value" "stop"
+echo "stop in order: $new took the lock that $old had released, and read back what was written before the stop"
 
+kill_value=kill-$(now)
+mark before-kill "$kill_value"
 old=$(writer)
 id=$("${KITVA[@]}" get pod "$old" -o jsonpath='{.status.containerStatuses[0].containerID}')
 docker exec "$NODE" crictl stop --timeout 0 "${id#containerd://}" >/dev/null
@@ -93,6 +115,9 @@ echo "kill: $old was killed; the first write acknowledged after it came $acked s
 retry 120 one_writer || fail "no Kitva pod became the writer in 120 s"
 echo "kill: $(writer) took over from $old"
 retry 120 settled || fail "the Kitva pods did not settle in 120 s after the kill"
+kept before-stop "$stop_value" "kill"
+kept before-kill "$kill_value" "kill"
+echo "kill: what was written before the stop and before the kill reads back"
 
 leader=$(writer)
 follower=$(pods | grep -vx "$leader")

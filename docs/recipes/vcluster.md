@@ -166,8 +166,12 @@ That ConfigMap is in Kitva's log, and the bucket holds the log.
 
 `hack/recipes/vcluster-check.sh` forwards the port again and measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
-- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva writes the lock as released, and the standby takes it at once;
+- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and the standby takes the released lock at once;
 - a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once it has seen the same renewal for the lock's whole validity, 6 s at the defaults ([the lock](../decisions/the-lock.md)).
+
+For the stop the check sends the delete without waiting for the pod, writes in a loop from that moment, and times the first acknowledged write, and the pod's disappearance apart from it.
+It fails unless the new writer's log says that it took a lock that was released, so that a standby which waited the lock out is not taken for a hand-over.
+Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
 Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
 The writer renews the lock every 2 s, one `replace` each.
