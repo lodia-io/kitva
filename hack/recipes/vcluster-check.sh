@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks the cluster that docs/recipes/vcluster.md leaves: that Kitva refuses a client without a certificate and answers
-# one with the client certificate, that the scratch holds keys and leases, the seconds to the next acknowledged write
+# Checks the cluster that docs/recipes/vcluster.md leaves: that Kitva and its scratch each refuse a client without a
+# certificate and one whose certificate another CA signed, and answer one with the client certificate, that the scratch
+# holds keys and leases and takes an Event made through the virtual cluster, the seconds to the next acknowledged write
 # after a stop in order and after a kill of the writer, a ConfigMap written before each read back after it, that the stop
 # handed the lock over released, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
 set -euo pipefail
@@ -105,8 +106,8 @@ unrestarted() {
 }
 
 # Exits 0 if the server on 127.0.0.1:$1, dialled as $2 and trusted by the CA file $3, sends its first bytes to a client
-# with the pair $4 and $5 (or none), 1 if it answers with a TLS alert, and 2 on anything else. gRPC's server enforces
-# ALPN, so the client offers h2.
+# with the pair $4 and $5 (or none), 1 if it answers with a TLS alert, and 2 on anything else, a connection that ends
+# during the handshake without an alert included. gRPC's server enforces ALPN, so the client offers h2.
 probe() {
   python3 - "$@" <<'PY'
 import socket, ssl, sys
@@ -125,6 +126,9 @@ try:
 except ssl.SSLCertVerificationError as err:
     print(err, file=sys.stderr)
     sys.exit(2)
+except (ssl.SSLEOFError, ssl.SSLZeroReturnError) as err:
+    print(f"the connection ended during the handshake without a TLS alert: {err}", file=sys.stderr)
+    sys.exit(2)
 except ssl.SSLError as err:
     print(err, file=sys.stderr)
     sys.exit(1)
@@ -132,6 +136,14 @@ except OSError as err:
     print(err, file=sys.stderr)
     sys.exit(2)
 PY
+}
+
+refused() {
+  local what=$1 status=0
+  shift
+  "${dial[@]}" "$@" 2>"$WORK/probe" || status=$?
+  [ "$status" -eq 1 ] || fail "$service did not refuse a client $what with a TLS alert (probe exit $status): $(cat "$WORK/probe")"
+  echo "$service refused a client $what: $(cat "$WORK/probe")"
 }
 
 acknowledged() {
@@ -143,7 +155,7 @@ acknowledged() {
   since "$1"
 }
 
-"${TENANT[@]}" get secret vc-tenant-a -o go-template='{{index .data "config" | base64decode}}' > tenant-a.kubeconfig
+(umask 077 && "${TENANT[@]}" get secret vc-tenant-a -o go-template='{{index .data "config" | base64decode}}' > tenant-a.kubeconfig)
 "${TENANT[@]}" port-forward svc/tenant-a 8443:443 >/dev/null &
 forward=$!
 etcd=
@@ -162,16 +174,19 @@ retry 120 settled || fail "two Kitva pods, one of them the writer, did not settl
 for file in ca.crt tls.crt tls.key; do
   "${TENANT[@]}" get secret kitva-client -o go-template="{{index .data \"$file\" | base64decode}}" > "$WORK/$file"
 done
-"${KITVA[@]}" port-forward svc/kitva "$ETCD_PORT":2379 >/dev/null &
-etcd=$!
-dial=(probe "$ETCD_PORT" kitva.tenant-a-kitva.svc "$WORK/ca.crt")
-retry 30 "${dial[@]}" "$WORK/tls.crt" "$WORK/tls.key" 2>"$WORK/probe" || fail "Kitva did not answer a client with the client certificate through its Service: $(cat "$WORK/probe")"
-refused=0
-"${dial[@]}" 2>"$WORK/probe" || refused=$?
-[ "$refused" -eq 1 ] || fail "Kitva did not end the handshake of a client without a certificate (probe exit $refused): $(cat "$WORK/probe")"
-echo "Kitva answers a client with the client certificate, and refuses one without: $(cat "$WORK/probe")"
-kill "$etcd"
-etcd=
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=other -days 1 -addext extendedKeyUsage=clientAuth -keyout "$WORK/other.key" -out "$WORK/other.crt" 2>"$WORK/probe" || fail "openssl made no certificate of another CA: $(cat "$WORK/probe")"
+for service in kitva kitva-scratch; do
+  "${KITVA[@]}" port-forward "svc/$service" "$ETCD_PORT":2379 >/dev/null &
+  etcd=$!
+  dial=(probe "$ETCD_PORT" "$service.tenant-a-kitva.svc" "$WORK/ca.crt")
+  retry 30 "${dial[@]}" "$WORK/tls.crt" "$WORK/tls.key" 2>"$WORK/probe" || fail "$service did not answer a client with the client certificate: $(cat "$WORK/probe")"
+  echo "$service answered a client with the client certificate"
+  refused "without a certificate"
+  refused "with a certificate that another CA signed" "$WORK/other.crt" "$WORK/other.key"
+  kill "$etcd"
+  wait "$etcd" || true
+  etcd=
+done
 
 scratch=$("${KITVA[@]}" get pods -l app=kitva-scratch -o jsonpath='{.items[0].metadata.name}')
 keys=$(gauge "$scratch" kitva_keys)
@@ -179,6 +194,22 @@ leases=$(gauge "$scratch" kitva_leases)
 echo "the scratch $scratch holds ${keys:-no} keys and ${leases:-no} leases"
 awk -v keys="$keys" 'BEGIN { exit !(keys > 0) }' || fail "the scratch holds no keys, so the overrides did not reach it"
 awk -v leases="$leases" 'BEGIN { exit !(leases > 0) }' || fail "the scratch holds no leases, so the overrides of the Events, the Leases and /apiServerPeerIPInfo did not reach it"
+"${VIRTUAL[@]}" create -f - >/dev/null <<'EVENT'
+apiVersion: v1
+kind: Event
+metadata:
+  generateName: kitva-check-
+  namespace: default
+involvedObject:
+  kind: Namespace
+  name: default
+reason: KitvaCheck
+message: written by hack/recipes/vcluster-check.sh to see that /events reaches the scratch
+type: Normal
+EVENT
+scratch_took_the_event() { awk -v now="$(gauge "$scratch" kitva_keys)" -v before="$keys" 'BEGIN { exit !(now > before) }'; }
+retry 10 scratch_took_the_event || fail "the scratch held $keys keys before an Event was made through the virtual cluster and held no more 10 s after, so /events does not reach it"
+echo "the scratch holds $(gauge "$scratch" kitva_keys) keys after an Event"
 
 stop_value=stop-$(now)
 mark before-stop "$stop_value"

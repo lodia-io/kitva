@@ -156,10 +156,11 @@ v1.37.3 was tried too, as `controlPlane.distro.k8s.version`: vCluster 0.38.0 sta
 ## The virtual cluster
 
 vCluster writes the virtual cluster's kubeconfig into the Secret `vc-tenant-a`, and its server is `https://localhost:8443`, which `kubectl port-forward` serves.
+The file holds the virtual cluster's credentials, and `kubectl port-forward` listens on the host's loopback addresses ([`--address`](https://github.com/kubernetes/kubectl/blob/v0.34.1/pkg/cmd/portforward/portforward.go#L118)), which every user of the host reaches, so the file is written under `umask 077`, as kind writes `vcluster.kubeconfig` with mode 600 ([`write.go:40`](https://github.com/kubernetes-sigs/kind/blob/v0.33.0/pkg/cluster/internal/kubeconfig/internal/kubeconfig/write.go#L40)).
 
 ```sh
 "${TENANT[@]}" wait --for=create secret/vc-tenant-a --timeout=120s
-"${TENANT[@]}" get secret vc-tenant-a -o go-template='{{index .data "config" | base64decode}}' > tenant-a.kubeconfig
+(umask 077 && "${TENANT[@]}" get secret vc-tenant-a -o go-template='{{index .data "config" | base64decode}}' > tenant-a.kubeconfig)
 VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 "${TENANT[@]}" port-forward svc/tenant-a 8443:443 >/dev/null &
 FORWARD=$!
@@ -175,8 +176,11 @@ That ConfigMap is in Kitva's log, and the bucket holds the log.
 ## What a stop and a kill cost
 
 `hack/recipes/vcluster-check.sh` forwards the port again.
-It fails unless a client that presents no certificate is refused by Kitva and one that presents the client certificate is served; it dials the Service `kitva` through a port-forward, with the CA and the client pair that it reads from the Secret `kitva-client`.
-It fails unless the scratch holds keys and leases, which it reads from the scratch's `/metrics`.
+It fails unless Kitva and its scratch each serve a client that presents the client certificate and refuse with a TLS alert a client that presents none and one that presents a self-signed certificate that the check makes, which the recipe's CA did not sign.
+A connection that ends during the handshake without an alert is neither a refusal nor a service, and fails the check.
+The check dials `kitva.tenant-a-kitva.svc` and `kitva-scratch.tenant-a-kitva.svc` through `kubectl port-forward svc/kitva` and `svc/kitva-scratch`, with the CA and the client pair that it reads from the Secret `kitva-client`.
+For a Service `kubectl port-forward` takes the pods that its selector names, ranks them with the ready ones first ([`attachablepodforobject.go`](https://github.com/kubernetes/kubectl/blob/v0.34.1/pkg/polymorphichelpers/attachablepodforobject.go#L51-L52), [`ActivePods`](https://github.com/kubernetes/kubectl/blob/v0.34.1/pkg/util/podutils/podutils.go#L133-L147)) and forwards to the first one, so the probe reaches one ready pod, which is the writer, and does not go through the Service's endpoints.
+It fails unless the scratch holds keys and leases, which it reads from the scratch's `/metrics`, and unless its keys grow within 10 s of an Event that the check makes through the virtual cluster, which is what tells a scratch that `/events` does not reach apart.
 Then it measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
 - a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and a standby takes the released lock at once;
@@ -198,7 +202,8 @@ In 180 s at rest the writer sent 89 requests, all `replace`, which are the renew
 The log took no `append`.
 At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $6.90 a month of 30 days and the standby's reads about $4.40.
 In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later; in 180 s at rest the writer sent 89 or 90 requests and the standby 716 or 718.
-So on the runner a stop in order handed over no sooner than a kill; where the time between the pod's end and the first write goes is not measured.
+So on the runner a stop in order was not reliably sooner than a kill: its first write came after 5.2 to 6.1 s and the kill's after 5.5 to 8.3 s.
+The first write after a stop came 1.7 to 2.5 s after the old pod was gone, and where that time goes is not measured.
 
 The workflow runs the check after this document, and it is run by hand as follows.
 
