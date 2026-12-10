@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +31,27 @@ func NewNode(cfg Config) *Node {
 
 // Serving says whether the node has taken the log and answers requests.
 func (n *Node) Serving() bool { return n.serving.Load() && n.Leads() }
+
+// Livez answers 200 once the state of the node can be read, and while node returns none yet; 503 when the state
+// stays locked until the request ends, as at a prober's timeout.
+func Livez(node func() *Node) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n := node(); n != nil {
+			read := make(chan struct{})
+			go func() {
+				n.Stats()
+				close(read)
+			}()
+			select {
+			case <-read:
+			case <-r.Context().Done():
+				http.Error(w, "the state cannot be read", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+}
 
 // Kill ends the node as a crash would: nothing is released, and what it was writing is left as it is.
 func (n *Node) Kill() { n.killOnce.Do(func() { close(n.kill) }) }

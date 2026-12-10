@@ -1,3 +1,5 @@
+//go:debug x509usefallbackroots=1
+
 package main
 
 import (
@@ -145,6 +147,22 @@ func refused(err error) bool {
 	return errors.As(err, &op) && op.Op == "remote error"
 }
 
+var systemRoots struct {
+	once sync.Once
+	ca   *authority
+}
+
+func trustedBySystem(t *testing.T) *authority {
+	t.Helper()
+	systemRoots.once.Do(func() {
+		systemRoots.ca = newAuthority(t, "system-ca")
+		roots := x509.NewCertPool()
+		roots.AddCert(systemRoots.ca.cert)
+		x509.SetFallbackRoots(roots)
+	})
+	return systemRoots.ca
+}
+
 func startTLS(t *testing.T, log *slog.Logger, args ...string) *running {
 	t.Helper()
 	r := startLogging(t, log, append([]string{"-memory"}, args...)...)
@@ -176,6 +194,24 @@ func TestRunOverTLSServesAClientWhoseCertificateItsCASignedReadsWritesAndWatches
 	}
 }
 
+func TestRunWithCertFileAndKeyFileAloneServesTLSToAClientWithoutACertificateAndRefusesPlainText(t *testing.T) {
+	p := newPKI(t)
+	r := startTLS(t, quiet, "-cert-file", p.certFile, "-key-file", p.keyFile)
+	if serial, err := handshake(r.listen, p.clientTLS()); err != nil || serial.Int64() != 100 {
+		t.Fatalf("a client without a certificate: serial %v, %v", serial, err)
+	}
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{r.listen}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := c.Put(ctx, "/registry/k", "v"); err == nil {
+		t.Error("a client in plain text wrote")
+	}
+}
+
 func TestRunWithTrustedCAFileRefusesAClientWithoutACertificateAndOneAnotherCASigned(t *testing.T) {
 	p := newPKI(t)
 	r := startTLS(t, quiet, "-cert-file", p.certFile, "-key-file", p.keyFile, "-trusted-ca-file", p.caFile)
@@ -198,6 +234,14 @@ func TestRunWithClientCertAuthAloneRefusesAClientWithoutACertificateAndOneTheSys
 	}
 	if _, err := handshake(r.listen, p.clientTLS(p.ca.client(t))); !refused(err) {
 		t.Errorf("a client whose certificate a CA outside the system's roots signed: %v, want a refusal", err)
+	}
+}
+
+func TestRunWithClientCertAuthAloneServesAClientWhoseCertificateTheSystemsRootsVerify(t *testing.T) {
+	p := newPKI(t)
+	r := startTLS(t, quiet, "-cert-file", p.certFile, "-key-file", p.keyFile, "-client-cert-auth")
+	if _, err := handshake(r.listen, p.clientTLS(trustedBySystem(t).client(t))); err != nil {
+		t.Errorf("a client whose certificate the system's roots verify: %v", err)
 	}
 }
 
@@ -270,6 +314,8 @@ func TestRunRefusesTLSFlagsItCannotServeAndNamesTheFlag(t *testing.T) {
 	garbage := filepath.Join(t.TempDir(), "garbage")
 	writeFile(t, garbage, []byte("not a PEM file"))
 	missing := filepath.Join(t.TempDir(), "missing")
+	unparsed := filepath.Join(t.TempDir(), "unparsed")
+	writeFile(t, unparsed, append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.ca.cert.Raw}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")})...))
 	for _, c := range []struct {
 		args []string
 		flag string
@@ -284,6 +330,7 @@ func TestRunRefusesTLSFlagsItCannotServeAndNamesTheFlag(t *testing.T) {
 		{[]string{"-cert-file", p.certFile, "-key-file", missing}, "-key-file"},
 		{[]string{"-cert-file", p.certFile, "-key-file", p.keyFile, "-trusted-ca-file", garbage}, "-trusted-ca-file"},
 		{[]string{"-cert-file", p.certFile, "-key-file", p.keyFile, "-trusted-ca-file", missing}, "-trusted-ca-file"},
+		{[]string{"-cert-file", p.certFile, "-key-file", p.keyFile, "-trusted-ca-file", unparsed}, "-trusted-ca-file"},
 	} {
 		err := start(t, append([]string{"-memory"}, c.args...)...).wait(t)
 		if err == nil || !strings.Contains(err.Error(), c.flag) {

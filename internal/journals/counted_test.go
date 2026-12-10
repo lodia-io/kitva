@@ -3,10 +3,13 @@ package journals
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -82,6 +85,38 @@ func TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures(t *testing.T) {
 			t.Errorf("%s: buckets %v, want %v", op, got, bounds)
 		}
 	}
+}
+
+type slow struct {
+	journal.Journal
+	took time.Duration
+}
+
+func (s slow) Get(ctx context.Context, key string) ([]byte, string, error) {
+	time.Sleep(s.took)
+	return s.Journal.Get(ctx, key)
+}
+
+func TestARequestIsTimedInSecondsIntoTheBucketsFromTheFirstBoundAboveItsTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		c := NewCounted()
+		c.Register(reg)
+		c.Journal = slow{Journal: mem.New(), took: 30 * time.Millisecond}
+		_, _, _ = c.Get(t.Context(), "k")
+		h := counts(t, reg, "kitva_bucket_seconds")["op=get"].GetHistogram()
+		if h.GetSampleCount() != 1 || h.GetSampleSum() != 0.03 {
+			t.Errorf("a get of 30 ms: %d requests in %v seconds", h.GetSampleCount(), h.GetSampleSum())
+		}
+		var got []string
+		for _, b := range h.GetBucket() {
+			got = append(got, fmt.Sprintf("%v:%d", b.GetUpperBound(), b.GetCumulativeCount()))
+		}
+		want := []string{"0.005:0", "0.01:0", "0.02:0", "0.05:1", "0.1:1", "0.2:1", "0.5:1", "1:1", "2:1", "5:1"}
+		if !slices.Equal(got, want) {
+			t.Errorf("buckets %v, want %v", got, want)
+		}
+	})
 }
 
 type failing struct {

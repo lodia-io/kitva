@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.etcd.io/etcd/client/pkg/v3/tlsutil"
 
 	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/internal/ledger"
@@ -227,13 +228,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	reg, grpcMetrics := newRegistry(&node, counted)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
-	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) {
-		if n := node.Load(); n != nil {
-			// Stats takes the read lock: a node wedged under it never answers, and the prober's timeout fails the probe.
-			n.Stats()
-		}
-		_, _ = io.WriteString(w, "ok")
-	})
+	mux.Handle("/livez", server.Livez(node.Load))
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if n := node.Load(); n != nil && n.Serving() {
 			return
@@ -330,14 +325,14 @@ func serverTLS(log *slog.Logger, certFile, keyFile, caFile string, clientCertAut
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
 	if caFile != "" {
-		raw, err := os.ReadFile(caFile)
+		pool, err := tlsutil.NewCertPool([]string{caFile})
 		if err != nil {
 			return nil, fmt.Errorf("-trusted-ca-file: %w", err)
 		}
-		cfg.ClientCAs = x509.NewCertPool()
-		if !cfg.ClientCAs.AppendCertsFromPEM(raw) {
+		if pool.Equal(x509.NewCertPool()) {
 			return nil, fmt.Errorf("-trusted-ca-file: no certificate in %s", caFile)
 		}
+		cfg.ClientCAs = pool
 	}
 	return cfg, nil
 }

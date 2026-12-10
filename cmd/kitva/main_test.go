@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -250,6 +251,23 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	r := start(t, "-journal", "file://"+t.TempDir()+"?prefix=t/")
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, r)
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{r.listen}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := c.GetStream(ctx, "/registry/", clientv3.WithPrefix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientv3.GetStreamToGetResponse(stream); err != nil {
+		t.Fatalf("a streamed range: %v", err)
+	}
+	if w := <-c.Watch(ctx, "/registry/", clientv3.WithPrefix(), clientv3.WithCreatedNotify()); !w.Created {
+		t.Fatalf("a watch: %v", w.Err())
+	}
 	families := r.families(t)
 	for _, name := range []string{
 		"go_goroutines", "process_resident_memory_bytes",
@@ -275,6 +293,18 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	if n, ok := counter(families["grpc_server_handled_total"], map[string]string{"grpc_method": "Txn", "grpc_code": "OK"}); !ok || n != 0 {
 		t.Errorf("grpc_server_handled_total for a call not made is %v, want 0", n)
 	}
+	rangeStream := map[string]string{"grpc_type": "server_stream", "grpc_service": "etcdserverpb.KV", "grpc_method": "RangeStream"}
+	if n, ok := counter(families["grpc_server_started_total"], rangeStream); !ok || n != 1 {
+		t.Errorf("grpc_server_started_total%v is %v, want 1", rangeStream, n)
+	}
+	rangeStream["grpc_code"] = "OK"
+	if n, ok := counter(families["grpc_server_handled_total"], rangeStream); !ok || n != 1 {
+		t.Errorf("grpc_server_handled_total%v is %v, want 1", rangeStream, n)
+	}
+	watch := map[string]string{"grpc_type": "bidi_stream", "grpc_service": "etcdserverpb.Watch", "grpc_method": "Watch"}
+	if n, ok := counter(families["grpc_server_started_total"], watch); !ok || n != 1 {
+		t.Errorf("grpc_server_started_total%v is %v, want 1", watch, n)
+	}
 	for _, m := range families["kitva_bucket_seconds"].GetMetric() {
 		op := m.GetLabel()[0].GetValue()
 		if h := m.GetHistogram(); op == "append" && (h.GetSampleCount() == 0 || h.GetSampleSum() <= 0) {
@@ -289,6 +319,57 @@ func gauge(t *testing.T, f map[string]*dto.MetricFamily, name string) float64 {
 		t.Fatalf("/metrics holds no single %s", name)
 	}
 	return f[name].GetMetric()[0].GetGauge().GetValue()
+}
+
+func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
+	r := start(t, "-journal", "file://"+t.TempDir()+"?prefix=t/")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{r.listen}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for range 2 {
+		if _, err := c.Grant(ctx, 600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c"} {
+		if _, err := c.Put(ctx, k, "value"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := c.Status(ctx, r.listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := c.Get(ctx, "\x00", clientv3.WithFromKey(), clientv3.WithCountOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := c.Leases(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{
+		"kitva_revision":   float64(st.Header.Revision),
+		"kitva_keys":       float64(keys.Count),
+		"kitva_live_bytes": float64(st.DbSize),
+		"kitva_leases":     float64(len(leases.Leases)),
+		"kitva_term":       float64(st.RaftTerm),
+		"kitva_log_index":  float64(st.RaftIndex),
+	}
+	if distinct := slices.Compact(slices.Sorted(maps.Values(want))); len(distinct) != len(want) {
+		t.Fatalf("the node's values %v are not all different, so a gauge that reports another's would pass", want)
+	}
+	f := r.families(t)
+	for name, v := range want {
+		if got := gauge(t, f, name); got != v {
+			t.Errorf("%s is %v, want %v", name, got, v)
+		}
+	}
 }
 
 func TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter(t *testing.T) {

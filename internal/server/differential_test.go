@@ -163,8 +163,8 @@ func TestTheSameAnswersAsEtcd(t *testing.T) {
 					{clientv3.WithPrefix()},
 					{clientv3.WithPrefix(), clientv3.WithLimit(3)},
 					{clientv3.WithPrefix(), clientv3.WithCountOnly()},
-					{clientv3.WithPrefix(), clientv3.WithKeysOnly()},
-					{clientv3.WithPrefix(), clientv3.WithRev(old)},
+					{clientv3.WithPrefix(), clientv3.WithKeysOnly(), clientv3.WithRev(-1)},
+					{clientv3.WithPrefix(), clientv3.WithRev(old), clientv3.WithLimit(-1)},
 					{clientv3.WithFromKey(), clientv3.WithLimit(4), clientv3.WithRev(old)},
 				}[r.IntN(6)]
 				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), prefix+"k", opts...) }
@@ -173,8 +173,8 @@ func TestTheSameAnswersAsEtcd(t *testing.T) {
 					{clientv3.WithPrefix()},
 					{clientv3.WithPrefix(), clientv3.WithLimit(3)},
 					{clientv3.WithPrefix(), clientv3.WithCountOnly()},
-					{clientv3.WithPrefix(), clientv3.WithKeysOnly(), clientv3.WithLimit(2)},
-					{clientv3.WithPrefix(), clientv3.WithRev(old)},
+					{clientv3.WithPrefix(), clientv3.WithKeysOnly(), clientv3.WithLimit(2), clientv3.WithRev(-1)},
+					{clientv3.WithPrefix(), clientv3.WithRev(old), clientv3.WithLimit(-1)},
 					{clientv3.WithFromKey(), clientv3.WithLimit(4), clientv3.WithRev(2 * old)},
 				}[r.IntN(6)]
 				do = func(c *clientv3.Client) (any, error) {

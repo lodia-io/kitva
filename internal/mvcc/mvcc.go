@@ -95,7 +95,7 @@ func (s *Store) Range(r *pb.RangeRequest, at int64) *pb.RangeResponse {
 		out.Count++
 		switch {
 		case r.CountOnly:
-		case r.Limit != 0 && int64(len(out.Kvs)) >= r.Limit:
+		case r.Limit > 0 && int64(len(out.Kvs)) >= r.Limit:
 			out.More = true
 		case r.KeysOnly:
 			out.Kvs = append(out.Kvs, &mvccpb.KeyValue{Key: kv.Key, CreateRevision: kv.CreateRevision, ModRevision: kv.ModRevision, Version: kv.Version})

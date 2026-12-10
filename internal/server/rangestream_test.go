@@ -189,6 +189,22 @@ func TestARangeStreamRefusesWhatEtcdRefuses(t *testing.T) {
 	}
 }
 
+func TestARangeStreamRefusesATargetOtherThanTheKeyWithNoOrderAsACustomSort(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	key, end := []byte("/a/"), []byte(clientv3.GetPrefixRangeEnd("/a/"))
+	for _, r := range []*pb.RangeRequest{
+		{Key: key, RangeEnd: end, SortTarget: pb.RangeRequest_VERSION},
+		{Key: key, RangeEnd: end, SortTarget: pb.RangeRequest_CREATE},
+		{Key: key, RangeEnd: end, SortTarget: pb.RangeRequest_MOD},
+		{Key: key, RangeEnd: end, SortTarget: pb.RangeRequest_VALUE, KeysOnly: true},
+	} {
+		if got := refusal(t, n.client, r); got != "Unimplemented RangeStream does not support custom sort orders" {
+			t.Errorf("%v: %s", r, got)
+		}
+	}
+}
+
 func TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader(t *testing.T) {
 	n := startNode(t, testBucket(t), "t/", nil)
 	n.waitServing(t)

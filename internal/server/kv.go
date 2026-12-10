@@ -29,10 +29,10 @@ func (k *kvServer) Range(_ context.Context, r *pb.RangeRequest) (*pb.RangeRespon
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if err := s.kv.CheckRev(r.Revision, s.visible); err != nil {
+	at := max(r.Revision, 0)
+	if err := s.kv.CheckRev(at, s.visible); err != nil {
 		return nil, err
 	}
-	at := r.Revision
 	if at == 0 {
 		at = s.visible
 	}
@@ -53,7 +53,9 @@ func (k *kvServer) RangeStream(r *pb.RangeRequest, g pb.KV_RangeStreamServer) er
 	if !order || !target {
 		return rpctypes.ErrGRPCInvalidSortOption
 	}
-	if r.SortOrder != pb.RangeRequest_NONE && (r.SortTarget != pb.RangeRequest_KEY || r.SortOrder != pb.RangeRequest_ASCEND) {
+	// etcd lets an order of none with another target through and answers it sorted by that target, wrongly past the
+	// first chunk; Kitva's Range never sorts.
+	if r.SortTarget != pb.RangeRequest_KEY || r.SortOrder == pb.RangeRequest_DESCEND {
 		return status.Error(codes.Unimplemented, "RangeStream does not support custom sort orders")
 	}
 	if r.MinModRevision != 0 || r.MaxModRevision != 0 || r.MinCreateRevision != 0 || r.MaxCreateRevision != 0 {
