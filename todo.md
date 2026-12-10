@@ -96,5 +96,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The vCluster recipe runs vCluster's default distro, Kubernetes v1.36.6, which pages its lists: on v1.37.3 vCluster 0.38.0's controller manager does not start ([vcluster#4286](https://github.com/loft-sh/vcluster/issues/4286)); 1.37 once a release carries the fix.
 - Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` image stays on GHCR; nothing removes old ones.
   Each carries the provenance build-push-action adds by default, which holds the build's whole GitHub event: a pull request's title and body, a push's commit messages and their authors' names and addresses.
-  Before the package is made public while the repository is private, those versions are deleted or the provenance is turned off.
+  GHCR also lists each platform's manifest and each attestation as a version without a tag ([build-push-action#894](https://github.com/docker/build-push-action/issues/894)).
+  Before the package is made public while the repository is private, every version is deleted, those without a tag too, or the package starts anew; turning the provenance off changes only the builds after it.
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
