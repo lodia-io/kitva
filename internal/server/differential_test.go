@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -11,6 +12,7 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/embed"
 	"google.golang.org/grpc/status"
@@ -63,11 +65,15 @@ func kvs(in []*mvccpb.KeyValue) string {
 
 func answer(resp any, err error) string {
 	if err != nil {
-		return "error: " + status.Convert(err).Message()
+		code := status.Code(err)
+		if known, ok := errors.AsType[rpctypes.EtcdError](err); ok {
+			code = known.Code()
+		}
+		return fmt.Sprintf("error: %v %s", code, status.Convert(err).Message())
 	}
 	switch r := resp.(type) {
 	case *clientv3.GetResponse:
-		return fmt.Sprintf("rev %d count %d more %v %s", r.Header.Revision, r.Count, r.More, kvs(r.Kvs))
+		return fmt.Sprintf("rev %d count %d more %v %s", r.Header.GetRevision(), r.Count, r.More, kvs(r.Kvs))
 	case *clientv3.PutResponse:
 		prev := ""
 		if r.PrevKv != nil {
@@ -152,7 +158,7 @@ func TestTheSameAnswersAsEtcd(t *testing.T) {
 				do = func(c *clientv3.Client) (any, error) {
 					return c.Delete(short(t), prefix+"k1", clientv3.WithRange(prefix+"k4"))
 				}
-			case pick < 70:
+			case pick < 62:
 				opts := [][]clientv3.OpOption{
 					{clientv3.WithPrefix()},
 					{clientv3.WithPrefix(), clientv3.WithLimit(3)},
@@ -162,6 +168,22 @@ func TestTheSameAnswersAsEtcd(t *testing.T) {
 					{clientv3.WithFromKey(), clientv3.WithLimit(4), clientv3.WithRev(old)},
 				}[r.IntN(6)]
 				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), prefix+"k", opts...) }
+			case pick < 70:
+				opts := [][]clientv3.OpOption{
+					{clientv3.WithPrefix()},
+					{clientv3.WithPrefix(), clientv3.WithLimit(3)},
+					{clientv3.WithPrefix(), clientv3.WithCountOnly()},
+					{clientv3.WithPrefix(), clientv3.WithKeysOnly(), clientv3.WithLimit(2)},
+					{clientv3.WithPrefix(), clientv3.WithRev(old)},
+					{clientv3.WithFromKey(), clientv3.WithLimit(4), clientv3.WithRev(2 * old)},
+				}[r.IntN(6)]
+				do = func(c *clientv3.Client) (any, error) {
+					stream, err := c.GetStream(short(t), prefix+"k", opts...)
+					if err != nil {
+						return nil, err
+					}
+					return clientv3.GetStreamToGetResponse(stream)
+				}
 			case pick < 85:
 				at := old * int64(r.IntN(2))
 				do = func(c *clientv3.Client) (any, error) { return c.Get(short(t), k, clientv3.WithRev(at)) }
