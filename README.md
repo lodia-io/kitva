@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no TLS, no followers and no `RangeStream`, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
+It has no followers and no `RangeStream`, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
 
 ## What it gives
 
@@ -74,8 +74,19 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
-`:2379` serves etcd's API; `:9090` serves `/metrics`, `/readyz` (200 while this process is the writer) and `POST /checkpoint`.
-Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`.
+`:2379` serves etcd's API; `:9090` serves `/metrics`, `/readyz` (200 while this process is the writer) and `POST /checkpoint`, in plain HTTP.
+Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
+
+etcd's flags serve its API over TLS, with etcd's meaning:
+
+| flag | what |
+|---|---|
+| `-cert-file`, `-key-file` | the server's certificate and key, read at the start, so that a file that cannot be read or parsed stops it, and again at every handshake, so that a pair replaced on disk is served from the next one without a restart; a handshake whose files cannot be read fails and is logged |
+| `-trusted-ca-file` | the CAs, read once at the start, one of which must have signed a client's certificate; a client without one is refused |
+| `-client-cert-auth` | a client must present a certificate that `-trusted-ca-file`, or else the system's roots, verify |
+
+Without `-cert-file` and `-key-file` the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start, where etcd would serve plain text.
+TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
 Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.
 

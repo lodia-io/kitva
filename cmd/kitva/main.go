@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -200,6 +202,10 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	quota := fs.Int64("quota-bytes", 0, "refuse puts once this many bytes of keys and values live; 0 for no limit")
 	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments")
 	ckptBytes := fs.Int("checkpoint-bytes", 64<<20, "or this many bytes and no fewer than the state has")
+	certFile := fs.String("cert-file", "", "serve the etcd API over TLS with this certificate, read again at every handshake; needs -key-file")
+	keyFile := fs.String("key-file", "", "the key of -cert-file, read again at every handshake")
+	caFile := fs.String("trusted-ca-file", "", "the CAs a client's certificate must be signed by, read once at the start; a client without one is refused")
+	clientCertAuth := fs.Bool("client-cert-auth", false, "refuse a client without a certificate that -trusted-ca-file, or else the system's roots, verify")
 	_ = fs.Parse(args)
 
 	var u *journals.URL
@@ -210,6 +216,10 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 			return err
 		}
 		counted = &journals.Counted{}
+	}
+	tlsConfig, err := serverTLS(log, *certFile, *keyFile, *caFile, *clientCertAuth)
+	if err != nil {
+		return err
 	}
 
 	var node atomic.Pointer[server.Node]
@@ -239,7 +249,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}()
 	defer adminServer.Close()
 
-	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes}
+	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig}
 	if !*memory {
 		var opened *journals.Opened
 		err := again(ctx, log, 0, func() error {
@@ -277,6 +287,66 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return n.Serve(ctx, lis)
+}
+
+// serverTLS is how the etcd API is served, from etcd's flags and with their meaning, or nil for plain text.
+// Certificates stays empty, since crypto/tls otherwise calls GetCertificate only for a client that sends a server
+// name, and one that dials an IP address sends none.
+func serverTLS(log *slog.Logger, certFile, keyFile, caFile string, clientCertAuth bool) (*tls.Config, error) {
+	switch {
+	case certFile == "" && keyFile == "" && caFile != "":
+		return nil, errors.New("-trusted-ca-file needs -cert-file and -key-file")
+	case certFile == "" && keyFile == "" && clientCertAuth:
+		return nil, errors.New("-client-cert-auth needs -cert-file and -key-file")
+	case certFile == "" && keyFile == "":
+		return nil, nil
+	case certFile == "":
+		return nil, errors.New("-key-file needs -cert-file")
+	case keyFile == "":
+		return nil, errors.New("-cert-file needs -key-file")
+	}
+	if _, err := loadPair(certFile, keyFile); err != nil {
+		return nil, err
+	}
+	cfg := &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := loadPair(certFile, keyFile)
+			if err != nil {
+				log.WarnContext(hello.Context(), "a handshake failed: its certificate cannot be read", "err", err)
+			}
+			return cert, err
+		},
+	}
+	if caFile != "" || clientCertAuth {
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	if caFile != "" {
+		raw, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("-trusted-ca-file: %w", err)
+		}
+		cfg.ClientCAs = x509.NewCertPool()
+		if !cfg.ClientCAs.AppendCertsFromPEM(raw) {
+			return nil, fmt.Errorf("-trusted-ca-file: no certificate in %s", caFile)
+		}
+	}
+	return cfg, nil
+}
+
+func loadPair(certFile, keyFile string) (*tls.Certificate, error) {
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return nil, fmt.Errorf("-cert-file: %w", err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("-key-file: %w", err)
+	}
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("-cert-file %s and -key-file %s: %w", certFile, keyFile, err)
+	}
+	return &cert, nil
 }
 
 // metrics writes what the process knows; srv is nil until the journal is open, and b is nil with -memory.

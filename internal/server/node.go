@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
 	"go.kitva.io/kitva/internal/ledger"
@@ -78,10 +79,14 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
 	}
 
-	g := grpc.NewServer(
-		grpc.MaxRecvMsgSize(16<<20),
+	opts := []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(16 << 20),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
-	)
+	}
+	if n.TLS != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(n.TLS)))
+	}
+	g := grpc.NewServer(opts...)
 	n.Register(g)
 	go func() { _ = g.Serve(lis) }()
 	n.serving.Store(true)

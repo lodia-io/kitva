@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"sync"
@@ -46,6 +47,8 @@ type Config struct {
 	// A checkpoint is written once the log after the last one has this many segments, or this many bytes and no
 	// fewer than the state has.
 	CheckpointSegments, CheckpointBytes int
+	// TLS, when not nil, is how the etcd API is served; nil serves it in plain text.
+	TLS *tls.Config
 }
 
 type entry struct {
