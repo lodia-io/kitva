@@ -2512,7 +2512,8 @@ func TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown(t *testing.T) {
 				}
 				return err
 			}
-			failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, client int) {
+			lose := lostAfterARead()
+			failed := runCheck(t, name, openRogue(mem.New(), func(r *rogue, _ int) {
 				r.onCreate = func(ctx context.Context, key string, data []byte) (string, error) {
 					if name == "create-race" && !r.missing(ctx, key) {
 						return "kept", nil
@@ -2527,7 +2528,7 @@ func TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown(t *testing.T) {
 					return once(r.Journal.Append(ctx, log, index, data), log, index, string(data))
 				}
 				if name == "replace-race" {
-					rowNamed(t, "two replaces under one tag both succeed").breaks(r, client)
+					lose(r)
 					replace := r.onReplace
 					r.onCreate = nil
 					r.onReplace = func(ctx context.Context, key string, data []byte, tag string) (string, error) {
@@ -2540,6 +2541,70 @@ func TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown(t *testing.T) {
 				t.Errorf("%s: %q after %d writes not known, want rules 9 and 12", name, failed, notKnown.Load())
 			}
 		})
+	}
+}
+
+// lostAfterARead breaks a journal as "two replaces under one tag both succeed" does, without its window of a
+// millisecond: a race whose writes are all settled by a read sees the loss only through a read of the lost bytes.
+// The first replace waits for a second under its tag, the second lands over the first once a read has returned
+// it, and every other replace waits for the second.
+func lostAfterARead() func(r *rogue) {
+	var (
+		mu                    sync.Mutex
+		key, first, landed    string
+		paired, read, done    = make(chan struct{}), make(chan struct{}), make(chan struct{})
+		sentSecond, readFirst bool
+	)
+	wait := func(ctx context.Context, c chan struct{}) error {
+		select {
+		case <-c:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return func(r *rogue) {
+		r.onGet = func(ctx context.Context, k string) ([]byte, string, error) {
+			data, tag, err := r.Journal.Get(ctx, k)
+			mu.Lock()
+			if err == nil && k == key && tag == landed && !readFirst {
+				readFirst = true
+				close(read)
+			}
+			mu.Unlock()
+			return data, tag, err
+		}
+		r.onReplace = func(ctx context.Context, k string, data []byte, tag string) (string, error) {
+			mu.Lock()
+			switch {
+			case first == "":
+				key, first = k, tag
+				mu.Unlock()
+				if err := wait(ctx, paired); err != nil {
+					return "", err
+				}
+				newTag, err := r.Journal.Replace(ctx, k, data, tag)
+				mu.Lock()
+				landed = newTag
+				mu.Unlock()
+				return newTag, err
+			case k == key && tag == first && !sentSecond:
+				sentSecond = true
+				close(paired)
+				mu.Unlock()
+				defer close(done)
+				if err := wait(ctx, read); err != nil {
+					return "", err
+				}
+				_, now, _ := r.Journal.Get(ctx, k)
+				return r.Journal.Replace(ctx, k, data, now)
+			}
+			mu.Unlock()
+			if err := wait(ctx, done); err != nil {
+				return "", err
+			}
+			return r.Journal.Replace(ctx, k, data, tag)
+		}
 	}
 }
 
