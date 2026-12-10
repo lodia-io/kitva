@@ -24,6 +24,8 @@ waitfor() {
   fail "gave up after $((SECONDS - start)) s waiting for: $*"
 }
 
+elapsed() { awk -v start="$1" -v now="$(date +%s.%N)" 'BEGIN { printf "%.1f", now - start }'; }
+
 metric() { curl -sf --max-time 10 "$1/metrics" | sed -n "s/^$2 //p"; }
 
 echo "== the node"
@@ -49,13 +51,18 @@ awk -v keys="$keys" 'BEGIN { exit !(keys > 0) }' || fail "the scratch holds no k
 awk -v leases="$leases" 'BEGIN { exit !(leases > 0) }' || fail "the scratch holds no leases, so the overrides of the Events and of the API server's records did not reach it"
 
 echo "== Kitva restarted in order"
-SECONDS=0
+began=$(date +%s.%N)
 docker restart k3s-kitva
 waitfor 60 curl -sf --max-time 5 "$JOURNAL/readyz"
-echo "Kitva was the writer again $SECONDS s after the restart began"
+echo "Kitva was the writer again $(elapsed "$began") s after the restart began"
+taken=$(docker logs --since "$(docker inspect -f '{{.State.StartedAt}}' k3s-kitva)" k3s-kitva 2>&1 | grep 'the lock is taken' || true)
+case $taken in
+  *" released=true"*) echo "the new start took the lock: $taken" ;;
+  *) fail "the new start did not take a released lock: ${taken:-no log line saying it took the lock}" ;;
+esac
 waitfor 120 "${Q[@]}" get --raw /readyz
 waitfor 120 "${Q[@]}" annotate deployment/check restarted=yes --overwrite
-echo "the cluster accepted a write $SECONDS s after the restart began"
+echo "the cluster accepted a write $(elapsed "$began") s after the restart began"
 [ "$("${K[@]}" get deployment check -o jsonpath='{.metadata.annotations.restarted}')" = yes ] || fail "the write was not read back"
 "${K[@]}" rollout status deployment/check --timeout=60s
 

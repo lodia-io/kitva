@@ -238,10 +238,10 @@ It checks that
 - the node is Ready;
 - a Deployment is created, rolled from `registry.k8s.io/pause:3.10` to `3.9` and has two revisions;
 - the scratch holds keys and leases;
-- Kitva restarts in order with `docker restart k3s-kitva`, takes the lock again, and the cluster answers and accepts a write after it;
+- Kitva restarts in order with `docker restart k3s-kitva`, the log of the new start says it took a lock that was released, and the cluster answers and accepts a write after it;
 - the journal's log took no more than 6 appends in the three minutes at rest; with the override of `/apiServerIPInfo` alone left out, it took 18 appends a minute (in Docker on a Mac on 2026-12-10, with TLS).
 
-It prints the seconds from the start of the restart to Kitva being the writer again, and to the cluster accepting a write.
+It prints the seconds, to a tenth, from the start of the restart to Kitva being the writer again, and to the cluster accepting a write.
 Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
 At rest the `replace` calls are the lock's renewals, and each `append` is a segment of the log.
 
