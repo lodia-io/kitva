@@ -162,6 +162,8 @@ Run on 2026-12-10 on Docker Desktop (arm64) with kind v0.33.0: after a stop in o
 After a kill it came 8.2 s later.
 In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 714, 357 `get` of the lock and 357 `read` of the log's next index.
 The log took no `append`.
+At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals cost about $7.00 a month and the standby's reads about $4.40.
+In CI on 2026-12-10, on amd64, the first write came 5.0 s after a stop in order and 6.0 s after a kill, and the requests at rest differed by at most one per call.
 
 The workflow runs the check after this document, and it is run by hand as follows.
 

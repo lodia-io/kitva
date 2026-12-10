@@ -175,6 +175,19 @@ curl -sf http://127.0.0.1:9090/metrics | grep -E '^kitva_(keys|revision) '
 curl -sf http://127.0.0.1:9091/metrics | grep -E '^kitva_(keys|leases) '
 ```
 
+## What the scratch saves
+
+Run on 2026-12-10 with k3s v1.37.3+k3s1 in Docker on a Mac: two clusters side by side, each on a bucket of its own, the lock at the defaults, ten minutes at rest after the node had been Ready for two.
+
+| | appends to the log a minute | renewals a minute |
+|---|---|---|
+| without the scratch | 158 | 30 |
+| with the scratch and the four overrides | 0.4 | 30 |
+
+On the host in CI, with the scratch, the log took 1 append in three minutes.
+Each append and each renewal is a conditional `PUT`, and S3 Standard charged $5.40 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
+So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s.
+
 ## The check
 
 [`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) runs on the cluster these blocks made, and each of its waits has a bound.
