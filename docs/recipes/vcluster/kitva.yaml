@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kitva
+  namespace: tenant-a-kitva
+spec:
+  replicas: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kitva
+  template:
+    metadata:
+      labels:
+        app: kitva
+    spec:
+      containers:
+        - name: kitva
+          image: kitva:dev
+          args:
+            - run
+            - -journal=s3://tenants?endpoint=http://bucket:9000&region=us-east-1&prefix=tenant-a/
+            - -cert-file=/pki/tls.crt
+            - -key-file=/pki/tls.key
+            - -trusted-ca-file=/pki/ca.crt
+            - -client-cert-auth
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: bucket
+                  key: access-key
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bucket
+                  key: secret-key
+          ports:
+            - name: etcd
+              containerPort: 2379
+            - name: admin
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 1
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: admin
+            periodSeconds: 5
+          volumeMounts:
+            - name: pki
+              mountPath: /pki
+              readOnly: true
+      volumes:
+        - name: pki
+          secret:
+            secretName: kitva-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kitva
+  namespace: tenant-a-kitva
+spec:
+  selector:
+    app: kitva
+  ports:
+    - name: etcd
+      port: 2379
+      targetPort: etcd

@@ -1,0 +1,49 @@
+name: recipe-k3s
+
+on:
+  schedule:
+    - cron: "40 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/recipe-k3s.yml
+      - docs/recipes/k3s.md
+      - docs/recipes/k3s/**
+      - hack/recipes/k3s-check.sh
+      - hack/recipes/run.sh
+
+permissions:
+  contents: read
+
+jobs:
+  k3s:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: hack/recipes/run.sh docs/recipes/k3s.md
+        timeout-minutes: 15
+      - run: hack/recipes/k3s-check.sh
+        timeout-minutes: 10
+      - if: failure()
+        run: |
+          mkdir "$RUNNER_TEMP/logs"
+          sudo journalctl -u k3s --no-pager > "$RUNNER_TEMP/logs/k3s.log" || true
+          for name in k3s-bucket k3s-kitva k3s-kitva-scratch; do
+            docker logs "$name" > "$RUNNER_TEMP/logs/$name.log" 2>&1 || true
+          done
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k3s-recipe-logs
+          path: ${{ runner.temp }}/logs
+      - if: always()
+        run: |
+          if [ -x /usr/local/bin/k3s-uninstall.sh ]; then /usr/local/bin/k3s-uninstall.sh; fi
+          docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
+          docker volume rm -f k3s-bucket

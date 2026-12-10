@@ -79,7 +79,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The kit cannot remove a write, cancelled or answered not known, that lands after it has ended.
 - A check of the kit that finds something after a write whose answer was not known ends with `error` and no verdict, and the provider runs the kit again.
   A model of every check's calls that ends a write not known at the read that settles it, as `create-race`, `append-race` and `replace-race` have, would give one.
-- `TestTheRacesOfSettledWritesKeepTheirRuleAfterAWriteNotKnown/replace-race` failed in two of the eighteen CI runs that ran it, `8fed1a5` through `88776f0`, "[] after 541 writes not known, want rules 9 and 12" and the same after 536: the broken journal it runs, which lets two replaces under one tag both succeed, shows it only when both land within one millisecond.
 
 ## The example provider
 
@@ -89,3 +88,17 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
 - On the CI runner a write of the lock through it took up to about 300 ms, half the test lock's TTL, so its job runs the server suite with the lock's times scaled by 4; what of that is the sync on Linux, the runner's two cores or `modernc.org/sqlite` under the race detector is not measured apart.
 - Two `journal-sqlite` processes started at the same instant on a new file: one stops with `SQLITE_BUSY` at its open, when it switches to WAL; started one after the other, both serve.
+
+## Recipes
+
+- The recipes build and load `kitva:dev`, since the image is private; at the first release they name `ghcr.io/lodia-io/kitva:<version>`.
+  Nothing pushes a version's tag yet, and the package is made public by hand in its settings.
+- The vCluster recipe runs vCluster's default distro, Kubernetes v1.36.6, which pages its lists: on v1.37.3 vCluster 0.38.0's controller manager does not start ([vcluster#4286](https://github.com/loft-sh/vcluster/issues/4286)); 1.37 once a release carries the fix.
+- Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` image stays on GHCR; nothing removes old ones.
+  Each carries the provenance build-push-action adds by default, which holds the build's whole GitHub event: a pull request's title and body, a push's commit messages and their authors' names and addresses.
+  GHCR also lists each platform's manifest and each attestation as a version without a tag ([build-push-action#894](https://github.com/docker/build-push-action/issues/894)).
+  Before the package is made public while the repository is private, every version is deleted, those without a tag too, or the package starts anew; turning the provenance off changes only the builds after it.
+- In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
+- After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
+  Whether the scratch should answer such a write by granting the lease again is open.
+- In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.

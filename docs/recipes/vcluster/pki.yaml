@@ -1,0 +1,65 @@
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: kitva-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kitva-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: kitva-ca
+  duration: 87600h
+  secretName: kitva-ca
+  issuerRef:
+    name: kitva-selfsigned
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: kitva-ca
+spec:
+  ca:
+    secretName: kitva-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kitva-server
+  namespace: tenant-a-kitva
+spec:
+  secretName: kitva-server
+  dnsNames:
+    - kitva.tenant-a-kitva.svc
+    - kitva-scratch.tenant-a-kitva.svc
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  issuerRef:
+    name: kitva-ca
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: kitva-client
+  namespace: tenant-a
+spec:
+  secretName: kitva-client
+  commonName: kube-apiserver
+  usages:
+    - digital signature
+    - key encipherment
+    - client auth
+  issuerRef:
+    name: kitva-ca
+    kind: ClusterIssuer
+    group: cert-manager.io

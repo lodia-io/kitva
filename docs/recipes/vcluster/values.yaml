@@ -1,0 +1,25 @@
+controlPlane:
+  distro:
+    k8s:
+      apiServer:
+        extraArgs:
+          - --etcd-servers-overrides=/events#https://kitva-scratch.tenant-a-kitva.svc:2379,coordination.k8s.io/leases#https://kitva-scratch.tenant-a-kitva.svc:2379,/apiServerPeerIPInfo#https://kitva-scratch.tenant-a-kitva.svc:2379
+  backingStore:
+    etcd:
+      external:
+        enabled: true
+        endpoint: kitva.tenant-a-kitva.svc:2379
+        tls:
+          caFile: /kitva-pki/ca.crt
+          certFile: /kitva-pki/tls.crt
+          keyFile: /kitva-pki/tls.key
+  statefulSet:
+    persistence:
+      addVolumes:
+        - name: kitva-pki
+          secret:
+            secretName: kitva-client
+      addVolumeMounts:
+        - name: kitva-pki
+          mountPath: /kitva-pki
+          readOnly: true
