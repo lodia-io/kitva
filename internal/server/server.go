@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
@@ -49,6 +50,8 @@ type Config struct {
 	CheckpointSegments, CheckpointBytes int
 	// TLS, when not nil, is how the etcd API is served; nil serves it in plain text.
 	TLS *tls.Config
+	// GRPCMetrics, when not nil, counts every call the node serves.
+	GRPCMetrics *grpcprom.ServerMetrics
 }
 
 type entry struct {

@@ -81,7 +81,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   The identity must name everything that decides where the data lives, a database and its table, a bucket and the provider's own prefix, and stay the same across restarts with the same settings; one kept in the data is joined with the settings that select it, since a copy of the data carries it too.
   `Serve` takes a function that returns a journal and its store's identity together and calls it once per call, so the store it checks is the store it runs on.
 - **`kitva run` waits for its journal.**
-  It serves `/metrics` and `/readyz` first, then opens the journal, probes it and starts the node, and stays unready and tries again while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
+  It serves `/metrics`, `/livez` and `/readyz` first, then opens the journal, probes it and starts the node, and stays unready and tries again while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
   The pause between tries starts at 100 ms and doubles up to 2 s.
   It exits on a journal that breaks a rule of the contract (`ledger.ErrBrokenRule`), on a prefix whose `root` cannot be read as a root (`ledger.ErrRoot`), on a provider that does not serve `kitva.journal.v1` (`remote.ErrUnimplemented`), on a provider whose `Info` names no store (`remote.ErrNoStore`) and, before it serves anything, on a URL that is refused; no wait mends them.
   `kitva fork` and `kitva journal test` open their journals in three tries.
@@ -182,7 +182,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A journal built into Kitva also needs a case in `journals.Open` and a row in its table of parameters; a provider needs neither.
   [`examples/journal-sqlite`](../../examples/journal-sqlite/README.md) is such a provider, on one SQLite file, a module of its own that imports only `journal`, `journal/remote` and `journal/journaltest`; the CI job `example` runs its tests, `kitva journal test` on two of its processes, a restart of it under `kitva run`, and the server's suite on its socket.
 - **A start costs 27 requests of the probe**, and more where an answer is not known.
-- **The metrics keep their names**: `journals.Counted` wraps any journal and counts each call by kind, `append`, `read` and `trim` among them, as `kitva_bucket_requests_total`, `kitva_bucket_seconds_bucket` and `kitva_bucket_failed_total`.
+- **The metrics keep their names**: `journals.Counted` wraps any journal and counts each call by kind, `append`, `read` and `trim` among them, in `client_golang` vectors it registers on the process's registry: `kitva_bucket_requests_total`, the histogram `kitva_bucket_seconds` (`_bucket`, `_sum` and `_count`) and `kitva_bucket_failed_total`.
   A `Get` or a `Read` that finds nothing is counted as a request and not as a failure: not found is an answer, and a standby's poll reads an absent index every time.
 - **The provider's name and version are logged once**, when the journal is open; its store's identity is not logged and nothing of it is in `/metrics`.
 - **Rule 10 and rule 2 rest on the journal's own tests**: the kit and the probe cannot cause a store's faults or a crash.

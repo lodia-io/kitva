@@ -19,6 +19,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
 
@@ -123,8 +126,10 @@ func (r *running) wait(t *testing.T) error {
 	}
 }
 
-func (r *running) ready() int {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+r.admin+"/readyz", nil)
+func (r *running) ready() int { return r.status("/readyz") }
+
+func (r *running) status(path string) int {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+r.admin+path, nil)
 	if err != nil {
 		return 0
 	}
@@ -148,6 +153,16 @@ func (r *running) body(path string) string {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return string(raw)
+}
+
+func (r *running) families(t *testing.T) map[string]*dto.MetricFamily {
+	t.Helper()
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(r.body("/metrics")))
+	if err != nil {
+		t.Fatalf("/metrics does not parse: %v", err)
+	}
+	return families
 }
 
 func (r *running) returned() (bool, error) {
@@ -202,6 +217,9 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 0\n") || !strings.Contains(m, `kitva_bucket_requests_total{op="get"} 0`) {
 		t.Errorf("/metrics while the provider is missing:\n%s", m)
 	}
+	if got := r.status("/livez"); got != http.StatusOK {
+		t.Fatalf("/livez answered %d while the journal is not open", got)
+	}
 	provide(t, socket, mem.New())
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, r)
@@ -210,6 +228,87 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	}
 	if err := r.stop(t); err != nil {
 		t.Errorf("run: %v", err)
+	}
+}
+
+func counter(f *dto.MetricFamily, labels map[string]string) (float64, bool) {
+	for _, m := range f.GetMetric() {
+		matched := 0
+		for _, l := range m.GetLabel() {
+			if labels[l.GetName()] == l.GetValue() {
+				matched++
+			}
+		}
+		if matched == len(labels) {
+			return m.GetCounter().GetValue(), true
+		}
+	}
+	return 0, false
+}
+
+func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testing.T) {
+	r := start(t, "-journal", "file://"+t.TempDir()+"?prefix=t/")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	writeThroughTheEtcdAPI(t, r)
+	families := r.families(t)
+	for _, name := range []string{
+		"go_goroutines", "process_resident_memory_bytes",
+		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
+		"kitva_bucket_requests_total", "kitva_bucket_seconds", "kitva_bucket_failed_total",
+		"grpc_server_started_total", "grpc_server_handled_total",
+	} {
+		if families[name] == nil {
+			t.Errorf("/metrics holds no %s", name)
+		}
+	}
+	if families["kitva_resident_kib"] != nil {
+		t.Error("/metrics still holds kitva_resident_kib")
+	}
+	if families["grpc_server_handling_seconds"] != nil {
+		t.Error("/metrics holds gRPC handling times, which etcd keeps for --metrics=extensive")
+	}
+	for _, method := range []string{"Put", "Range"} {
+		if n, ok := counter(families["grpc_server_handled_total"], map[string]string{"grpc_method": method, "grpc_code": "OK"}); !ok || n != 1 {
+			t.Errorf("grpc_server_handled_total{grpc_method=%q,grpc_code=\"OK\"} is %v, want 1", method, n)
+		}
+	}
+	if n, ok := counter(families["grpc_server_handled_total"], map[string]string{"grpc_method": "Txn", "grpc_code": "OK"}); !ok || n != 0 {
+		t.Errorf("grpc_server_handled_total for a call not made is %v, want 0", n)
+	}
+	for _, m := range families["kitva_bucket_seconds"].GetMetric() {
+		op := m.GetLabel()[0].GetValue()
+		if h := m.GetHistogram(); op == "append" && (h.GetSampleCount() == 0 || h.GetSampleSum() <= 0) {
+			t.Errorf("kitva_bucket_seconds for append has %d requests and %v seconds", h.GetSampleCount(), h.GetSampleSum())
+		}
+	}
+}
+
+func gauge(t *testing.T, f map[string]*dto.MetricFamily, name string) float64 {
+	t.Helper()
+	if f[name] == nil || len(f[name].GetMetric()) != 1 {
+		t.Fatalf("/metrics holds no single %s", name)
+	}
+	return f[name].GetMetric()[0].GetGauge().GetValue()
+}
+
+func TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter(t *testing.T) {
+	where := "file://" + t.TempDir() + "?prefix=t/"
+	held := []string{"-journal", where, "-lock-ttl", "10s", "-lock-renew", "1s"}
+	first := start(t, held...)
+	eventually(t, "a ready /readyz", first, func() bool { return first.ready() == http.StatusOK })
+	standby := start(t, held...)
+	eventually(t, "a standby that reads its state", standby, func() bool { return standby.families(t)["kitva_revision"] != nil })
+	if got := standby.status("/livez"); got != http.StatusOK {
+		t.Errorf("/livez of a standby answered %d", got)
+	}
+	if got := standby.ready(); got != http.StatusServiceUnavailable {
+		t.Errorf("/readyz of a standby answered %d", got)
+	}
+	if got := gauge(t, standby.families(t), "kitva_writer"); got != 0 {
+		t.Errorf("kitva_writer of a standby is %v", got)
+	}
+	if got := gauge(t, first.families(t), "kitva_writer"); got != 1 {
+		t.Errorf("kitva_writer of the writer is %v", got)
 	}
 }
 

@@ -4,15 +4,45 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/journal"
 )
 
+func counts(t *testing.T, reg *prometheus.Registry, name string) map[string]*dto.Metric {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]*dto.Metric{}
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			var key []string
+			for _, l := range m.GetLabel() {
+				key = append(key, l.GetName()+"="+l.GetValue())
+			}
+			out[strings.Join(key, ",")] = m
+		}
+	}
+	return out
+}
+
 func TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures(t *testing.T) {
 	ctx := context.Background()
-	c := &Counted{Journal: mem.New()}
+	reg := prometheus.NewRegistry()
+	c := NewCounted()
+	c.Register(reg)
+	c.Journal = mem.New()
 	for range 3 {
 		if _, _, err := c.Get(ctx, "k"); !errors.Is(err, journal.ErrNotFound) {
 			t.Fatalf("get: %v", err)
@@ -21,20 +51,35 @@ func TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures(t *testing.T) {
 			t.Fatalf("read: %v", err)
 		}
 	}
-	if c.Gets.Load() != 3 || c.Reads.Load() != 3 {
-		t.Errorf("%d gets and %d reads, want 3 and 3", c.Gets.Load(), c.Reads.Load())
+	requests := counts(t, reg, "kitva_bucket_requests_total")
+	for _, op := range []string{"get", "create", "replace", "list", "delete", "append", "read", "trim"} {
+		want := 0.0
+		if op == "get" || op == "read" {
+			want = 3
+		}
+		m := requests["op="+op]
+		if m == nil || m.GetCounter().GetValue() != want {
+			t.Errorf("%s: %v requests, want %v", op, m, want)
+		}
 	}
-	if got := c.Failed(); len(got) != 0 {
+	if got := counts(t, reg, "kitva_bucket_failed_total"); len(got) != 0 {
 		t.Errorf("failed: %v, want none", got)
 	}
-	times := c.Times()
-	for _, op := range []string{"get", "read"} {
-		var n int64
-		for _, k := range times[op] {
-			n += k
+	for op, m := range counts(t, reg, "kitva_bucket_seconds") {
+		h := m.GetHistogram()
+		want := uint64(0)
+		if op == "op=get" || op == "op=read" {
+			want = 3
 		}
-		if n != 3 {
-			t.Errorf("%d %ss timed, want 3", n, op)
+		if h.GetSampleCount() != want {
+			t.Errorf("%s: %d requests timed, want %d", op, h.GetSampleCount(), want)
+		}
+		var got []float64
+		for _, b := range h.GetBucket() {
+			got = append(got, b.GetUpperBound())
+		}
+		if !slices.Equal(got, bounds) {
+			t.Errorf("%s: buckets %v, want %v", op, got, bounds)
 		}
 	}
 }
@@ -49,7 +94,10 @@ func (f failing) Read(context.Context, string, uint64) ([]byte, error) { return 
 
 func TestRefusalsAndAnswersNotKnownAreStillCountedAsFailures(t *testing.T) {
 	ctx := context.Background()
-	c := &Counted{Journal: mem.New()}
+	reg := prometheus.NewRegistry()
+	c := NewCounted()
+	c.Register(reg)
+	c.Journal = mem.New()
 	if _, err := c.Create(ctx, "k", []byte("v")); err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +117,12 @@ func TestRefusalsAndAnswersNotKnownAreStillCountedAsFailures(t *testing.T) {
 	if _, err := c.Read(ctx, "l/", 1); err == nil {
 		t.Fatal("read answered nil")
 	}
-	want := map[[2]string]int64{{"create", "412"}: 1, {"append", "412"}: 1, {"get", "transport"}: 1, {"read", "transport"}: 1}
-	if got := c.Failed(); !maps.Equal(got, want) {
+	want := map[string]float64{"op=create,status=412": 1, "op=append,status=412": 1, "op=get,status=transport": 1, "op=read,status=transport": 1}
+	got := map[string]float64{}
+	for k, m := range counts(t, reg, "kitva_bucket_failed_total") {
+		got[k] = m.GetCounter().GetValue()
+	}
+	if !maps.Equal(got, want) {
 		t.Errorf("failed: %v, want %v", got, want)
 	}
 }

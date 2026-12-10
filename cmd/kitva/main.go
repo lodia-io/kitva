@@ -18,11 +18,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/internal/ledger"
@@ -194,7 +195,7 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
-	admin := fs.String("admin", ":9090", "where /metrics, /readyz and /checkpoint are served")
+	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz and /checkpoint are served")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long the lock stays valid after a renewal")
@@ -215,7 +216,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		if u, err = journals.Parse(*where); err != nil {
 			return err
 		}
-		counted = &journals.Counted{}
+		counted = journals.NewCounted()
 	}
 	tlsConfig, err := serverTLS(log, *certFile, *keyFile, *caFile, *clientCertAuth)
 	if err != nil {
@@ -223,8 +224,16 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}
 
 	var node atomic.Pointer[server.Node]
+	reg, grpcMetrics := newRegistry(&node, counted)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) { metrics(w, node.Load(), counted) })
+	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) {
+		if n := node.Load(); n != nil {
+			// Stats takes the read lock: a node wedged under it never answers, and the prober's timeout fails the probe.
+			n.Stats()
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if n := node.Load(); n != nil && n.Serving() {
 			return
@@ -249,7 +258,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}()
 	defer adminServer.Close()
 
-	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig}
+	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
 	if !*memory {
 		var opened *journals.Opened
 		err := again(ctx, log, 0, func() error {
@@ -347,49 +356,4 @@ func loadPair(certFile, keyFile string) (*tls.Certificate, error) {
 		return nil, fmt.Errorf("-cert-file %s and -key-file %s: %w", certFile, keyFile, err)
 	}
 	return &cert, nil
-}
-
-// metrics writes what the process knows; srv is nil until the journal is open, and b is nil with -memory.
-func metrics(w http.ResponseWriter, srv *server.Node, b *journals.Counted) {
-	if srv == nil {
-		fmt.Fprint(w, "kitva_writer 0\n")
-	} else {
-		rev, keys, live, leases := srv.Stats()
-		role := 0
-		if srv.Serving() {
-			role = 1
-		}
-		fmt.Fprintf(w, "kitva_writer %d\nkitva_revision %d\nkitva_keys %d\nkitva_live_bytes %d\nkitva_leases %d\nkitva_checkpoints_total %d\n",
-			role, rev, keys, live, leases, srv.Checkpoints.Load())
-		if srv.Ledger != nil {
-			fmt.Fprintf(w, "kitva_log_index %d\nkitva_term %d\n", srv.Ledger.Loaded(), srv.Ledger.Term())
-		}
-	}
-	if b != nil {
-		for op, n := range map[string]int64{"get": b.Gets.Load(), "create": b.Creates.Load(), "replace": b.Replaces.Load(), "list": b.Lists.Load(), "delete": b.Deletes.Load(),
-			"append": b.Appends.Load(), "read": b.Reads.Load(), "trim": b.Trims.Load()} {
-			fmt.Fprintf(w, "kitva_bucket_requests_total{op=%q} %d\n", op, n)
-		}
-		for op, counts := range b.Times() {
-			var sum int64
-			for i, n := range counts {
-				sum += n
-				le := "+Inf"
-				if i < len(journals.Bounds) {
-					le = strconv.FormatFloat(journals.Bounds[i], 'g', -1, 64)
-				}
-				fmt.Fprintf(w, "kitva_bucket_seconds_bucket{op=%q,le=%q} %d\n", op, le, sum)
-			}
-		}
-		for k, n := range b.Failed() {
-			fmt.Fprintf(w, "kitva_bucket_failed_total{op=%q,status=%q} %d\n", k[0], k[1], n)
-		}
-	}
-	if raw, err := os.ReadFile("/proc/self/status"); err == nil {
-		for line := range strings.SplitSeq(string(raw), "\n") {
-			if f := strings.Fields(line); len(f) == 3 && f[0] == "VmRSS:" {
-				fmt.Fprintf(w, "kitva_resident_kib %s\n", f[1])
-			}
-		}
-	}
 }

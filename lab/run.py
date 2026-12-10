@@ -114,11 +114,11 @@ def must(what, timeout, name, step=0.2):
 
 
 def metrics(site):
-    """The ledger's own metrics, as {name{labels}: value}."""
+    """The ledger's own metrics and its resident memory, as {name{labels}: value}."""
     with urllib.request.urlopen(f"http://127.0.0.1:{port(site, 1)}/metrics", timeout=2) as response:
         out = {}
         for line in response.read().decode().splitlines():
-            if line.startswith("kitva_"):
+            if line.startswith(("kitva_", "process_resident_memory_bytes ")):
                 name, _, value = line.rpartition(" ")
                 out[name] = float(value)
         return out
@@ -645,13 +645,13 @@ def cold(label):
             total = time.time() - start
             got = rev("b")
             mb = metrics("b")
-            runs.append({"after": after, "leads after, s": round(total, 2), "revision": got, "resident MiB": round(mb.get("kitva_resident_kib", 0) / 1024),
+            runs.append({"after": after, "leads after, s": round(total, 2), "revision": got, "resident MiB": round(mb.get("process_resident_memory_bytes", 0) / 2**20),
                          "bucket requests": {k: v for k, v in bucket_ops("b").items() if v}})
             sh("docker", "stop", "-t", "20", "sl-b-ledger")
             ll("site-kill", "b")
         rows.append({
             "entries written": entries, "value bytes": size, "a checkpoint after them": checkpoint, "the fill": fill,
-            "revision": at, "keys and values that live, MiB": round(m.get("kitva_live_bytes", 0) / 2**20, 1), "the first site's resident MiB": round(m.get("kitva_resident_kib", 0) / 1024),
+            "revision": at, "keys and values that live, MiB": round(m.get("kitva_live_bytes", 0) / 2**20, 1), "the first site's resident MiB": round(m.get("process_resident_memory_bytes", 0) / 2**20),
             "bucket": bucket_summary(prefix), "starts": runs,
         })
         print(json.dumps(rows[-1]), flush=True)
@@ -727,7 +727,7 @@ def soak(label):
         "bucket requests by time, cumulative": by("kitva_bucket_seconds_bucket"),
         "bucket requests that failed": by("kitva_bucket_failed_total"),
         "ledger log": ledger_log("a", r"WARN|ERROR|fenced|stopped|superseded"),
-        "resident, KiB": last.get("kitva_resident_kib"),
+        "resident, KiB": round(last["process_resident_memory_bytes"] / 1024) if "process_resident_memory_bytes" in last else None,
     })
 
 

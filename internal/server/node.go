@@ -86,8 +86,14 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	if n.TLS != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(n.TLS)))
 	}
+	if m := n.GRPCMetrics; m != nil {
+		opts = append(opts, grpc.ChainUnaryInterceptor(m.UnaryServerInterceptor()), grpc.ChainStreamInterceptor(m.StreamServerInterceptor()))
+	}
 	g := grpc.NewServer(opts...)
 	n.Register(g)
+	if m := n.GRPCMetrics; m != nil {
+		m.InitializeMetrics(g)
+	}
 	go func() { _ = g.Serve(lis) }()
 	n.serving.Store(true)
 
