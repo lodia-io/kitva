@@ -43,7 +43,7 @@ jobs:
           K=(kubectl --kubeconfig vcluster.kubeconfig)
           "${K[@]}" get pods --all-namespaces --output wide > recipe-logs/pods.txt || true
           "${K[@]}" get events --all-namespaces --sort-by=.lastTimestamp > recipe-logs/events.txt || true
-          for ns in tenant-a cert-manager; do
+          for ns in tenant-a tenant-a-kitva cert-manager; do
             for pod in $("${K[@]}" --namespace "$ns" get pods --output name); do
               "${K[@]}" --namespace "$ns" logs "$pod" --all-containers --prefix > "recipe-logs/$ns-${pod#pod/}.log" 2>&1 || true
             done

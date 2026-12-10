@@ -21,6 +21,7 @@ A kind cluster on Kubernetes v1.37.0, pinned by its digest, is the host that the
 kind create cluster --name kitva --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 --kubeconfig vcluster.kubeconfig --wait 180s
 KUBE=(kubectl --kubeconfig vcluster.kubeconfig)
 TENANT=("${KUBE[@]}" --namespace tenant-a)
+KITVA=("${KUBE[@]}" --namespace tenant-a-kitva)
 ```
 
 ## The image
@@ -44,34 +45,48 @@ The second command waits until the cainjector has put its CA bundle into the web
 "${KUBE[@]}" wait --for=jsonpath='{.webhooks[0].clientConfig.caBundle}' validatingwebhookconfiguration/cert-manager-webhook --timeout=60s
 ```
 
-## The tenant's namespace and its bucket
+## The namespaces and the bucket
 
-The tenant lives in the namespace `tenant-a`.
-Its journal is the prefix `tenant-a/` of a bucket.
+The tenant's control plane runs in the namespace `tenant-a`, and Kitva, its scratch and the bucket run in the namespace `tenant-a-kitva`.
+The tenant's journal is the prefix `tenant-a/` of a bucket.
 RustFS is the bucket here, for trying: it is pinned as the lab pins it, keeps its data in an `emptyDir`, and a Job makes the bucket `tenants` once RustFS can.
 The access key is made here and kept in a Secret.
 
 ```sh
 "${KUBE[@]}" create namespace tenant-a
-"${TENANT[@]}" create secret generic bucket --from-literal=access-key=kitva --from-literal=secret-key="$(openssl rand -hex 16)"
-"${TENANT[@]}" apply -f docs/recipes/vcluster/bucket.yaml
-"${TENANT[@]}" wait --for=condition=Complete job/bucket-make --timeout=180s
+"${KUBE[@]}" create namespace tenant-a-kitva
+"${KITVA[@]}" create secret generic bucket --from-literal=access-key=kitva --from-literal=secret-key="$(openssl rand -hex 16)"
+"${KUBE[@]}" apply -f docs/recipes/vcluster/bucket.yaml
+"${KITVA[@]}" wait --for=condition=Complete job/bucket-make --timeout=180s
 ```
 
 A bucket on AWS S3 takes RustFS's place by a different `-journal` URL in `kitva.yaml` (see "Run it" in the README); that was not run here.
+
+### Why the namespaces are apart
+
+vCluster syncs the pods of the virtual cluster into the host namespace it is installed in, `tenant-a`, and keeps their labels:
+`release` and its own three marker labels are rewritten ([`LabelsToTranslate`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/single_namespace.go#L138-L148)), every pod goes to the one namespace ([`HostNamespace`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/single_namespace.go#L150-L156)), and every other label is copied as it is ([`HostLabelsMap`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/util/translate/labels.go#L43-L55), used for a pod by [`HostMetadata`](https://github.com/loft-sh/vcluster/blob/v0.38.0/pkg/controllers/resources/pods/translate/translator.go#L216)).
+A Service takes the pods of its own namespace that match its selector ([`endpointslice_controller.go:407`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/controller/endpointslice/endpointslice_controller.go#L407)).
+So with the Services `kitva`, `kitva-scratch` and `bucket` in `tenant-a`, whose selectors hold only `app`, a pod that the tenant made in its virtual cluster with `app: bucket` would join the Service `bucket`, and a share of the journal's requests, which carry the whole log, would go to it.
+vCluster keeps its own Service apart with a selector on `release` ([`chart/templates/service.yaml:47-51`](https://github.com/loft-sh/vcluster/blob/v0.38.0/chart/templates/service.yaml#L47-L51)), a label that a synced pod does not carry as it was.
+A Service never selects across namespaces, so in `tenant-a-kitva` no pod that vCluster syncs can match these Services.
+This was read from the sources and not run.
 
 ## The certificates
 
 vCluster's external etcd is always reached over `https://`, and its API server needs the CA, a client certificate and its key as three files in the pod.
 So Kitva serves TLS and refuses a client without a certificate that its CA signed.
 One CA, made by cert-manager, signs a server certificate that both Kitvas share, and the one client certificate that vCluster's API server presents.
+The CA's Secret is in the namespace `cert-manager`, where a ClusterIssuer looks for it ([the cluster resource namespace](https://cert-manager.io/docs/configuration/#cluster-resource-namespace)).
+The server certificate is in `tenant-a-kitva` and names the Services as the API server dials them, `kitva.tenant-a-kitva.svc` and `kitva-scratch.tenant-a-kitva.svc`.
+The client certificate is in `tenant-a`, where vCluster mounts it.
 A Secret that cert-manager writes holds `ca.crt`, `tls.crt` and `tls.key`, which are the three files, and Kitva's `-trusted-ca-file`, `-cert-file` and `-key-file` read them from the Secret's mount.
 The CA lasts ten years, since Kitva reads `-trusted-ca-file` once, at its start, and a new CA needs a restart ([serving Kubernetes](../decisions/serving-kubernetes.md)).
 The other two certificates last cert-manager's default of 90 days and are renewed before they end; Kitva reads its pair again at every handshake, and a renewal inside the cluster was not run here.
 
 ```sh
-"${TENANT[@]}" apply -f docs/recipes/vcluster/pki.yaml
-"${TENANT[@]}" wait --for=condition=Ready certificate --all --timeout=120s
+"${KUBE[@]}" apply -f docs/recipes/vcluster/pki.yaml
+"${KUBE[@]}" wait --for=condition=Ready certificate --all --all-namespaces --timeout=120s
 ```
 
 ## Kitva and its scratch
@@ -80,9 +95,9 @@ The other two certificates last cert-manager's default of 90 days and are renewe
 `scratch.yaml` is a Deployment of one pod that runs `kitva run -memory`, which keeps nothing, and its own Service.
 
 ```sh
-"${TENANT[@]}" apply -f docs/recipes/vcluster/kitva.yaml -f docs/recipes/vcluster/scratch.yaml
-"${TENANT[@]}" wait --for=jsonpath='{.status.readyReplicas}'=1 deployment/kitva deployment/kitva-scratch --timeout=180s
-"${TENANT[@]}" get deployment kitva kitva-scratch
+"${KUBE[@]}" apply -f docs/recipes/vcluster/kitva.yaml -f docs/recipes/vcluster/scratch.yaml
+"${KITVA[@]}" wait --for=jsonpath='{.status.readyReplicas}'=1 deployment/kitva deployment/kitva-scratch --timeout=180s
+"${KITVA[@]}" get deployment kitva kitva-scratch
 ```
 
 ### Why `READY` is 1/2
@@ -115,7 +130,7 @@ A scratch that restarts loses all three; what that does to the control plane's o
 ## vCluster
 
 vCluster 0.38.0 is installed with Helm from `https://charts.loft.sh`, as the release `tenant-a`.
-`values.yaml` sets the backing store to an external etcd at `kitva:2379` with the three files, mounts the client certificate's Secret at `/kitva-pki`, and passes the overrides to the API server.
+`values.yaml` sets the backing store to an external etcd at `kitva.tenant-a-kitva.svc:2379` with the three files, mounts the client certificate's Secret at `/kitva-pki`, and passes the overrides to the API server.
 The distro is vCluster's default, Kubernetes v1.36.6.
 
 ```sh

@@ -2,6 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: bucket
+  namespace: tenant-a-kitva
 spec:
   replicas: 1
   strategy:
@@ -46,6 +47,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: bucket
+  namespace: tenant-a-kitva
 spec:
   selector:
     app: bucket
@@ -58,6 +60,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: bucket-make
+  namespace: tenant-a-kitva
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 180

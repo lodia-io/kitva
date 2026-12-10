@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 TENANT=(kubectl --kubeconfig vcluster.kubeconfig --namespace tenant-a)
+KITVA=(kubectl --kubeconfig vcluster.kubeconfig --namespace tenant-a-kitva)
 VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 NODE=kitva-control-plane
 REST=${REST:-180}
@@ -25,15 +26,15 @@ retry() {
 }
 
 # The writer is the one Kitva pod that is ready; a standby serves nothing and is never ready.
-writer() { "${TENANT[@]}" get pods -l app=kitva -o jsonpath='{.items[?(@.status.containerStatuses[0].ready==true)].metadata.name}'; }
+writer() { "${KITVA[@]}" get pods -l app=kitva -o jsonpath='{.items[?(@.status.containerStatuses[0].ready==true)].metadata.name}'; }
 one_writer() {
   case $(writer) in '' | *' '*) return 1 ;; esac
 }
 pods() {
-  "${TENANT[@]}" get pods -l app=kitva --field-selector status.phase=Running \
+  "${KITVA[@]}" get pods -l app=kitva --field-selector status.phase=Running \
     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}' | awk -F'\t' '$2 == "" { print $1 }'
 }
-metrics() { "${TENANT[@]}" get --raw "/api/v1/namespaces/tenant-a/pods/$1:9090/proxy/metrics"; }
+metrics() { "${KITVA[@]}" get --raw "/api/v1/namespaces/tenant-a-kitva/pods/$1:9090/proxy/metrics"; }
 gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 requests() { metrics "$1" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \([0-9]*\)$/\1 \2/p'; }
 
@@ -71,12 +72,12 @@ retry 60 "${VIRTUAL[@]}" get --raw /readyz >/dev/null 2>&1 || fail "the virtual 
 echo "a ConfigMap written and read back through the virtual cluster"
 
 retry 120 settled || fail "two Kitva pods, one of them the writer, did not settle in 120 s"
-"${TENANT[@]}" get deployment kitva
-"${TENANT[@]}" get pods -l app=kitva
+"${KITVA[@]}" get deployment kitva
+"${KITVA[@]}" get pods -l app=kitva
 
 old=$(writer)
 start=$(now)
-"${TENANT[@]}" delete pod "$old" --wait=true --timeout=120s >/dev/null
+"${KITVA[@]}" delete pod "$old" --wait=true --timeout=120s >/dev/null
 gone=$(since "$start")
 acked=$(acknowledged "$start")
 echo "stop in order: $old was gone after $gone s; the first write acknowledged after it came $acked s after the stop began"
@@ -84,7 +85,7 @@ retry 120 settled || fail "the Kitva pods did not settle in 120 s after the stop
 echo "stop in order: $(writer) is the writer"
 
 old=$(writer)
-id=$("${TENANT[@]}" get pod "$old" -o jsonpath='{.status.containerStatuses[0].containerID}')
+id=$("${KITVA[@]}" get pod "$old" -o jsonpath='{.status.containerStatuses[0].containerID}')
 docker exec "$NODE" crictl stop --timeout 0 "${id#containerd://}" >/dev/null
 start=$(now)
 acked=$(acknowledged "$start")
