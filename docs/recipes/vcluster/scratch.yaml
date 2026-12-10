@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kitva-scratch
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kitva-scratch
+  template:
+    metadata:
+      labels:
+        app: kitva-scratch
+    spec:
+      containers:
+        - name: kitva
+          image: kitva:dev
+          args:
+            - run
+            - -memory
+            - -cert-file=/pki/tls.crt
+            - -key-file=/pki/tls.key
+            - -trusted-ca-file=/pki/ca.crt
+            - -client-cert-auth
+          ports:
+            - name: etcd
+              containerPort: 2379
+            - name: admin
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: admin
+          volumeMounts:
+            - name: pki
+              mountPath: /pki
+              readOnly: true
+      volumes:
+        - name: pki
+          secret:
+            secretName: kitva-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kitva-scratch
+spec:
+  selector:
+    app: kitva-scratch
+  ports:
+    - name: etcd
+      port: 2379
+      targetPort: etcd
