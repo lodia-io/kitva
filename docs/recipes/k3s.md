@@ -1,0 +1,206 @@
+# k3s on Kitva, on one host
+
+This recipe runs k3s on one Linux host with Kitva as its datastore and the journal in a bucket.
+Kitva is a draft and not for production ([README](../../README.md)).
+CI runs the `sh` blocks of this document in order, every night, and then [`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) ([`recipe-k3s.yml`](../../.github/workflows/recipe-k3s.yml)).
+
+## What runs
+
+| what | how | listens on |
+|---|---|---|
+| the bucket | RustFS in the container `k3s-bucket`, for trying | `127.0.0.1:9000` |
+| the journal's Kitva | the container `k3s-kitva` | `127.0.0.1:2379`, admin `127.0.0.1:9090` |
+| the scratch | the container `k3s-kitva-scratch`, which is `kitva run -memory` | `127.0.0.1:2381`, admin `127.0.0.1:9091` |
+| k3s | the systemd service `k3s`, installed by `get.k3s.io` | its own ports |
+
+Both Kitva containers use the host's network and restart with Docker (`--restart unless-stopped`).
+They listen on `127.0.0.1` in plain text: k3s hands an `http://` datastore endpoint to its API server unchanged, and on one host TLS between them protects nothing that the host does not already hold.
+The scratch holds what the cluster writes in volume and can lose, as [leases](../decisions/leases.md) describes.
+
+## Before you start
+
+- A Linux host with systemd and Docker, where your user may run `docker`.
+- This repository checked out, with Go of the version in `go.mod`, `make` and `curl` 7.75 or newer.
+- `127.0.0.1:9000`, `2379`, `2381`, `9090` and `9091` free.
+- `sudo`, which k3s's installer calls itself and nothing else here needs.
+
+Run the blocks from the repository's root, in order, in one shell, since they share variables.
+They run alike in bash and zsh.
+
+## Settings
+
+`waitfor` retries a command once a second, for the seconds it is given at most, and fails when they run out.
+`K` is how every `kubectl` call names k3s's kubeconfig, which k3s writes at `/etc/rancher/k3s/k3s.yaml`.
+
+```sh
+KITVA_IMAGE=kitva:dev
+BUCKET=kitva-k3s
+S3_KEY=kitva
+S3_SECRET=kitva-secret-key
+K=(kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml)
+
+waitfor() {
+  local seconds=$1
+  shift
+  for _ in $(seq "$seconds"); do
+    "$@" && return 0
+    sleep 1
+  done
+  echo "gave up after ${seconds}s waiting for: $*" >&2
+  return 1
+}
+```
+
+## The image
+
+Kitva has no public image yet, so the recipe builds `kitva:dev` for the host's architecture.
+
+```sh
+make image
+```
+
+## The bucket
+
+RustFS is pinned by the digest the lab uses, and the bucket is made as the lab makes it, with a signed `PUT`.
+RustFS answers before it can make a bucket, so the block repeats the `PUT` until the answer is 200 or 409.
+
+```sh
+docker run -d --name k3s-bucket --restart unless-stopped -p 127.0.0.1:9000:9000 \
+  -e RUSTFS_ACCESS_KEY="$S3_KEY" -e RUSTFS_SECRET_KEY="$S3_SECRET" -v k3s-bucket:/data \
+  rustfs/rustfs@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74
+
+bucket_made() {
+  curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 --user "$S3_KEY:$S3_SECRET" \
+    -X PUT "http://127.0.0.1:9000/$BUCKET" | grep -qE '^(200|409)$'
+}
+waitfor 60 bucket_made
+
+JOURNAL="s3://$BUCKET?endpoint=http://127.0.0.1:9000&prefix=k3s/"
+KITVA_ENV=(-e "AWS_ACCESS_KEY_ID=$S3_KEY" -e "AWS_SECRET_ACCESS_KEY=$S3_SECRET" -e AWS_REGION=us-east-1)
+```
+
+For AWS S3 leave this block out and set the two variables the later blocks read.
+Kitva reads credentials and the region as the AWS SDK reads them ([README](../../README.md#run-it)).
+This was not run against AWS.
+
+  ```sh
+  JOURNAL='s3://<bucket>?prefix=k3s/&region=<region>'
+  KITVA_ENV=(-e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY)
+  ```
+
+## The lock
+
+Kitva keeps a lock in the journal and renews it with one `replace` request each time ([the lock](../decisions/the-lock.md)).
+
+| choice | flags | renewals | a takeover after a crash waits |
+|---|---|---|---|
+| the defaults | `-lock-renew 2s -lock-ttl 6s` | 30 a minute | 6 s |
+| a quiet cluster | `-lock-renew 20s -lock-ttl 60s` | 3 a minute | 60 s |
+
+A Kitva that crashed, was killed or lost its host leaves the lock valid, and the one that starts after it serves only once the lock's validity has run out, plus one renewal's round trip.
+Until then the API server cannot write.
+A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
+The recipe uses the defaults.
+
+```sh
+LOCK=(-lock-renew 2s -lock-ttl 6s)
+```
+
+## Kitva and its scratch
+
+`/readyz` passes on the writer only, so the blocks wait for it before k3s starts.
+
+```sh
+docker run -d --name k3s-kitva-scratch --restart unless-stopped --network host \
+  "$KITVA_IMAGE" run -memory -listen 127.0.0.1:2381 -admin 127.0.0.1:9091
+docker run -d --name k3s-kitva --restart unless-stopped --network host "${KITVA_ENV[@]}" \
+  "$KITVA_IMAGE" run -listen 127.0.0.1:2379 -admin 127.0.0.1:9090 -journal "$JOURNAL" "${LOCK[@]}"
+
+waitfor 120 curl -sf http://127.0.0.1:9090/readyz
+waitfor 60 curl -sf http://127.0.0.1:9091/readyz
+```
+
+## k3s
+
+The installer runs `sudo` itself.
+It returns once k3s reports ready, which k3s does once its API server answers, so a Kitva that is not serving keeps it waiting; `journalctl -u k3s` shows why.
+
+- `INSTALL_K3S_VERSION=v1.37.3+k3s1` pins k3s.
+- `--datastore-endpoint=http://127.0.0.1:2379` becomes the API server's `--etcd-servers`.
+- `--kube-apiserver-arg=etcd-servers-overrides=…` sends four resources to the scratch.
+  The format is `group/resource#servers`, overrides separated by commas; the core group is empty, so its resources start with a slash.
+  - `/events` and `coordination.k8s.io/leases` are most of an idle cluster's writes: in the lab, about 6 revisions a minute with them in a scratch and about 78 with them in the log.
+  - `/apiServerIPInfo` and `/apiServerPeerIPInfo` are the records the API server keeps of itself every 10 s, each with an etcd lease: k3s keeps the lease endpoint reconciler, which writes the first, and the peer reconciler writes the second.
+  - A scratch that restarts loses all four; what that does to the control plane's own leader elections is not measured ([leases](../decisions/leases.md)).
+- `--disable` turns off traefik, servicelb, metrics-server and local-storage, as the lab runs k3s: the node starts with fewer images to pull and fewer objects written, and the requests counted at rest are the cluster's own.
+  A cluster you use may keep them.
+- `--write-kubeconfig-mode=644` lets `kubectl` read the kubeconfig without `sudo`.
+  The file holds the admin certificate, so on a host with other users leave the mode at its default of 600 and read the file with `sudo`.
+
+```sh
+SCRATCH=http://127.0.0.1:2381
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -s - server \
+  --datastore-endpoint=http://127.0.0.1:2379 \
+  --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \
+  --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage \
+  --write-kubeconfig-mode=644
+```
+
+The installer links a `kubectl` into `/usr/local/bin` when the host has none.
+The node registers a moment after the API server answers.
+
+```sh
+node_exists() { [ -n "$("${K[@]}" get nodes -o name)" ]; }
+waitfor 120 node_exists
+"${K[@]}" wait --for=condition=Ready node --all --timeout=180s
+```
+
+## A Deployment, rolled
+
+```sh
+"${K[@]}" create deployment web --image=registry.k8s.io/pause:3.10 --replicas=2
+"${K[@]}" rollout status deployment/web --timeout=180s
+"${K[@]}" set image deployment/web '*=registry.k8s.io/pause:3.9'
+"${K[@]}" rollout status deployment/web --timeout=180s
+"${K[@]}" rollout history deployment/web
+```
+
+## Where the state is
+
+The journal's Kitva holds the cluster's objects and the scratch holds the four resources; each counts its keys.
+
+```sh
+curl -sf http://127.0.0.1:9090/metrics | grep -E '^kitva_(keys|revision) '
+curl -sf http://127.0.0.1:9091/metrics | grep -E '^kitva_(keys|leases) '
+```
+
+## The check
+
+[`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) runs on the cluster these blocks made, and each of its waits has a bound.
+It checks that
+
+- the node is Ready;
+- a Deployment is created, rolled from `registry.k8s.io/pause:3.10` to `3.9` and has two revisions;
+- the scratch holds keys and leases;
+- Kitva restarts in order with `docker restart k3s-kitva`, takes the lock again, and the cluster answers and accepts a write after it.
+
+It prints the seconds from the start of the restart to Kitva being the writer again, and to the cluster accepting a write.
+Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
+At rest the `replace` calls are the lock's renewals, and each `append` is a segment of the log.
+
+## Remove it
+
+k3s encrypts its bootstrap data in the datastore under the server token and asks that the token be kept with the datastore ([k3s](https://docs.k3s.io/cli/token)), so a new install over an earlier install's journal needs that token.
+Remove the bucket's volume with k3s, and everything starts from nothing.
+
+  ```sh
+  /usr/local/bin/k3s-uninstall.sh
+  docker rm -f -v k3s-kitva k3s-kitva-scratch k3s-bucket
+  docker volume rm k3s-bucket
+  ```
+
+## What was not run
+
+- AWS S3 as the bucket.
+- A Kitva killed rather than stopped, and a reboot of the host.
+- amd64: CI runs this recipe on arm64.
