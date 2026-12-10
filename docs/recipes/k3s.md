@@ -176,8 +176,12 @@ It returns once k3s reports ready, which k3s does once its API server answers, s
   - `/events` and `coordination.k8s.io/leases` are the Events and the Leases of an idle cluster.
   - `/apiServerIPInfo` and `/apiServerPeerIPInfo` are the records the API server keeps of itself every 10 s, each with an etcd lease: k3s keeps the lease endpoint reconciler, which writes the first, and the peer reconciler writes the second.
   - A scratch that restarts loses all four; what that does to the control plane's own leader elections is not measured ([leases](../decisions/leases.md)).
-- `--disable` turns off traefik, servicelb, metrics-server and local-storage, as the lab runs k3s: the node starts with fewer images to pull and fewer objects written, and the requests counted at rest are the cluster's own.
+- `--disable` turns off traefik, servicelb, metrics-server and local-storage, as the lab runs k3s, and `gateway-api-crd`: the node starts with fewer images to pull and fewer objects written, and the requests counted at rest are the cluster's own.
   A cluster you use may keep them.
+  - `gateway-api-crd` is a HelmChart that k3s bundles ([`manifests/gateway-api-crd.yaml`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/manifests/gateway-api-crd.yaml)), one of the items `--disable` takes ([`pkg/cli/cmds/stage.go`](https://github.com/k3s-io/k3s/blob/v1.37.3%2Bk3s1/pkg/cli/cmds/stage.go#L9)); `--disable=traefik` does not cover it.
+    A Job installs the Gateway API's CRDs once the node's network is up and the Job's image is pulled, which is later on a slow host, and the API server registers them.
+    In CI on 2026-12-10 the API server registered them 4 s after the check began to restart Kitva, and the log took 41 appends in the first minute at rest and none in the next two.
+    In Docker on a Mac on 2026-12-10, a cluster with the item took 382 appends in its first 70 s, and two clusters without it took 454 each.
 - `--write-kubeconfig-mode=644` lets `kubectl` read the kubeconfig without `sudo`.
   The file holds the admin certificate, so on a host with other users leave the mode at its default of 600 and read the file with `sudo`.
 
@@ -187,7 +191,7 @@ curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 timeout 600 sh -
   --datastore-endpoint=https://127.0.0.1:2379 \
   --datastore-cafile="$PKI/ca.crt" --datastore-certfile="$PKI/client.crt" --datastore-keyfile="$PKI/client.key" \
   --kube-apiserver-arg="etcd-servers-overrides=/events#${SCRATCH},coordination.k8s.io/leases#${SCRATCH},/apiServerIPInfo#${SCRATCH},/apiServerPeerIPInfo#${SCRATCH}" \
-  --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage \
+  --disable=traefik --disable=servicelb --disable=metrics-server --disable=local-storage --disable=gateway-api-crd \
   --write-kubeconfig-mode=644
 ```
 
@@ -244,7 +248,7 @@ It checks that
 - the journal's log took no more than 6 appends in the three minutes at rest; with the override of `/apiServerIPInfo` alone left out, it took 18 appends a minute (in Docker on a Mac on 2026-12-10, with TLS).
 
 It prints the seconds, to a tenth, from the start of the restart to Kitva being the writer again, and to the cluster accepting a write.
-Then it waits a minute for the writes that follow the restart to settle, leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
+Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
 At rest the `replace` calls are the lock's renewals, and each `append` is a segment of the log.
 
 ## Remove it
