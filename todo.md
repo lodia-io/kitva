@@ -128,4 +128,5 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The conformance run
 
+- `nightly-conformance.yml` has no `schedule:` while the repository is private, since the private plan's 2,000 minutes a month do not hold the nightlies; once it is public, it runs every night again at 05:10 UTC (`cron: "10 5 * * *"`).
 - `TestConformance` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.
