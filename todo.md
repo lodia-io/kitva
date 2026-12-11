@@ -120,6 +120,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `runScenario` in `test/robustness/scenario.go` gives etcd's watch collector a context that is never cancelled, and leaves it behind if it has not reached the traffic's last revision a minute after the traffic's end, since `watchUntilRevision` in `robustness/client/watch.go:61-100` of `go.etcd.io/etcd/tests/v3` v3.7.4 has no case for its context's end: cancelled, or with its clients closed, it opens a new watch at once, without end, 3.3 million recorded in 5 s.
   A scenario whose watch never catches up leaves that goroutine and its clients behind, and its report holds the traffic's clients only.
   Undo it once etcd's collector returns when its context ends: pass it `ctx` cancelled a minute after the traffic's end, wait for it, and delete the `// @todo` and this item.
+- The nightly draw leaves out `LoseTheWritersAnswers` and `RefuseTheWritersCalls` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names the failpoint (`filter.draws` in `test/robustness/robustness_test.go`), since on the private runner (2 vCPU, 7 GiB) PR #5's run timed out at 5 minutes validating one of them.
+  A Mac validated that history as linearizable in 55 s and 12 GB: it holds 9 failed CAS deletes with no return time, which etcd's `patchOperations` cannot place.
+  Undo it once etcd's validator gives a failed delete that persisted a return time, or once the runner holds such a validation: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the two `delete` calls and the 12 in `TestTheDrawReachesEveryScenario`, and this item.
 
 ## The conformance run
 

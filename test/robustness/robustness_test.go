@@ -31,6 +31,16 @@ func filterFromEnv(t *testing.T) filter {
 	return f
 }
 
+// draws says whether the draw may pick fp for a cluster of the given size.
+func (f filter) draws(fp Failpoint, processes int) bool {
+	// @todo draw them with one process again once etcd's validator gives a failed delete that persisted a return time,
+	// or once the runner holds such a validation (todo.md, the robustness harness)
+	if _, ok := fp.(flaky); ok && processes == 1 && f.failpoint == "" {
+		return false
+	}
+	return fp.Available(processes)
+}
+
 func draw(t *testing.T, rng *rand.Rand, profiles []Profile, f filter) Scenario {
 	t.Helper()
 	if f.profile != "" {
@@ -45,7 +55,7 @@ func draw(t *testing.T, rng *rand.Rand, profiles []Profile, f filter) Scenario {
 	var sizes []int
 	for _, n := range []int{1, 3} {
 		if f.processes == 0 || f.processes == n {
-			if f.failpoint == "none" || slices.ContainsFunc(failpoints, func(fp Failpoint) bool { return fp.Available(n) }) {
+			if f.failpoint == "none" || slices.ContainsFunc(failpoints, func(fp Failpoint) bool { return f.draws(fp, n) }) {
 				sizes = append(sizes, n)
 			}
 		}
@@ -58,7 +68,7 @@ func draw(t *testing.T, rng *rand.Rand, profiles []Profile, f filter) Scenario {
 		s.CheckpointSegments = lowCheckpointSegments[rng.IntN(len(lowCheckpointSegments))]
 	}
 	if f.failpoint != "none" {
-		available := slices.DeleteFunc(slices.Clone(failpoints), func(fp Failpoint) bool { return !fp.Available(s.Processes) })
+		available := slices.DeleteFunc(slices.Clone(failpoints), func(fp Failpoint) bool { return !f.draws(fp, s.Processes) })
 		s.Failpoint = available[rng.IntN(len(available))]
 	}
 	return s
@@ -93,10 +103,26 @@ func TestTheDrawReachesEveryScenario(t *testing.T) {
 			}
 		}
 	}
+	delete(wantPicks, pick{1, "LoseTheWritersAnswers"})
+	delete(wantPicks, pick{1, "RefuseTheWritersCalls"})
 	require.Equal(t, wantProfiles, gotProfiles)
 	require.Equal(t, map[int]bool{0: true, 20: true, 100: true}, gotSegments)
 	require.Equal(t, wantPicks, gotPicks)
-	require.Len(t, gotPicks, 14)
+	require.Len(t, gotPicks, 12)
+}
+
+func TestNamingAFailpointDrawsItWithOneProcessToo(t *testing.T) {
+	profiles := Profiles(t)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for _, name := range []string{"LoseTheWritersAnswers", "RefuseTheWritersCalls"} {
+		processes := map[int]bool{}
+		for range 200 {
+			s := draw(t, rng, profiles, filter{failpoint: name})
+			require.Equal(t, name, s.Failpoint.Name())
+			processes[s.Processes] = true
+		}
+		require.Equal(t, map[int]bool{1: true, 3: true}, processes, name)
+	}
 }
 
 func TestRobustness(t *testing.T) {
