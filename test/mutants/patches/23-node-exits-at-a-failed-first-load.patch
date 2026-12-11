@@ -1,0 +1,17 @@
+The node exiting at a first `Load` that fails
+Fails: ./internal/server TestANodeWhoseFirstLoadLosesItsCheckpointServes
+diff --git a/internal/server/node.go b/internal/server/node.go
+index 7222db1..f8cfe81 100644
+--- a/internal/server/node.go
++++ b/internal/server/node.go
+@@ -92,7 +92,9 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
+ 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
+ 			}
+ 		}
+-		follow()
++		if err := led.Load(ctx, n.Server); err != nil {
++			return err
++		}
+ 		if err := led.Acquire(ctx, follow); err != nil {
+ 			return stopped(err)
+ 		}

@@ -1,0 +1,26 @@
+A pass that read nothing left unchecked
+Fails: ./internal/ledger TestAStandbyWhoseNextIndexWasCollectedRestores
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -26,7 +26,12 @@
+ 	if err := l.start(ctx, state); err != nil {
+ 		return err
+ 	}
+-	return l.follow(ctx, state)
++	from := l.loaded.Load()
++	err := l.follow(ctx, state)
++	if l.loaded.Load() > from {
++		l.from = min(l.from, from)
++	}
++	return err
+ }
+ 
+ // start restores the newest checkpoint if Load must, and notes where this call starts reading, which the next
+@@ -38,7 +43,6 @@
+ 		}
+ 		l.restored, l.again = true, false
+ 	}
+-	l.from = min(l.from, l.loaded.Load())
+ 	return nil
+ }
+ 

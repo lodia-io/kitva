@@ -1,0 +1,17 @@
+A branch's checkpoint that deletes no pin
+Fails: ./internal/ledger TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints
+Fails: ./internal/server TestABranchSharesNothingItWrites
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+index f128c95..c0b96c5 100644
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -164,9 +164,6 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
+ 		if err := l.raise(ctx, stopped, l.root.Through); err != nil {
+ 			return err
+ 		}
+-		if err := l.Journal.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
+-			return err
+-		}
+ 	}
+ 	return l.collect(ctx, stopped, checkpoints)
+ }

@@ -1,0 +1,14 @@
+`Begin` comparing the `loaded` its load reached
+Fails: ./internal/ledger TestATakeRightAfterARefusedOneRestoresInBegin
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -167,8 +167,8 @@
+ 		if err := l.start(ctx, state); err != nil {
+ 			return err
+ 		}
+-		from := l.loaded.Load()
+ 		err := l.follow(ctx, state)
++		from := l.loaded.Load()
+ 		l.mu.Lock()
+ 		floor := l.lock.Floor
+ 		l.mu.Unlock()

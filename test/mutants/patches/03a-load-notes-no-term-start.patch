@@ -1,0 +1,18 @@
+No term start noted by `Load`
+Fails: ./internal/ledger TestATermStartLearnedByFollowingIsKept
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 3ebec59..f29e9a6 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -82,11 +82,6 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
+ 			state.Replay(segment)
+ 			l.seen = max(l.seen, segment.Term)
+ 			l.loaded.Add(1)
+-			if records := segment.Records; len(records) > 0 && records[0].GetTermStart() != nil {
+-				l.mu.Lock()
+-				l.starts[l.loaded.Load()] = true
+-				l.mu.Unlock()
+-			}
+ 			l.sinceCkptN++
+ 			l.sinceCkptB += sizes[i]
+ 		}

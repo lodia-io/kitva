@@ -1,0 +1,16 @@
+A taken index ignored: an append refused for another writer's segment goes on as written
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader TestATermStartLearnedByFollowingIsKept TestEveryWriteOfTheLockCarriesTheFloor
+Fails: ./internal/server TestAFenceThatAStopMeetsEndsTheNodeWithTheFence TestAWriterThatWakesAfterATakeoverWritesNothing
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 3ebec59..db0fc98 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -222,7 +222,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
+ 		if errors.Is(err, journal.ErrRefused) {
+ 			var got []byte
+ 			if got, err = l.Journal.Read(ctx, l.Prefix, n); err == nil {
+-				if !bytes.Equal(got, data) {
++				if !bytes.Equal(got, data) && false {
+ 					if l.done == nil {
+ 						return errTaken
+ 					}

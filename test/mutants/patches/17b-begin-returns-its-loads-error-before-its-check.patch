@@ -1,0 +1,14 @@
+`Begin` returning its load's error before its check
+Fails: ./internal/ledger TestATakeRightAfterARefusedOneOnABranchRestoresInBegin
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -169,6 +169,9 @@
+ 		}
+ 		from := l.loaded.Load()
+ 		err := l.follow(ctx, state)
++		if err != nil {
++			return err
++		}
+ 		l.mu.Lock()
+ 		floor := l.lock.Floor
+ 		l.mu.Unlock()

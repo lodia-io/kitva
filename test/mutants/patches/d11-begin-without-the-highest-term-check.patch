@@ -1,0 +1,15 @@
+`Begin` without its check of the highest term in the log
+Fails: ./internal/ledger TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 3ebec59..637d5a8 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -168,7 +168,7 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
+ 		if err != nil {
+ 			return err
+ 		}
+-		if l.seen > l.term.Load() {
++		if false {
+ 			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
+ 			return ErrFenced
+ 		}

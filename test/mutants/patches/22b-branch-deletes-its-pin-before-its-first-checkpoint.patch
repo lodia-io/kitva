@@ -1,0 +1,15 @@
+A branch that deletes its pin before it has a checkpoint of its own
+Fails: ./internal/ledger TestABranchKeepsItsPinUntilItHasACheckpoint
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+index f128c95..9ff4736 100644
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -160,7 +160,7 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if l.root != nil && len(checkpoints) > 0 {
++	if l.root != nil {
+ 		if err := l.raise(ctx, stopped, l.root.Through); err != nil {
+ 			return err
+ 		}

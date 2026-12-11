@@ -1,0 +1,14 @@
+A collection past the checkpoint: a collection trims one index past the older of the two newest checkpoints
+Fails: ./internal/ledger TestABranchTrimsNothingThroughThrough TestACallsCancellationEndsOnlyItsOwnWait TestACollectionCutShortGoesOnFromItsLastWholeBatch TestACollectionKeepsWhatACheckpointInFlightNeeds TestAForkRacingACollectionFails TestAForkRightAfterThePinsAreListedFails TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+index f128c95..0c761ad 100644
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -221,6 +221,7 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
+ 		return nil
+ 	}
+ 	floor, _ := index(checkpoints[len(checkpoints)-2])
++	floor++
+ 	if err := l.raise(ctx, stopped, floor); err != nil {
+ 		return err
+ 	}

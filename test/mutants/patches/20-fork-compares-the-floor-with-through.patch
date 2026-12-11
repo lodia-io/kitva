@@ -1,0 +1,15 @@
+`Fork` comparing the floor with `through`
+Fails: ./internal/ledger TestAForkRacingACollectionFails TestAForkRightAfterThePinsAreListedFails
+diff --git a/internal/ledger/branch.go b/internal/ledger/branch.go
+index 1d3e305..54b8fba 100644
+--- a/internal/ledger/branch.go
++++ b/internal/ledger/branch.go
+@@ -66,7 +66,7 @@ func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvap
+ 	if err := protojson.Unmarshal(raw, source); err != nil {
+ 		return nil, fmt.Errorf("ledger: the source's lock: %w", err)
+ 	}
+-	if source.Floor > root.Checkpoint {
++	if source.Floor > root.Through {
+ 		return nil, fmt.Errorf("ledger: the source collected up to %d while checkpoint %d was being pinned", source.Floor, root.Checkpoint)
+ 	}
+ 	if _, err := j.Create(ctx, child+"root", data); err != nil {

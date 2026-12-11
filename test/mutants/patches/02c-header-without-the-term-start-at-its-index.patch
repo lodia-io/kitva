@@ -1,0 +1,13 @@
+A header without the term starts: the one at its own index
+Fails: ./internal/ledger TestATermStartAtTheCheckpointsIndexIsKept
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -31,7 +31,7 @@
+ 	var starts []uint64
+ 	l.mu.Lock()
+ 	for n := range l.starts {
+-		if n <= at {
++		if n < at {
+ 			starts = append(starts, n)
+ 		}
+ 	}

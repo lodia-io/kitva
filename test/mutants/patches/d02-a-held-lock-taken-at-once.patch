@@ -1,0 +1,16 @@
+A held lock taken at once: `Acquire` replaces a lock it has not watched stay unrenewed for its validity
+Fails: ./internal/ledger TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestEveryWriteOfTheLockCarriesTheFloor TestTheValidityCountsFromARenewalsFirstSend TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
+Fails: ./internal/server TestANodeWhoseFirstLoadLosesItsCheckpointServes TestANodeWhoseFirstLoadMeetsAGapServes TestASecondNodeBesideALivingOneNeverWrites TestAStandbyFollowsACompaction TestAStandbyTrimsACompactionBatchedAfterItsWrites TestAWriterThatWakesAfterATakeoverWritesNothing
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+index ceaa800..db24f98 100644
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -81,7 +81,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
+ 		if behind {
+ 			l.again = true
+ 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
+-		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
++		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= 0) {
+ 			sent := time.Now()
+ 			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
+ 			newTag, err := l.writeLock(ctx, mine, tag)

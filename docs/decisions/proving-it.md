@@ -1,7 +1,7 @@
 # Kitva is proved against etcd itself, with a journal that fails on command, and by breaking it
 
 Decided 2026-12-07, changed 2026-12-11.
-The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal, and upstream's suites run against Kitva's binary from `test/storage`, `test/robustness` and `test/conformance`; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
+The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal, and upstream's suites run against Kitva's binary from `test/storage`, `test/robustness` and `test/conformance`; the stale writer's mutants and the design's are patches in `test/mutants/patches` that `make mutants` runs, the journals' and the serving mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
 
@@ -39,11 +39,40 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   A run whose recorded process lives is left alone, a process id that another process reused included, and no process is signalled.
   A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the run lives on until the job ends and the cleanup leaves it, saving no logs of kind or Kitva, while the upload still saves the run's own output; `go test`'s timeout ends a hung run first, and the cleanup then finds its process gone.
 - **Each make target fails unless its test passed**: `go test -run` exits 0 when it matches no test, as it does once a build tag or a test's name drifts, so `make storage`, `make robustness`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and require the `--- PASS:` line of their test in it.
-- **Mutants.**
-  Each property that carries safety is checked by breaking the code, one line at a time, and the break must fail a test: no term segment, a held lock taken at once, reads outside the lock's window, an answer before the upload, a renewal that writes the same bytes, a taken index ignored, a collection past the checkpoint, a replay without `prev_kv`, a progress answer one revision ahead, a lease's keys deleted in another order.
-  A mutant that survives is named, not ignored.
-  Ten of eleven failed a test when run by hand.
-- **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one and for each other way to break it, each fail a test under `-race`:
+- **Mutants**, a patch for each break in `test/mutants/patches`, which `make mutants` runs: `TestMutants`, behind the build tag `mutants`, copies the module's files to a temporary directory for each patch, applies it with `git apply`, and runs each package its header names under `-race`, with `-run` set to the tests the header lists for it.
+  A mutant passes only when every test it names has a `--- FAIL:` line, or panicked or timed out while it ran; a patch that does not apply, does not build or leaves a named test passing fails.
+  A header holds one line saying what the patch breaks and one `Fails: <package> <tests>` line for each package, and `git apply` ignores it.
+  Two mutants run at a time, each with half the machine's cores and `KUBECONFIG` at a path that does not exist, and `KITVA_MUTANTS=name,name` runs some.
+  `make mutants` keeps its log in `work/mutants.log`.
+  It runs on demand and on a pull request that changes the patches, the harness or the Makefile (`nightly-mutants.yml`), and every night once the repository is public.
+  A run of all 44 patches on a Mac with 16 cores took 57 seconds with a cold build cache and about 40 with a warm one; the job's 30-minute limit is a guess for a runner of two cores, which was not measured.
+  A mutant that a change leaves alive is fixed by a test or named here; a patch is carried to where its rule lives when the code moves.
+  The journals' mutants and the serving mutants below are still run by hand.
+  Each property that carries safety is checked by breaking the code, one line at a time where one line is enough, and the break must fail a test: the design's ten, `d01` to `d10`, and an eleventh, `d11`, `Begin`'s check of the highest term in the log, which every test passed until `TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer`:
+
+| Mutant | The patch | The tests it fails |
+| --- | --- | --- |
+| d01. No term segment: `Begin` appends no first segment for its term | `d01-no-term-segment` | `TestABranchReadsItsSourceOnlyThroughThrough`, `TestABranchStandbyRestoresPastARefillInItsSource`, `TestABranchTrimsNothingThroughThrough`, `TestABranchWhoseRootReadFailsOnceIsStillABranch`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestACollectionThatCannotReadAPinDeletesNothing`, `TestALoadStopsAtAHoleBelowTheFloor`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartLearnedByFollowingIsKept`, `TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn`, `TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne`, `TestEveryCallThatJoinsTheWaitingCollectionReturns`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestALivingNodeWarnsOfACallItsJournalFails` |
+| d02. A held lock taken at once: `Acquire` replaces a lock it has not watched stay unrenewed for its validity | `d02-a-held-lock-taken-at-once` | `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend`, `TestANodeWhoseFirstLoadLosesItsCheckpointServes`, `TestANodeWhoseFirstLoadMeetsAGapServes`, `TestASecondNodeBesideALivingOneNeverWrites`, `TestAStandbyFollowsACompaction`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAWriterThatWakesAfterATakeoverWritesNothing` |
+| d03. Reads outside the lock's window: `serving` no longer asks whether the lock is valid | `d03-reads-outside-the-locks-window` | `TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader`, `TestAWriterThatWakesAfterATakeoverWritesNothing` |
+| d04. An answer before the upload: a batch's proposals are answered before its append, and a failure of the append answers no one again | `d04-an-answer-before-the-upload` | `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAWriteInFlightAtATakeoverIsNotAcknowledged`, `TestAWriterThatWakesAfterATakeoverWritesNothing` |
+| d05. A renewal that writes the same bytes: `renewOnce` no longer counts `seq` up | `d05-a-renewal-that-writes-the-same-bytes` | `TestANodeWhoseFirstLoadLosesItsCheckpointServes`, `TestANodeWhoseFirstLoadMeetsAGapServes`, `TestASecondNodeBesideALivingOneNeverWrites` |
+| d06. A taken index ignored: an append refused for another writer's segment goes on as written | `d06-a-taken-index-ignored` | `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartLearnedByFollowingIsKept`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAWriterThatWakesAfterATakeoverWritesNothing` |
+| d07. A collection past the checkpoint: a collection trims one index past the older of the two newest checkpoints | `d07-a-collection-past-the-checkpoint` | `TestABranchTrimsNothingThroughThrough`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne` |
+| d08. A replay without `prev_kv`: `Apply` leaves the `prev_kv` of each replayed event empty | `d08-a-replay-without-prev-kv` | `TestAStartFromTheBucketAlone` |
+| d09. A progress answer one revision ahead: the answer to a progress request names the revision after the visible one | `d09-a-progress-answer-one-revision-ahead` | `TestNoProgressReachesAWatchBelowItsStart`, `TestWhatTheAPIServerAsks` |
+| d10. A lease's keys deleted in another order: a revoked lease's keys go in descending order, where etcd's go in ascending | `d10-a-leases-keys-deleted-in-another-order` | `TestTheSameAnswersAsEtcd` |
+| d11. `Begin` without its check of the highest term in the log | `d11-begin-without-the-highest-term-check` | `TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer` |
+
+- **The design's mutants name a test only when it failed the mutant in each of eight runs alone**: `TestAWriteInFlightAtATakeoverIsNotAcknowledged` failed `d01` in two and `d06` in four, and `TestLinearizableAcrossTakeovers` failed `d04` in three, hung in two and passed in three.
+  `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence` failed `d04` in each of eight runs alone and passed it once in six runs of all 44, two at a time, so `d04` does not name it either.
+  `d10` puts a revoked lease's keys in descending order, since leaving them unsorted, in map order, failed `TestTheSameAnswersAsEtcd` in three of six runs.
+  `d04` also keeps `fail` and the stop path of `Run` from answering a batch that was answered early again, which would panic on a closed channel.
+
+- **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one and for each other way to break it, each fail a test under `-race`.
+  The 33 patches are in `test/mutants/patches` under their numbers, `01-collected-term-start` to `24b-begins-validity-from-its-retry`, and each test of the table below fails with its patch in each of eight runs alone.
+  16 apply as pass 1.1 wrote them; 17 (`01`, `03a`, `04`, `05`, `06`, `07`, `08a`, `08b`, `09`, `10`, `16`, `19`, `20`, `21`, `22`, `22b`, `23`) were written again for the code that passes 2 to 5 left, each the same break where its rule lives now.
+  `01`'s break changed shape, since a collection no longer lists the log to delete its keys: it now trims the term starts with the other indexes of a batch.
 
 | Mutant | The tests it fails |
 | --- | --- |
@@ -286,9 +315,6 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 
 ## Consequences
 
-- **The mutants are not yet a harness in the repository, and one survives**: with the check of the highest term in the log removed, every test still passes.
-  It guards liveness, since a writer that was replaced before it began would otherwise fence its replacer, and no test covers it.
-  All the mutants are patches that a script applies one at a time to a clean copy of the tree, kept outside the repository until they run every night.
 - **Not built yet, in this order**:
   1. a deterministic simulation under `testing/synctest` of every interleaving of two writers' journal calls, in place of one kill per run;
   2. the lab's scenarios every night for a week at each release.
@@ -311,6 +337,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 - `internal/journals/mem/mem.go` — the journal in memory, with `Before` and `After` hooks that fail a call or lose its answer, and `internal/journals/mem/mem_test.go` with `TestTheKitPassesOnTheMemoryJournal`.
 - `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared journal's check of the floor on every trim and of a branch's `through` on every pin deleted.
 - `journal/journaltest/` — the kit; `journal/journaltest/journaltest_test.go` — `TestEveryCheckHasARow`, `TestEachBrokenJournalFailsItsCheck`, `TestTheKitPassesWholeOnTheMemoryJournalWithTwoClientsOfOneStore`; `internal/journals/env_test.go` — `TestTheKitPassesOnTheJournalOfTheEnvironment`.
+- `test/mutants/mutants_test.go` — `TestMutants`, behind the tag `mutants`, `TestTheVerdictOfAGoTestRun` and `TestAPatchHeaderNamesWhatItBreaksAndWhatMustFail`; `test/mutants/patches/` — the patches.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
 - `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, `TestAStaleCreateMeetsAKeptTermStart`, `TestATermStartIsKeptAfterARestartFromAHeader`, `TestATermStartAtTheCheckpointsIndexIsKept`, `TestATermStartLearnedByFollowingIsKept`, `TestAStaleCollectorDeletesNothing`, `TestACollectionWaitsForARenewalAskedAfterItsFloor`.
 - `internal/ledger/lock_test.go` — `TestARenewalLostWhileTheFloorRisesKeepsTheFloor`, `TestEveryWriteOfTheLockCarriesTheFloor`, `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend`.
