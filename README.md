@@ -49,13 +49,15 @@ Three of upstream's suites run against Kitva's binary ([proving it](docs/decisio
 ```sh
 make storage              # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
 make robustness KITVA_ROBUSTNESS_FOR=10m  # etcd's robustness tests; 30 minutes by default
-hack/conformance/run.sh   # Kubernetes' conformance on kind; about 45 minutes, with Docker, kind, hydrophone and yq
+make conformance          # Kubernetes' conformance on kind; about 45 minutes, with Docker
 ```
 
 `TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first violation.
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default `work/robustness`.
+`make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
+A run removes the cluster, the container, the volume and the image tag it made; one stopped before that, by a second ^C or by `go test`'s timeout, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance`.
 CI runs the storage tests and the robustness harness's own tests on every pull request.
-The robustness tests and the conformance run run on demand and on a pull request that changes them, and every night once the repository is public.
+The robustness and conformance workflows run on demand and on a pull request that changes them, and every night once the repository is public.
 
 ## Run it
 
@@ -172,7 +174,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `lab` | the lab, and `lab/tool`, a small client of it |
 | `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
 | `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
-| `hack/conformance` | Kubernetes' conformance on kind with Kitva as the only store |
+| `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing

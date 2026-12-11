@@ -128,5 +128,4 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The conformance run
 
-- On a cancel or a timeout of its step the runner gives `run.sh` 2.5 s after its SIGTERM before it kills it, so the cleanup may not save the cluster's logs.
-- `run.sh` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.
+- `TestConformance` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.
