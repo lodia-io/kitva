@@ -291,12 +291,12 @@ func cleanUpRuns(ctx context.Context, t testing.TB, under string, tools tools) {
 			return nil
 		}
 		if recorded := strings.TrimSpace(firstLine(dir, "run-pid")); recorded != "" {
-			pid, err := strconv.Atoi(recorded)
+			pid, err := strconv.ParseInt(recorded, 10, 32)
 			if err != nil || pid <= 0 {
 				t.Errorf("%s holds no process id: %q", filepath.Join(dir, "run-pid"), recorded)
 				return nil
 			}
-			if lives(pid) {
+			if lives(int(pid)) {
 				t.Logf("run %s, %s: its process %d lives, left alone", id, dir, pid)
 				return nil
 			}

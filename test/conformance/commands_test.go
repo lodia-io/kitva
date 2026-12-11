@@ -266,6 +266,89 @@ func TestTheCleanupLeavesARunWhoseProcessLives(t *testing.T) {
 	}
 }
 
+type recorder struct {
+	testing.TB
+	errors []string
+}
+
+func (r *recorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func TestARunWhoseRecordedProcessIdCannotBeOneIsNotCleaned(t *testing.T) {
+	for _, c := range []struct {
+		pid            string
+		valid, cleaned bool
+	}{
+		{pid: "abc"},
+		{pid: "12 34"},
+		{pid: "0"},
+		{pid: "-1"},
+		{pid: "2147483648"},
+		{pid: "4294967295"},
+		{pid: "4294967296"},
+		{pid: "99999999999999999999"},
+		{pid: "1", valid: true},
+		{pid: "2147483647", valid: true, cleaned: true},
+	} {
+		t.Run(c.pid, func(t *testing.T) {
+			under := t.TempDir()
+			write("run-id", "00000001\n")(t, under)
+			write("run-pid", c.pid+"\n")(t, under)
+			fake, calls := fakeTools(t, `"kind get clusters") echo kind ;;`)
+			rec := &recorder{TB: t}
+
+			cleanUpRuns(t.Context(), rec, under, fake)
+
+			data, err := os.ReadFile(calls)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if cleaned := strings.Contains(string(data), "docker ps"); cleaned != c.cleaned {
+				t.Errorf("the run is cleaned: %v, want %v", cleaned, c.cleaned)
+			}
+			if c.valid && len(rec.errors) > 0 {
+				t.Errorf("a process id of %s is refused: %q", c.pid, rec.errors)
+			}
+			if !c.valid && (len(rec.errors) != 1 || !strings.Contains(rec.errors[0], "holds no process id")) {
+				t.Errorf("a process id of %s is not refused as one: %q", c.pid, rec.errors)
+			}
+		})
+	}
+}
+
+type failing struct {
+	testing.TB
+	failed bool
+}
+
+func (f *failing) Fatal(...any) {
+	f.failed = true
+	panic(f)
+}
+
+func TestTheProcessIdIsRecordedBeforeTheRunId(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "run-id"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stopped := &failing{TB: t}
+	func() {
+		defer func() {
+			if v := recover(); v != stopped {
+				panic(v)
+			}
+		}()
+		(&run{id: testID, dir: dir}).record(stopped)
+	}()
+	if !stopped.failed {
+		t.Fatal("recording the run id did not fail")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "run-pid")); err != nil {
+		t.Errorf("a run id that could not be written was not preceded by a process id: %v", err)
+	}
+}
+
 func TestEveryCommandSeesAKubeconfigThatDoesNotExist(t *testing.T) {
 	if os.Getenv("KITVA_CONFORMANCE_CHILD") != "" {
 		if got := os.Getenv("KUBECONFIG"); got != "/nonexistent" {
