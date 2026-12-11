@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -470,6 +472,38 @@ func TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn(t *testing.T) {
 		t.Logf("W's append at 2, its answer lost after it landed: %v; fenced %v; W at %d; the log %v", err, fenced, w.Loaded(), h.mem.Indexes("t/"))
 		if err != nil || fenced || w.Loaded() != 2 {
 			t.Errorf("W took its own segment at 2 for another writer's: Append %v, fenced %v, at %d", err, fenced, w.Loaded())
+		}
+	})
+}
+
+func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+		h.must(b.Append(h.ctx, txn(2)))
+		before := h.mem.Indexes("t/")
+
+		err := a.Begin(h.ctx, &recorded{})
+		after := h.mem.Indexes("t/")
+		t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
+		if !errors.Is(err, ErrFenced) {
+			t.Errorf("A's Begin returned %v, want ErrFenced", err)
+		}
+		if !slices.Equal(after, before) {
+			t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
+		}
+		if err := b.Append(h.ctx, txn(3)); err != nil {
+			t.Errorf("B's next append: %v", err)
+		}
+		select {
+		case <-b.Lost():
+			t.Errorf("B was fenced by a writer that was replaced before it began")
+		default:
 		}
 	})
 }
