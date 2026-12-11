@@ -39,8 +39,8 @@ jobs:
       - run: make conformance
         timeout-minutes: 80
       # go test's 75-minute timeout ends a hung run, and this step then removes what bears the run's id and saves its logs.
-      # A cancel ends only the step's shell, so the run lives on until the job ends and this step leaves it, saving no logs,
-      # which the hosted runner discards with it.
+      # A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the run lives on until the job ends and
+      # this step leaves it, saving no logs of kind or Kitva; the upload still saves the run's own output.
       - if: always()
         run: make conformance-cleanup
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -50,3 +50,4 @@ jobs:
           path: |
             work/conformance
             work/conformance.log
+            work/conformance-cleanup.log

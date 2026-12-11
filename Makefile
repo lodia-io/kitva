@@ -32,7 +32,7 @@ storage:
 	$(call passed,TestStorage,storage)
 
 storage-bump:
-	cd test/storage && KUBECONFIG=/nonexistent go run ./bump $(VERSION)
+	cd test/storage && KUBECONFIG=/nonexistent go run ./bump $(if $(filter command line,$(origin VERSION)),$(VERSION))
 
 KITVA_ROBUSTNESS_FOR ?= 30m
 KITVA_ROBUSTNESS_TIMEOUT ?= 45m
@@ -48,7 +48,7 @@ conformance:
 	set -o pipefail; cd test/conformance && $(CONFORMANCE_TEST) -run '^TestConformance$$' -timeout 75m -artifacts -outputdir $(CONFORMANCE_OUT) 2>&1 | tee -i $(CURDIR)/work/conformance.log
 	$(call passed,TestConformance,conformance)
 
-# DIR comes from make's command line only: an exported DIR must not fill it.
+# DIR, like storage-bump's VERSION, comes from make's command line only: an exported one must not fill it.
 CHECK_DIR = $(if $(filter command line,$(origin DIR)),$(DIR))
 
 conformance-check:

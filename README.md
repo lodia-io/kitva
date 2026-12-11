@@ -52,7 +52,7 @@ make robustness KITVA_ROBUSTNESS_FOR=10m  # etcd's robustness tests; 30 minutes 
 make conformance          # Kubernetes' conformance on kind; about 45 minutes, with Docker
 ```
 
-`TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first scenario that fails: a violation, a process that crashed or stopped with an error, a cluster that does not start or serve, or any other of its checks.
+`TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first scenario that fails: a violation, a process that crashed or stopped with an error other than another writer's having taken the log, a cluster that does not start or serve, or any other of its checks.
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`: `make robustness` sets it to `work/robustness` unless you do, and `go test` run directly leaves it unset, so the report is under the system's temporary directory.
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
@@ -63,7 +63,7 @@ A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the storage tests and the robustness harness's own tests on every pull request.
 The robustness and conformance workflows run on demand and on a pull request that changes them or the Makefile, and every night once the repository is public.
-A cancel ends only the step's shell, so the conformance run lives on until the job ends, and the workflow's last step, `make conformance-cleanup`, leaves it and saves no logs, which the hosted runner discards with it.
+A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
 ## Run it
