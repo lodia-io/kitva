@@ -1,7 +1,7 @@
 # A recipe is a document that CI runs every night, and the image is private on GHCR until the first release
 
 Decided 2026-12-10.
-Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k3s.yml` and `recipe-vcluster.yml` hold it.
+Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-recipe-k3s.yml` and `nightly-recipe-vcluster.yml` hold it.
 
 ## Decision
 
@@ -75,4 +75,4 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `recipe-k
 ## Code
 
 - `docs/recipes/k3s.md`, `docs/recipes/vcluster.md` and `docs/recipes/vcluster/` — the recipes; `hack/recipes/run.sh` — runs a document; `hack/recipes/k3s-check.sh`, `hack/recipes/vcluster-check.sh` — the checks.
-- `.github/workflows/recipe-k3s.yml`, `.github/workflows/recipe-vcluster.yml` — the nightly runs; `.github/workflows/image.yml`, `Dockerfile`, `Makefile` (`binaries`) — the image.
+- `.github/workflows/nightly-recipe-k3s.yml`, `.github/workflows/nightly-recipe-vcluster.yml` — the nightly runs; `.github/workflows/image.yml`, `Dockerfile`, `Makefile` (`binaries`) — the image.

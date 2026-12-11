@@ -1,4 +1,4 @@
-name: recipe-vcluster
+name: nightly-recipe-vcluster
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/recipe-vcluster.yml
+      - .github/workflows/nightly-recipe-vcluster.yml
       - docs/recipes/vcluster.md
       - docs/recipes/vcluster/**
       - hack/recipes/vcluster-check.sh

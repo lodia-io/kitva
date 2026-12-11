@@ -3,7 +3,7 @@
 A virtual cluster of [vCluster](https://www.vcluster.com) keeps its state in the etcd API of a Kitva, and Kitva keeps it in a bucket.
 Two Kitvas serve one tenant, a writer and a standby behind one Service, and a third, with `-memory`, takes the Events and the Leases that a quiet cluster writes most.
 
-The workflow [`recipe-vcluster.yml`](../../.github/workflows/recipe-vcluster.yml) runs this document every night as it stands: `hack/recipes/run.sh` runs each `sh` block in order, as one script from the repository's root, and `hack/recipes/vcluster-check.sh` then measures what is below.
+The workflow [`nightly-recipe-vcluster.yml`](../../.github/workflows/nightly-recipe-vcluster.yml) runs this document every night as it stands: `hack/recipes/run.sh` runs each `sh` block in order, as one script from the repository's root, and `hack/recipes/vcluster-check.sh` then measures what is below.
 A block fenced as `sh skip` is shown and not run.
 Run the blocks in one shell, since each uses what the one before it set.
 They run alike in bash and zsh.
