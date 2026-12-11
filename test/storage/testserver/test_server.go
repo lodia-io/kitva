@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -47,7 +48,7 @@ import (
 // getAvailablePort returns a TCP port that is available for binding.
 func getAvailablePorts(count int) ([]int, error) {
 	ports := []int{}
-	for i := 0; i < count; i++ {
+	for range count {
 		l, err := net.Listen("tcp", ":0")
 		if err != nil {
 			return nil, fmt.Errorf("could not bind to a port: %v", err)
@@ -75,8 +76,8 @@ func NewTestConfig(t testing.TB) *embed.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientURL := url.URL{Scheme: "http", Host: net.JoinHostPort("localhost", strconv.Itoa(ports[0]))}
-	peerURL := url.URL{Scheme: "http", Host: net.JoinHostPort("localhost", strconv.Itoa(ports[1]))}
+	clientURL := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))}
+	peerURL := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[1]))}
 
 	cfg.ListenPeerUrls = []url.URL{peerURL}
 	cfg.AdvertisePeerUrls = []url.URL{peerURL}
@@ -236,25 +237,21 @@ func startKitva(t testing.TB, binary string, args []string) (logPath string, exi
 		t.Fatal(err)
 	}
 
-	var mu sync.Mutex
-	var stopping, early bool
+	var stopping atomic.Bool
+	var early bool
 	var waitErr error
 	done := make(chan struct{})
 	go func() {
 		err := cmd.Wait()
-		mu.Lock()
-		defer mu.Unlock()
 		waitErr = err
-		if !stopping {
+		if !stopping.Load() {
 			early = true
 			t.Errorf("kitva exited before the end of the test: %v\n%s", err, readLog(logPath))
 		}
 		close(done)
 	}()
 	t.Cleanup(func() {
-		mu.Lock()
-		stopping = true
-		mu.Unlock()
+		stopping.Store(true)
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-done:
@@ -264,8 +261,6 @@ func startKitva(t testing.TB, binary string, args []string) (logPath string, exi
 			t.Errorf("kitva did not stop within 30 s of SIGTERM\n%s", readLog(logPath))
 		}
 		logFile.Close()
-		mu.Lock()
-		defer mu.Unlock()
 		if early {
 			return
 		}

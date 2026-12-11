@@ -109,8 +109,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The storage tests
 
-- The tests dial `localhost` and kitva binds 127.0.0.1, as upstream's embedded etcd does.
-  On a Mac `localhost` tries ::1 first, so another etcd API server listening on `[::]` or `[::1]` at the drawn port takes the test's requests, and the test can pass against it; on the runner Go reads `localhost` from /etc/hosts, 127.0.0.1 first.
 - Two more packages of k8s.io/apiserver reach a server only through `RunEtcd` and are not run: `pkg/reconcilers` and `pkg/util/peerproxy`.
 
 ## The robustness harness

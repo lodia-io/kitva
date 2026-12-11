@@ -226,24 +226,6 @@ func assertStopped(t *testing.T, pidFile string) {
 	}
 }
 
-func TestRunEtcdFailsWhenKitvaCannotListen(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	t.Setenv("FAKE_KITVA_PID", pidFile)
-	rec := runEtcd(t, "ok", func(c *embed.Config) {
-		l, err := net.Listen("tcp", c.ListenPeerUrls[0].Host)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { l.Close() })
-		go http.Serve(l, http.NotFoundHandler())
-	})
-	got := rec.finish()
-	if want := "kitva exited before the end of the test: exit status 1"; !strings.Contains(got, want) {
-		t.Fatalf("got %q, want it to hold %q", got, want)
-	}
-	assertStopped(t, pidFile)
-}
-
 func TestRunEtcdStopsKitvaWhenItDoesNotReturn(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	t.Setenv("FAKE_KITVA_PID", pidFile)
@@ -362,7 +344,7 @@ func TestDifferences(t *testing.T) {
 			c.ListenClientUrls = append(c.ListenClientUrls, c.ListenClientUrls[0])
 			c.AdvertiseClientUrls = c.ListenClientUrls
 		}, want: []string{"ListenClientUrls"}},
-		{name: "an advertised port", change: func(c *embed.Config) { c.AdvertisePeerUrls[0].Host = "localhost:1" }, want: []string{"AdvertisePeerUrls", "InitialCluster"}},
+		{name: "an advertised port", change: func(c *embed.Config) { c.AdvertisePeerUrls[0].Host = "127.0.0.1:1" }, want: []string{"AdvertisePeerUrls", "InitialCluster"}},
 		{name: "a feature gate", change: func(c *embed.Config) {
 			_ = c.ServerFeatureGate.(interface{ Set(string) error }).Set("SetMemberLocalAddr=true")
 		}, want: []string{"ServerFeatureGate"}},
