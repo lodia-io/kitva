@@ -50,7 +50,11 @@ conformance:
 
 conformance-check:
 	@[ -n "$(DIR)" ] || { echo "usage: make conformance-check DIR=<the artifacts of a run>"; exit 1; }
-	cd test/conformance && KITVA_CONFORMANCE_CHECK=$(abspath $(DIR)) $(CONFORMANCE_TEST) -run '^TestCheck$$'
+	mkdir -p work
+	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CHECK=$(abspath $(DIR)) $(CONFORMANCE_TEST) -run '^TestCheck$$' 2>&1 | tee -i $(CURDIR)/work/conformance-check.log
+	$(call passed,TestCheck,conformance-check)
 
 conformance-cleanup:
-	cd test/conformance && KITVA_CONFORMANCE_CLEANUP=$(CONFORMANCE_OUT) $(CONFORMANCE_TEST) -run '^TestCleanup$$'
+	mkdir -p work
+	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CLEANUP=$(CONFORMANCE_OUT) $(CONFORMANCE_TEST) -run '^TestCleanup$$' 2>&1 | tee -i $(CURDIR)/work/conformance-cleanup.log
+	$(call passed,TestCleanup,conformance-cleanup)
