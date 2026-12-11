@@ -418,6 +418,77 @@ func TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure(t *testing.T) {
 	}
 }
 
+type failingOnce struct {
+	journal.Journal
+	op, key string
+	failed  atomic.Bool
+}
+
+func (f *failingOnce) fail(op, key string) error {
+	if op == f.op && key == f.key && f.failed.CompareAndSwap(false, true) {
+		return errStore
+	}
+	return nil
+}
+
+func (f *failingOnce) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if err := f.fail("get", key); err != nil {
+		return nil, "", err
+	}
+	return f.Journal.Get(ctx, key)
+}
+
+func (f *failingOnce) Create(ctx context.Context, key string, data []byte) (string, error) {
+	if err := f.fail("create", key); err != nil {
+		return "", err
+	}
+	return f.Journal.Create(ctx, key, data)
+}
+
+func (f *failingOnce) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	if err := f.fail("replace", key); err != nil {
+		return "", err
+	}
+	return f.Journal.Replace(ctx, key, data, tag)
+}
+
+func (f *failingOnce) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	if err := f.fail("append", log); err != nil {
+		return err
+	}
+	return f.Journal.Append(ctx, log, index, data)
+}
+
+func (f *failingOnce) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	if err := f.fail("read", log); err != nil {
+		return nil, err
+	}
+	return f.Journal.Read(ctx, log, index)
+}
+
+func TestALivingNodeWarnsOfACallItsJournalFails(t *testing.T) {
+	for _, c := range []struct{ call, op, key, warns string }{
+		{"a read of the log", "read", "t/", "the journal cannot be read"},
+		{"a read of the lock", "get", "t/lock", "the lock cannot be read"},
+		{"a write of the lock", "create", "t/lock", "the lock cannot be written"},
+		{"a renewal", "replace", "t/lock", "the lock cannot be renewed"},
+		{"a write of a segment", "append", "t/", "a segment cannot be written"},
+	} {
+		t.Run(c.call, func(t *testing.T) {
+			logged := &logLines{}
+			n := startNode(t, &failingOnce{Journal: testBucket(t), op: c.op, key: c.key}, "t/", func(cfg *Config) {
+				cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
+				cfg.Ledger.Log = cfg.Log
+			})
+			n.waitServing(t)
+			got := logged.aboveInfo()
+			if len(got) != 1 || !strings.HasPrefix(got[0], `level=WARN msg="`+c.warns+`" `) || !strings.HasSuffix(got[0], ` err="`+errStore.Error()+`"`) {
+				t.Errorf("the node whose journal failed %s logged above INFO:\n%s\nwant one WARN %q of %q", c.call, strings.Join(got, "\n"), c.warns, errStore)
+			}
+		})
+	}
+}
+
 type deaf struct{ journal.Journal }
 
 func (d deaf) Get(ctx context.Context, key string) ([]byte, string, error) {
@@ -850,7 +921,11 @@ func (f *failingCheckpoints) Create(ctx context.Context, key string, data []byte
 
 func TestAForcedCheckpointThatIsNotWrittenFails(t *testing.T) {
 	f := &failingCheckpoints{Journal: testBucket(t)}
-	a := startNode(t, f, "t/", nil)
+	logged := &logLines{}
+	a := startNode(t, f, "t/", func(cfg *Config) {
+		cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
+		cfg.Ledger.Log = cfg.Log
+	})
 	a.waitServing(t)
 	for i := range 3 {
 		if _, err := a.client.Put(short(t), fmt.Sprintf("/k/%03d", i), "v"); err != nil {
@@ -862,6 +937,10 @@ func TestAForcedCheckpointThatIsNotWrittenFails(t *testing.T) {
 	t.Logf("the forced checkpoint whose create failed answered %v", err)
 	if err == nil {
 		t.Errorf("the forced checkpoint answered nil though it was not written")
+	}
+	want := []string{`level=WARN msg="checkpoint failed" err="the checkpoint's create is cut"`}
+	if got := logged.aboveInfo(); !slices.Equal(got, want) {
+		t.Errorf("the forced checkpoint whose create failed logged %q above INFO, want %q", got, want)
 	}
 }
 
