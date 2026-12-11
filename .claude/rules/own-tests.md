@@ -3,7 +3,7 @@ paths:
   - "test/**"
   - "hack/conformance/**"
   - ".github/workflows/ci.yml"
-  - ".github/workflows/robustness.yml"
+  - ".github/workflows/nightly-robustness.yml"
   - ".github/workflows/conformance.yml"
 ---
 
@@ -15,5 +15,5 @@ What each suite runs and why is in [docs/decisions/proving-it.md](../../docs/dec
 - A version bump of the storage tests goes through `make storage-bump VERSION=<version>`, never `go mod tidy`: it moves `go.mod`, and prints the hash of upstream's file and the number of tests each package lists when they changed, which change in `test/storage/pins.go` in the same commit, with the swapped file ported; a bump of the conformance run changes `KUBERNETES_VERSION`, the node image's digest and the suite's hash together.
 - No suite lists a failure as expected: a failure of the storage tests, the robustness tests or the conformance run is fixed.
 - A way around upstream's harness is a workaround: a `// @todo` at its site saying what to undo, and an item in `todo.md`.
-- The robustness and conformance workflows run at night, on demand, and on a pull request that changes them; never add a path of Kitva's own code to their triggers.
+- The robustness and conformance workflows run on demand and on a pull request that changes them, and at night once the repository is public; never add a path of Kitva's own code to their triggers.
 - Every container, volume, cluster and image tag the conformance run makes carries its run's id, and the run removes only what bears it; kind and hydrophone reach the cluster only through the run's own kubeconfig.

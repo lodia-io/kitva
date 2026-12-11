@@ -48,13 +48,14 @@ Three of upstream's suites run against Kitva's binary ([proving it](docs/decisio
 
 ```sh
 make storage              # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
-(cd test/robustness && KUBECONFIG=/nonexistent KITVA_ROBUSTNESS_FOR=10m go test -run '^TestRobustness$' -timeout 0 -v ./...)  # etcd's robustness tests
+make robustness KITVA_ROBUSTNESS_FOR=10m  # etcd's robustness tests; 30 minutes by default
 hack/conformance/run.sh   # Kubernetes' conformance on kind; about 45 minutes, with Docker, kind, hydrophone and yq
 ```
 
 `TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first violation.
-`KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default the temporary directory.
-CI runs the storage tests on every pull request, and the robustness tests and the conformance run every night.
+`KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default `work/robustness`.
+CI runs the storage tests and the robustness harness's own tests on every pull request.
+The robustness tests and the conformance run run on demand and on a pull request that changes them, and every night once the repository is public.
 
 ## Run it
 

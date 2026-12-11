@@ -1,26 +1,23 @@
-name: robustness
+name: nightly-robustness
 
 on:
-  schedule:
-    - cron: "30 1 * * *"
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/robustness.yml
+      - .github/workflows/nightly-robustness.yml
       - test/robustness/**
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   robustness:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      KUBECONFIG: /nonexistent
-    defaults:
-      run:
-        working-directory: test/robustness
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,15 +28,10 @@ jobs:
           cache-dependency-path: |
             go.sum
             test/robustness/go.sum
-      - run: go vet ./...
-      - run: go test -count=1 -race -skip '^TestRobustness$' ./...
-      - name: Run etcd's robustness tests against Kitva
-        env:
-          KITVA_ROBUSTNESS_FOR: 30m
-        run: |
-          RESULTS_DIR="$RUNNER_TEMP/robustness" go test -count=1 -run '^TestRobustness$' -timeout 0 -v ./...
+      - run: make robustness
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !success() }}
+        if: always()
         with:
           name: robustness-report
-          path: ${{ runner.temp }}/robustness
+          path: work/robustness
+          if-no-files-found: ignore

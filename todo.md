@@ -123,6 +123,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The nightly draw leaves out `LoseTheWritersAnswers` and `RefuseTheWritersCalls` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names the failpoint (`filter.draws` in `test/robustness/robustness_test.go`), since on the private runner (2 vCPU, 7 GiB) PR #5's run timed out at 5 minutes validating one of them.
   A Mac validated that history as linearizable in 55 s and 12 GB: it holds 9 failed CAS deletes with no return time, which etcd's `patchOperations` cannot place.
   Undo it once etcd's validator gives a failed delete that persisted a return time, or once the runner holds such a validation: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the two `delete` calls and the 12 in `TestTheDrawReachesEveryScenario`, and this item.
+- `nightly-robustness.yml` has no `schedule:` trigger while the repository is private, since the private plan's 2,000 minutes do not hold the nightlies.
+  Add `schedule:` with `cron: "30 1 * * *"` back to it once the repository is public, and delete this item.
 
 ## The conformance run
 
