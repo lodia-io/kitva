@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -72,3 +76,24 @@ jobs:
       - run: go vet ./...
       - run: KUBECONFIG=/nonexistent go test -count=1 -race ./...
       - run: ./with-kitva.sh
+
+  robustness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: /nonexistent
+    defaults:
+      run:
+        working-directory: test/robustness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/robustness/go.sum
+      - run: go vet ./...
+      - run: go test -count=1 -race -skip '^TestRobustness$' ./...
