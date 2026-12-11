@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -223,6 +224,45 @@ func TestTheCleanupRemovesWhatBearsTheRunsIDAlone(t *testing.T) {
 				t.Errorf("kitva.log is saved: %v, want %v", saved, want)
 			}
 		})
+	}
+}
+
+func TestTheCleanupLeavesARunWhoseProcessLives(t *testing.T) {
+	under := t.TempDir()
+	plant := func(id string, files map[string]string) {
+		dir := filepath.Join(under, id)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			write(name, content)(t, dir)
+		}
+	}
+	ended := exec.Command("sh", "-c", "exit 0")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	plant("00000001", nil)
+	(&run{id: "00000001", dir: filepath.Join(under, "00000001")}).record(t)
+	for name, want := range map[string]string{"run-id": "00000001\n", "run-pid": strconv.Itoa(os.Getpid()) + "\n"} {
+		if got := read(t, filepath.Join(under, "00000001", name)); got != want {
+			t.Errorf("the run recorded %q in %s, want %q", got, name, want)
+		}
+	}
+	plant("00000002", map[string]string{"run-id": "00000002\n", "run-pid": strconv.Itoa(ended.Process.Pid) + "\n"})
+	plant("00000003", map[string]string{"run-id": "00000003\n"})
+	fake, calls := fakeTools(t, `"kind get clusters") echo kind ;;`)
+
+	cleanUpRuns(t.Context(), t, under, fake)
+
+	var cleaned []string
+	for _, call := range callsIn(t, calls) {
+		if _, id, ok := strings.Cut(call, "docker ps --all --quiet --no-trunc --filter label=io.kitva.conformance.run="); ok {
+			cleaned = append(cleaned, id)
+		}
+	}
+	if want := []string{"00000002", "00000003"}; !slices.Equal(cleaned, want) {
+		t.Errorf("the runs cleaned are %q, want %q: the run of this process lives and is left alone, the runs of an ended process and of none are not", cleaned, want)
 	}
 }
 

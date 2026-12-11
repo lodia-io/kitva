@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"testing"
 
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
@@ -304,4 +305,15 @@ func servedCalls(dir string) (map[string]float64, error) {
 		}
 	}
 	return served, nil
+}
+
+func TestCheck(t *testing.T) {
+	dir := os.Getenv("KITVA_CONFORMANCE_CHECK")
+	if dir == "" {
+		t.Skip("KITVA_CONFORMANCE_CHECK names no directory of a run's artifacts")
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("%s is not a directory: %v", dir, err)
+	}
+	reportAll(t, dir)
 }

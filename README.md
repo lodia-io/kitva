@@ -55,7 +55,8 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first violation.
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default `work/robustness`.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
-A run removes the cluster, the container, the volume and the image tag it made; one stopped before that, by a second ^C or by `go test`'s timeout, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance`.
+A run removes the cluster, the container, the volume and the image tag it made; one stopped before that, by a second ^C or by `go test`'s timeout, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
+A run records its process id in `run-pid` beside its `run-id`, and the cleanup leaves a run whose process still lives alone.
 CI runs the storage tests and the robustness harness's own tests on every pull request.
 The robustness and conformance workflows run on demand and on a pull request that changes them, and every night once the repository is public.
 

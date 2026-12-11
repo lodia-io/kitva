@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -213,7 +214,8 @@ func TestEachBrokenArtifactFailsTheChecks(t *testing.T) {
 		{"Range and Txn calls of another service", sub("metrics.txt", `^(.*grpc_method="(Range|Txn)".*)grpc_service="etcdserverpb.KV"`, `${1}grpc_service="etcdserverpb.Lease"`), "no Range or no Txn"},
 		{"Range calls of another series", both(
 			sub("metrics.txt", `^(.*grpc_method="Range".*\}) .*$`, "${1} 0"),
-			appendLine("metrics.txt", `grpc_client_handled_total{grpc_code="OK",grpc_method="Range",grpc_service="etcdserverpb.KV",grpc_type="unary"} 7`),
+			appendLine("metrics.txt", "# TYPE grpc_client_handled_total counter\n"+
+				`grpc_client_handled_total{grpc_code="OK",grpc_method="Range",grpc_service="etcdserverpb.KV",grpc_type="unary"} 7`),
 		), "no Range or no Txn"},
 
 		{"a missing spec", firstSpec(func(string) []string { return nil }), "1 specs of the list did not pass"},
@@ -302,6 +304,53 @@ func TestTheJUnitCheck(t *testing.T) {
 			}
 			if !strings.Contains(strings.Join(problems, "\n"), c.want) {
 				t.Fatalf("the problems found do not say %q: %q", c.want, problems)
+			}
+		})
+	}
+}
+
+func TestEachCheckFailsTestCheckWhenItsArtifactsAreBroken(t *testing.T) {
+	passing := extract(t, filepath.Join("testdata", "passing.tar.gz"))
+	testCheck := func(dir string) (string, error) {
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCheck$", "-test.count=1", "-test.v")
+		child.Env = append(os.Environ(), "KITVA_CONFORMANCE_CHECK="+dir)
+		out, err := child.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := testCheck(passing); err != nil || !strings.Contains(out, "--- PASS: TestCheck") {
+		t.Fatalf("TestCheck on the artifacts of a passing run: %v\n%s", err, out)
+	}
+	rows := []struct {
+		name  string
+		plant plant
+		want  string
+	}{
+		{"the list", appendLine("conformance.yaml", "# changed"), "is not the file of v1.37.0"},
+		{"the nodes", write("nodes.txt", "v1.37.0\nv1.37.0\n"), "nodes are not three"},
+		{"hydrophone", write("hydrophone.exit", "1\n"), "did not exit 0"},
+		{"the specs", firstSpec(func(string) []string { return nil }), "1 specs of the list did not pass"},
+		{"the flags", remove("endpoint.txt"), "was not saved"},
+		{"Kitva's log", appendLine("kitva.log", `time=2026-12-10T14:40:00.000Z level=WARN msg="x"`), "not slog's at INFO"},
+		{"the container", sub("container-end.txt", `restarts=0`, "restarts=1"), "restarted or stopped"},
+		{"the journal", sub("container-config.txt", `file:///data`, "file:///tmp"), "journal is not file:///data"},
+		{"the metrics", remove("metrics.txt"), "no Range or no Txn"},
+	}
+	if len(rows) != len(checks) {
+		t.Fatalf("%d rows for %d checks: each check needs a row that breaks it", len(rows), len(checks))
+	}
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(passing)); err != nil {
+				t.Fatal(err)
+			}
+			c.plant(t, dir)
+			out, err := testCheck(dir)
+			if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+				t.Fatalf("TestCheck did not fail: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, c.want) {
+				t.Fatalf("TestCheck's output does not say %q:\n%s", c.want, out)
 			}
 		})
 	}

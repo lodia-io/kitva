@@ -4,15 +4,12 @@ package conformance
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"math/rand/v2"
 	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,7 +21,7 @@ func TestConformance(t *testing.T) {
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	r := &run{id: fmt.Sprintf("%08x", rand.Uint32()), dir: t.ArtifactDir(), kubeconfig: filepath.Join(t.TempDir(), "kubeconfig")}
-	r.save(t, "run-id", r.id+"\n")
+	r.record(t)
 	t.Logf("run %s", r.id)
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -38,7 +35,7 @@ func TestConformance(t *testing.T) {
 	r.createCluster(ctx, t, endpoint)
 	r.checkControlPlane(ctx, t)
 	r.runSuite(ctx, t)
-	report(t, r.dir, checks...)
+	reportAll(t, r.dir)
 	t.Logf("run %s done after %s", r.id, time.Since(start).Round(time.Second))
 }
 
@@ -52,44 +49,14 @@ func goTool(ctx context.Context, t *testing.T, name string) string {
 	return strings.TrimSpace(path)
 }
 
-func TestCheck(t *testing.T) {
-	dir := os.Getenv("KITVA_CONFORMANCE_CHECK")
-	if dir == "" {
-		t.Skip("KITVA_CONFORMANCE_CHECK names no directory of a run's artifacts")
-	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		t.Fatalf("%s is not a directory: %v", dir, err)
-	}
-	report(t, dir, checks...)
-}
-
-var runID = regexp.MustCompile(`^[0-9a-f]{8}$`)
-
-// TestCleanup removes what bears the id of each run whose artifacts are under KITVA_CONFORMANCE_CLEANUP, and saves the
-// logs of what it finds there, for a run that was stopped before its own cleanup.
+// TestCleanup removes what bears the id of each run whose artifacts are under KITVA_CONFORMANCE_CLEANUP and whose process
+// is gone, and saves the logs of what it finds there, for a run that was stopped before its own cleanup.
 func TestCleanup(t *testing.T) {
 	under := os.Getenv("KITVA_CONFORMANCE_CLEANUP")
 	if under == "" {
 		t.Skip("KITVA_CONFORMANCE_CLEANUP names no directory of runs' artifacts")
 	}
-	kind := goTool(t.Context(), t, "kind")
-	err := filepath.WalkDir(under, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.Name() != "run-id" {
-			return err
-		}
-		id := strings.TrimSpace(firstLine(filepath.Dir(path), "run-id"))
-		if !runID.MatchString(id) {
-			t.Errorf("%s holds no run id: %q", path, id)
-			return nil
-		}
-		t.Logf("run %s, %s", id, filepath.Dir(path))
-		r := &run{id: id, dir: filepath.Dir(path), kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), tools: tools{docker: "docker", kind: kind}}
-		r.cleanUp(t.Context(), t, true)
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal(err)
-	}
+	cleanUpRuns(t.Context(), t, under, tools{docker: "docker", kind: goTool(t.Context(), t, "kind")})
 }
 
 func (r *run) fetchList(ctx context.Context, t testing.TB) {
@@ -198,22 +165,4 @@ func (r *run) checkControlPlane(ctx context.Context, t testing.TB) {
 	if !report(t, r.dir, checkNodes, checkFlags) {
 		t.Fatal("the control plane does not run on Kitva as designed")
 	}
-}
-
-// report runs the checks of the artifacts in dir, logs what each found and fails t with each problem, and returns whether
-// none found any.
-func report(t testing.TB, dir string, checks ...check) bool {
-	t.Helper()
-	ok := true
-	for _, c := range checks {
-		found, problems := c(dir)
-		if len(problems) == 0 {
-			t.Log(found)
-		}
-		for _, p := range problems {
-			t.Error(p)
-			ok = false
-		}
-	}
-	return ok
 }

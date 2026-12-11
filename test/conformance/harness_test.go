@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -64,6 +66,13 @@ func (r *run) save(t testing.TB, name, data string) {
 	if err := os.WriteFile(r.path(name), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// record writes run-pid before run-id, by which cleanUpRuns finds a run, so that a run with an id has a process id.
+func (r *run) record(t testing.TB) {
+	t.Helper()
+	r.save(t, "run-pid", strconv.Itoa(os.Getpid())+"\n")
+	r.save(t, "run-id", r.id+"\n")
 }
 
 // output runs a command and returns what it printed on stdout; its error carries what it printed on stderr.
@@ -259,4 +268,68 @@ func (r *run) cleanUp(ctx context.Context, t testing.TB, failed bool) {
 			t.Error(err)
 		}
 	}
+}
+
+var runID = regexp.MustCompile(`^[0-9a-f]{8}$`)
+
+func lives(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// cleanUpRuns cleans up each run under dir whose process is gone; a run with no run-pid is cleaned too.
+func cleanUpRuns(ctx context.Context, t testing.TB, under string, tools tools) {
+	t.Helper()
+	err := filepath.WalkDir(under, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != "run-id" {
+			return err
+		}
+		dir := filepath.Dir(path)
+		id := strings.TrimSpace(firstLine(dir, "run-id"))
+		if !runID.MatchString(id) {
+			t.Errorf("%s holds no run id: %q", path, id)
+			return nil
+		}
+		if recorded := strings.TrimSpace(firstLine(dir, "run-pid")); recorded != "" {
+			pid, err := strconv.Atoi(recorded)
+			if err != nil || pid <= 0 {
+				t.Errorf("%s holds no process id: %q", filepath.Join(dir, "run-pid"), recorded)
+				return nil
+			}
+			if lives(pid) {
+				t.Logf("run %s, %s: its process %d lives, left alone", id, dir, pid)
+				return nil
+			}
+		}
+		t.Logf("run %s, %s", id, dir)
+		r := &run{id: id, dir: dir, kubeconfig: filepath.Join(t.TempDir(), "kubeconfig"), tools: tools}
+		r.cleanUp(ctx, t, true)
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+}
+
+// report runs the checks of the artifacts in dir, logs what each found and fails t with each problem, and returns whether
+// none found any.
+func report(t testing.TB, dir string, checks ...check) bool {
+	t.Helper()
+	ok := true
+	for _, c := range checks {
+		found, problems := c(dir)
+		if len(problems) == 0 {
+			t.Log(found)
+		}
+		for _, p := range problems {
+			t.Error(p)
+			ok = false
+		}
+	}
+	return ok
+}
+
+func reportAll(t testing.TB, dir string) {
+	t.Helper()
+	report(t, dir, checks...)
 }
