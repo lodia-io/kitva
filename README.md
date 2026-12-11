@@ -44,6 +44,18 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
+Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
+
+```sh
+test/storage/run.sh       # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
+(cd test/robustness && KUBECONFIG=/nonexistent KITVA_ROBUSTNESS_FOR=10m go test -run '^TestRobustness$' -timeout 0 -v ./...)  # etcd's robustness tests
+hack/conformance/run.sh   # Kubernetes' conformance on kind; about 45 minutes, with Docker, kind, hydrophone and yq
+```
+
+`TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first violation.
+`KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default the temporary directory.
+CI runs the storage tests on every pull request, and the robustness tests and the conformance run every night.
+
 ## Run it
 
 ```sh
@@ -157,6 +169,9 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `internal/kitvapb` | the generated code of `proto/kitva/v1`, the format of the log and of a checkpoint |
 | `proto` | `kitva/v1` is Kitva's own, `kitva/journal/v1` is the service of a provider; `etcd` is etcd's API at v3.7.0, stripped by `proto/vendor.py` |
 | `lab` | the lab, and `lab/tool`, a small client of it |
+| `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
+| `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
+| `hack/conformance` | Kubernetes' conformance on kind with Kitva as the only store |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing
