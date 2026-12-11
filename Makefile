@@ -48,10 +48,13 @@ conformance:
 	set -o pipefail; cd test/conformance && $(CONFORMANCE_TEST) -run '^TestConformance$$' -timeout 75m -artifacts -outputdir $(CONFORMANCE_OUT) 2>&1 | tee -i $(CURDIR)/work/conformance.log
 	$(call passed,TestConformance,conformance)
 
+# DIR comes from make's command line only: an exported DIR must not fill it.
+CHECK_DIR = $(if $(filter command line,$(origin DIR)),$(DIR))
+
 conformance-check:
-	@[ -n "$(DIR)" ] || { echo "usage: make conformance-check DIR=<the artifacts of a run>"; exit 1; }
+	@[ -n "$(CHECK_DIR)" ] || { echo "usage: make conformance-check DIR=<the artifacts of a run>"; exit 1; }
 	mkdir -p work
-	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CHECK=$(abspath $(DIR)) $(CONFORMANCE_TEST) -run '^TestCheck$$' 2>&1 | tee -i $(CURDIR)/work/conformance-check.log
+	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CHECK=$(abspath $(CHECK_DIR)) $(CONFORMANCE_TEST) -run '^TestCheck$$' 2>&1 | tee -i $(CURDIR)/work/conformance-check.log
 	$(call passed,TestCheck,conformance-check)
 
 conformance-cleanup:
