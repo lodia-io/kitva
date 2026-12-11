@@ -2,6 +2,7 @@ package robustness
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,20 +38,14 @@ func kitvaBinary(t *testing.T) string {
 		cmd := exec.CommandContext(context.Background(), "go", "build", "-o", built.path, "./cmd/kitva")
 		cmd.Dir = filepath.Join("..", "..")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			built.err = &buildError{err: err, out: out}
+			built.err = fmt.Errorf("go build ./cmd/kitva: %w\n%s", err, out)
+			return
 		}
+		// the runs of this test binary that tests start take the binary from the environment instead of building it again
+		built.err = os.Setenv("KITVA_BINARY", built.path)
 	})
 	if built.err != nil {
 		t.Fatal(built.err)
 	}
 	return built.path
-}
-
-type buildError struct {
-	err error
-	out []byte
-}
-
-func (e *buildError) Error() string {
-	return "go build ./cmd/kitva: " + e.err.Error() + "\n" + string(e.out)
 }

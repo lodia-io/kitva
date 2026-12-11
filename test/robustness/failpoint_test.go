@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 )
 
@@ -36,26 +37,19 @@ func injected(t *testing.T, f Failpoint, c *Cluster) {
 	require.NoError(t, f.Inject(ctx, zap.NewNop(), c))
 }
 
-func TestKillStartsTheWriterAgainAndAnotherServes(t *testing.T) {
-	c := startedCluster(t, 3)
-	writer, err := c.Writer(t.Context())
-	require.NoError(t, err)
-	before := writer.Exited()
+func TestAKilledOrStoppedWriterStartsAgainAndAnotherServes(t *testing.T) {
+	for _, f := range []Failpoint{kill{}, stopInOrder{}} {
+		t.Run(f.Name(), func(t *testing.T) {
+			c := startedCluster(t, 3)
+			writer, err := c.Writer(t.Context())
+			require.NoError(t, err)
+			before := writer.Exited()
 
-	injected(t, kill{}, c)
-	require.True(t, isClosed(before), "the writer was killed")
-	require.False(t, isClosed(writer.Exited()), "the writer runs again")
-}
-
-func TestStopInOrderStartsTheWriterAgainAndAnotherServes(t *testing.T) {
-	c := startedCluster(t, 3)
-	writer, err := c.Writer(t.Context())
-	require.NoError(t, err)
-	before := writer.Exited()
-
-	injected(t, stopInOrder{}, c)
-	require.True(t, isClosed(before), "the writer was stopped")
-	require.False(t, isClosed(writer.Exited()), "the writer runs again")
+			injected(t, f, c)
+			require.True(t, isClosed(before), "the writer ended")
+			require.False(t, isClosed(writer.Exited()), "the writer runs again")
+		})
+	}
 }
 
 func TestKillAllKillsEveryProcessAndStartsThemAgain(t *testing.T) {
@@ -67,6 +61,14 @@ func TestKillAllKillsEveryProcessAndStartsThemAgain(t *testing.T) {
 		require.True(t, isClosed(before[i]), "process %d was killed", p.Index)
 		require.False(t, isClosed(p.Exited()), "process %d runs again", p.Index)
 	}
+}
+
+func putsUntil(ctx context.Context, cli *clientv3.Client, wg *sync.WaitGroup) {
+	wg.Go(func() {
+		for ctx.Err() == nil {
+			_, _ = cli.Put(ctx, "a", "1")
+		}
+	})
 }
 
 func callsTheJournalAgain(t *testing.T, c *Cluster, p *Process) {
@@ -93,11 +95,7 @@ func TestStrandAStandbyResumesTheOtherStandbyAndItCallsTheJournalAgain(t *testin
 	other := c.Standbys(writer)[1]
 	ctx, cancel := context.WithCancel(t.Context())
 	var puts sync.WaitGroup
-	puts.Go(func() {
-		for ctx.Err() == nil {
-			_, _ = cli.Put(ctx, "a", "1")
-		}
-	})
+	putsUntil(ctx, cli, &puts)
 
 	injected(t, strandAStandby{}, c)
 	cancel()
@@ -118,11 +116,7 @@ func TestLoseTheWritersAnswersOnALoneWriterIsShorterThanItsLock(t *testing.T) {
 	cli := clientOf(t, c)
 	ctx, cancel := context.WithCancel(t.Context())
 	var puts sync.WaitGroup
-	puts.Go(func() {
-		for ctx.Err() == nil {
-			_, _ = cli.Put(ctx, "a", "1")
-		}
-	})
+	putsUntil(ctx, cli, &puts)
 	start := time.Now()
 	injected(t, flaky{name: "LoseTheWritersAnswers", mode: Lose}, c)
 	took := time.Since(start)
@@ -136,7 +130,7 @@ func lateInARenewalPeriod(t *testing.T, c *Cluster, proc int) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	mark := c.Store.Len()
-	require.NoError(t, c.Store.Wait(ctx, "a renewal of the lock", func() bool {
+	require.NoError(t, Wait(ctx, "a renewal of the lock", func() bool {
 		return c.Store.Count(mark, func(e Event) bool {
 			return e.Done && e.Call.Proc == proc && e.Call.Op == "replace" && e.Call.Keys[0] == Prefix+"lock" && e.Err == ""
 		}) > 0
@@ -157,21 +151,25 @@ func answersReady(ctx context.Context, p *Process) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-var flakyFailpoints = []flaky{{name: "LoseTheWritersAnswers", mode: Lose}, {name: "RefuseTheWritersCalls", mode: Fail}}
+func flakyFailpoints() []flaky {
+	var out []flaky
+	for _, f := range Failpoints {
+		if f, ok := f.(flaky); ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
 
 func TestALoneWriterKeepsItsLockThroughAFaultThatFailsItsJournalCalls(t *testing.T) {
-	for _, f := range flakyFailpoints {
+	for _, f := range flakyFailpoints() {
 		t.Run(f.name, func(t *testing.T) {
 			c := startedCluster(t, 1)
 			cli := clientOf(t, c)
 			ctx, cancel := context.WithCancel(t.Context())
 			var served, unready atomic.Int64
 			var loops sync.WaitGroup
-			loops.Go(func() {
-				for ctx.Err() == nil {
-					_, _ = cli.Put(ctx, "a", "1")
-				}
-			})
+			putsUntil(ctx, cli, &loops)
 			loops.Go(func() {
 				for ctx.Err() == nil {
 					if answersReady(ctx, c.Procs[0]) {
@@ -193,7 +191,7 @@ func TestALoneWriterKeepsItsLockThroughAFaultThatFailsItsJournalCalls(t *testing
 }
 
 func TestAStandbyTakesTheLockOfAWriterWhoseCallsFailForTwoSeconds(t *testing.T) {
-	for _, f := range flakyFailpoints {
+	for _, f := range flakyFailpoints() {
 		t.Run(f.name, func(t *testing.T) {
 			c := startedCluster(t, 3)
 			cli := clientOf(t, c)
@@ -201,11 +199,7 @@ func TestAStandbyTakesTheLockOfAWriterWhoseCallsFailForTwoSeconds(t *testing.T) 
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			var puts sync.WaitGroup
-			puts.Go(func() {
-				for ctx.Err() == nil {
-					_, _ = cli.Put(ctx, "a", "1")
-				}
-			})
+			putsUntil(ctx, cli, &puts)
 			lateInARenewalPeriod(t, c, writer.Index)
 			start := time.Now()
 			injected(t, f, c)

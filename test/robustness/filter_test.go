@@ -22,106 +22,103 @@ func reportOf(ops ...porcupine.Operation) []report.ClientReport {
 	return []report.ClientReport{{ClientID: 1, KeyValue: ops}}
 }
 
-func TestAFailedTransactionWithAnUnpersistedUniquePutAndADeleteOfAPersistedKeyIsDropped(t *testing.T) {
-	failed := clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true)
-	other := clientOp(txnReq(delOp("b")), false)
-	reports := reportOf(failed, other)
-
-	got := dropUnpersistedTxns(reports, []model.EtcdRequest{txnReq(delOp("b"))})
-	require.Equal(t, []porcupine.Operation{other}, got[0].KeyValue)
-	require.Len(t, reports[0].KeyValue, 2, "the reports as recorded are not changed")
+func branches(success, failure model.EtcdOperation) model.EtcdRequest {
+	return model.EtcdRequest{Type: model.Txn, Txn: &model.TxnRequest{
+		OperationsOnSuccess: []model.EtcdOperation{success},
+		OperationsOnFailure: []model.EtcdOperation{failure},
+	}}
 }
 
-func TestAFailedTransactionWhoseUniquePutPersistedIsKept(t *testing.T) {
-	failed := clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true)
-	other := clientOp(txnReq(delOp("b")), false)
-
-	got := dropUnpersistedTxns(reportOf(failed, other), []model.EtcdRequest{txnReq(putOp("a", "1", 0)), txnReq(delOp("b"))})
-	require.Equal(t, []porcupine.Operation{failed, other}, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWhoseUniqueDeletePersistedIsKept(t *testing.T) {
-	failed := clientOp(txnReq(delOp("b")), true)
-
-	got := dropUnpersistedTxns(reportOf(failed), []model.EtcdRequest{txnReq(delOp("b"))})
-	require.Equal(t, []porcupine.Operation{failed}, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWhoseOtherBranchOnlyHasNonUniqueWritesIsKept(t *testing.T) {
-	failed := clientOp(model.EtcdRequest{Type: model.Txn, Txn: &model.TxnRequest{
-		OperationsOnSuccess: []model.EtcdOperation{putOp("a", "1", 0)},
-		OperationsOnFailure: []model.EtcdOperation{putOp("c", "2", 0)},
-	}}, true)
-	other := clientOp(txnReq(putOp("c", "2", 0)), false)
-
-	got := dropUnpersistedTxns(reportOf(failed, other), []model.EtcdRequest{txnReq(putOp("c", "2", 0))})
-	require.Equal(t, []porcupine.Operation{failed, other}, got[0].KeyValue)
-}
-
-func TestASuccessfulTransactionIsNeverDropped(t *testing.T) {
-	succeeded := clientOp(txnReq(putOp("a", "1", 0)), false)
-
-	got := dropUnpersistedTxns(reportOf(succeeded), []model.EtcdRequest{txnReq(putOp("z", "9", 0))})
-	require.Equal(t, []porcupine.Operation{succeeded}, got[0].KeyValue)
-}
-
-func TestAFailedRequestThatIsNoTransactionIsKept(t *testing.T) {
-	failed := clientOp(grantReq(), true)
-
-	got := dropUnpersistedTxns(reportOf(failed), []model.EtcdRequest{txnReq(putOp("z", "9", 0))})
-	require.Equal(t, []porcupine.Operation{failed}, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWithANonUniqueDeleteIsKept(t *testing.T) {
-	failed := clientOp(txnReq(delOp("b")), true)
-	other := clientOp(txnReq(delOp("b")), false)
-	got := dropUnpersistedTxns(reportOf(failed, other), []model.EtcdRequest{txnReq(putOp("z", "9", 0))})
-	require.Equal(t, []porcupine.Operation{failed, other}, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWithAnUnpersistedUniqueDeleteIsDropped(t *testing.T) {
-	failed := clientOp(txnReq(delOp("b")), true)
-	got := dropUnpersistedTxns(reportOf(failed), []model.EtcdRequest{txnReq(putOp("z", "9", 0))})
-	require.Empty(t, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWhoseFailureBranchWritePersistedIsKept(t *testing.T) {
-	failed := clientOp(model.EtcdRequest{Type: model.Txn, Txn: &model.TxnRequest{
-		OperationsOnSuccess: []model.EtcdOperation{putOp("a", "1", 0)},
-		OperationsOnFailure: []model.EtcdOperation{putOp("c", "2", 0)},
-	}}, true)
-	got := dropUnpersistedTxns(reportOf(failed), []model.EtcdRequest{txnReq(putOp("c", "2", 0))})
-	require.Equal(t, []porcupine.Operation{failed}, got[0].KeyValue)
-}
-
-func TestADeleteInAnotherTransactionsFailureBranchCountsAgainstUniqueness(t *testing.T) {
-	failed := clientOp(txnReq(delOp("b")), true)
-	other := clientOp(model.EtcdRequest{Type: model.Txn, Txn: &model.TxnRequest{
-		OperationsOnSuccess: []model.EtcdOperation{putOp("x", "1", 0)},
-		OperationsOnFailure: []model.EtcdOperation{delOp("b")},
-	}}, false)
-	got := dropUnpersistedTxns(reportOf(failed, other), []model.EtcdRequest{txnReq(putOp("x", "1", 0))})
-	require.Equal(t, []porcupine.Operation{failed, other}, got[0].KeyValue)
-}
-
-func TestAPersistedNonUniquePutKeepsNoFailedTransaction(t *testing.T) {
-	failed := clientOp(txnReq(putOp("a", "1", 0), putOp("c", "2", 0)), true)
-	other := clientOp(txnReq(putOp("c", "2", 0)), false)
-	got := dropUnpersistedTxns(reportOf(failed, other), []model.EtcdRequest{txnReq(putOp("c", "2", 0))})
-	require.Equal(t, []porcupine.Operation{other}, got[0].KeyValue)
-}
-
-func TestAFailedTransactionWhoseUniqueDeletePersistedBesideAnUnpersistedPutIsKept(t *testing.T) {
-	failed := clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true)
-	got := dropUnpersistedTxns(reportOf(failed), []model.EtcdRequest{txnReq(delOp("b"))})
-	require.Equal(t, []porcupine.Operation{failed}, got[0].KeyValue)
-}
-
-func TestTheFilterLeavesTheReportsItIsGiven(t *testing.T) {
-	failed := clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true)
-	other := clientOp(txnReq(delOp("b")), false)
-	reports := reportOf(failed, other)
-	before := slices.Clone(reports[0].KeyValue)
-	dropUnpersistedTxns(reports, []model.EtcdRequest{txnReq(delOp("b"))})
-	require.Equal(t, before, reports[0].KeyValue)
+func TestOnlyAFailedTransactionOfUniqueWritesThatNonePersistedIsDropped(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		ops       []porcupine.Operation
+		persisted []model.EtcdRequest
+		kept      []int
+	}{
+		{
+			name:      "an unpersisted unique put and a delete of a persisted key",
+			ops:       []porcupine.Operation{clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true), clientOp(txnReq(delOp("b")), false)},
+			persisted: []model.EtcdRequest{txnReq(delOp("b"))},
+			kept:      []int{1},
+		},
+		{
+			name:      "a unique put that persisted",
+			ops:       []porcupine.Operation{clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true), clientOp(txnReq(delOp("b")), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("a", "1", 0)), txnReq(delOp("b"))},
+			kept:      []int{0, 1},
+		},
+		{
+			name:      "a unique delete that persisted",
+			ops:       []porcupine.Operation{clientOp(txnReq(delOp("b")), true)},
+			persisted: []model.EtcdRequest{txnReq(delOp("b"))},
+			kept:      []int{0},
+		},
+		{
+			name:      "another branch with only non-unique writes",
+			ops:       []porcupine.Operation{clientOp(branches(putOp("a", "1", 0), putOp("c", "2", 0)), true), clientOp(txnReq(putOp("c", "2", 0)), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("c", "2", 0))},
+			kept:      []int{0, 1},
+		},
+		{
+			name:      "a successful transaction",
+			ops:       []porcupine.Operation{clientOp(txnReq(putOp("a", "1", 0)), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("z", "9", 0))},
+			kept:      []int{0},
+		},
+		{
+			name:      "a failed request that is no transaction",
+			ops:       []porcupine.Operation{clientOp(grantReq(), true)},
+			persisted: []model.EtcdRequest{txnReq(putOp("z", "9", 0))},
+			kept:      []int{0},
+		},
+		{
+			name:      "a non-unique delete",
+			ops:       []porcupine.Operation{clientOp(txnReq(delOp("b")), true), clientOp(txnReq(delOp("b")), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("z", "9", 0))},
+			kept:      []int{0, 1},
+		},
+		{
+			name:      "an unpersisted unique delete",
+			ops:       []porcupine.Operation{clientOp(txnReq(delOp("b")), true)},
+			persisted: []model.EtcdRequest{txnReq(putOp("z", "9", 0))},
+			kept:      nil,
+		},
+		{
+			name:      "a write of the failure branch that persisted",
+			ops:       []porcupine.Operation{clientOp(branches(putOp("a", "1", 0), putOp("c", "2", 0)), true)},
+			persisted: []model.EtcdRequest{txnReq(putOp("c", "2", 0))},
+			kept:      []int{0},
+		},
+		{
+			name:      "a delete that another transaction has in its failure branch",
+			ops:       []porcupine.Operation{clientOp(txnReq(delOp("b")), true), clientOp(branches(putOp("x", "1", 0), delOp("b")), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("x", "1", 0))},
+			kept:      []int{0, 1},
+		},
+		{
+			name:      "a persisted non-unique put",
+			ops:       []porcupine.Operation{clientOp(txnReq(putOp("a", "1", 0), putOp("c", "2", 0)), true), clientOp(txnReq(putOp("c", "2", 0)), false)},
+			persisted: []model.EtcdRequest{txnReq(putOp("c", "2", 0))},
+			kept:      []int{1},
+		},
+		{
+			name:      "a unique delete that persisted beside an unpersisted put",
+			ops:       []porcupine.Operation{clientOp(txnReq(putOp("a", "1", 0), delOp("b")), true)},
+			persisted: []model.EtcdRequest{txnReq(delOp("b"))},
+			kept:      []int{0},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := slices.Clone(tt.ops)
+			reports := reportOf(tt.ops...)
+			got := dropUnpersistedTxns(reports, tt.persisted)
+			var want []porcupine.Operation
+			for _, i := range tt.kept {
+				want = append(want, before[i])
+			}
+			require.Equal(t, want, got[0].KeyValue)
+			require.Equal(t, before, reports[0].KeyValue, "the reports as recorded are not changed")
+		})
+	}
 }

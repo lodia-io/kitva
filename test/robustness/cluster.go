@@ -153,8 +153,8 @@ func (c *Cluster) Close() {
 
 // Etcd is the cluster as etcd's code sees it: one member, the front. Any call that the front does not implement
 // panics where it is made.
-func (c *Cluster) Etcd(cfg *e2e.EtcdProcessClusterConfig) *e2e.EtcdProcessCluster {
-	return &e2e.EtcdProcessCluster{Cfg: cfg, Procs: []e2e.EtcdProcess{etcdFront{address: c.Front.Address()}}}
+func (c *Cluster) Etcd() *e2e.EtcdProcessCluster {
+	return &e2e.EtcdProcessCluster{Procs: []e2e.EtcdProcess{etcdFront{address: c.Front.Address()}}}
 }
 
 type etcdFront struct {

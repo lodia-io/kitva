@@ -109,14 +109,6 @@ func (s *Store) Len() int {
 	return len(s.events)
 }
 
-func (s *Store) Each(f func(Event)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, e := range s.events {
-		f(e)
-	}
-}
-
 func (s *Store) Count(skip int, match func(Event) bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,17 +119,6 @@ func (s *Store) Count(skip int, match func(Event) bool) int {
 		}
 	}
 	return n
-}
-
-func (s *Store) First(skip int, match func(Event) bool) (Event, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, e := range s.events[skip:] {
-		if match(e) {
-			return e, true
-		}
-	}
-	return Event{}, false
 }
 
 func (s *Store) note(e Event) {
@@ -174,7 +155,7 @@ func (s *Store) Save(dir string) error {
 	return err
 }
 
-func (s *Store) Wait(ctx context.Context, what string, ready func() bool) error {
+func Wait(ctx context.Context, what string, ready func() bool) error {
 	for {
 		if ready() {
 			return nil

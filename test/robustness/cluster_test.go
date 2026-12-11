@@ -55,7 +55,7 @@ func TestTheEtcdClusterIsTheFrontAlone(t *testing.T) {
 	require.NoError(t, err)
 	defer c.Close()
 
-	clus := c.Etcd(nil)
+	clus := c.Etcd()
 	require.Equal(t, []string{c.Front.Address()}, clus.EndpointsGRPC())
 	require.Len(t, clus.Procs, 1)
 	require.Panics(t, func() { _ = clus.Procs[0].Config() }, "a call the front does not implement panics where it is made")
@@ -83,7 +83,7 @@ func TestAKilledWriterIsReplacedByAStandbyWhichHasItsWrites(t *testing.T) {
 	old.Kill()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	require.NoError(t, c.Store.Wait(ctx, "another writer", func() bool {
+	require.NoError(t, Wait(ctx, "another writer", func() bool {
 		w, err := c.Writer(ctx)
 		return err == nil && w != old
 	}))
@@ -106,7 +106,7 @@ func TestAConnectionToAPausedWriterStaysWithIt(t *testing.T) {
 	defer old.Resume()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	require.NoError(t, c.Store.Wait(ctx, "another writer", func() bool {
+	require.NoError(t, Wait(ctx, "another writer", func() bool {
 		w, err := c.Writer(ctx)
 		return err == nil && w != old
 	}))
@@ -124,7 +124,7 @@ func TestAProcessThatEndsOnItsOwnStartsAgain(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	require.NoError(t, c.Store.Wait(ctx, "the process to start again", func() bool { return p.Exited() != first && c.Front.Ready(0) }))
+	require.NoError(t, Wait(ctx, "the process to start again", func() bool { return p.Exited() != first && c.Front.Ready(0) }))
 	require.NoError(t, putThrough(t, clientOf(t, c), "a", "1"))
 	require.ErrorContains(t, crashes(filepath.Dir(p.logPath)), "kitva-0.log: --- exit: signal: killed")
 }

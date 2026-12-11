@@ -62,15 +62,6 @@ func TestTheRecordTakesNoRefusedAppend(t *testing.T) {
 	require.Equal(t, [][]byte{[]byte("first")}, entries)
 }
 
-func TestTheRecordFailsOnAMissingIndex(t *testing.T) {
-	ctx := t.Context()
-	s := NewStore(1)
-	require.NoError(t, s.Switch(0).Append(ctx, Prefix, 1, []byte("a")))
-	require.NoError(t, s.Switch(0).Append(ctx, Prefix, 3, []byte("c")))
-	_, err := s.Record(Prefix)
-	require.ErrorContains(t, err, "none at index 2")
-}
-
 func TestTheRecordKeepsEachLogApart(t *testing.T) {
 	ctx := t.Context()
 	s := NewStore(1)

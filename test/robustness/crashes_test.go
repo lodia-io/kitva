@@ -9,19 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAPanicInAProcessLogIsACrash(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-0.log"), []byte("--- start 1\nlevel=INFO msg=ok\n--- exit: exit status 1\n"), 0o600))
-	require.NoError(t, crashes(dir))
-
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-1.log"), []byte("--- start 1\npanic: runtime error\n\ngoroutine 1 [running]:\n"), 0o600))
-	require.ErrorContains(t, crashes(dir), "kitva-1.log: panic: runtime error")
-}
-
-func TestAFatalErrorInAProcessLogIsACrash(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-0.log"), []byte("--- start 1\nfatal error: concurrent map writes\n\ngoroutine 1 [running]:\n"), 0o600))
-	require.ErrorContains(t, crashes(dir), "kitva-0.log: fatal error: concurrent map writes")
+func TestAPanicOrAFatalErrorInAProcessLogIsACrash(t *testing.T) {
+	for _, tt := range []struct{ name, log, want string }{
+		{"a log with neither", "--- start 1\nlevel=INFO msg=ok\n--- exit: exit status 1\n", ""},
+		{"a panic", "--- start 1\npanic: runtime error\n\ngoroutine 1 [running]:\n", "kitva-0.log: panic: runtime error"},
+		{"a fatal error", "--- start 1\nfatal error: concurrent map writes\n\ngoroutine 1 [running]:\n", "kitva-0.log: fatal error: concurrent map writes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-0.log"), []byte(tt.log), 0o600))
+			if tt.want == "" {
+				require.NoError(t, crashes(dir))
+				return
+			}
+			require.ErrorContains(t, crashes(dir), tt.want)
+		})
+	}
 }
 
 func TestAProcessThatStoppedWithAnErrorOtherThanAnotherWritersIsACrash(t *testing.T) {

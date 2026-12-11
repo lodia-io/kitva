@@ -25,14 +25,14 @@ import (
 	"go.uber.org/zap"
 )
 
-var (
-	WaitBeforeFailpoint = time.Second
-	WaitJitter          = 200 * time.Millisecond
-	WaitAfterFailpoint  = time.Second
-	catchUpTimeout      = time.Minute
+const (
+	waitBeforeFailpoint = time.Second
+	waitJitter          = 200 * time.Millisecond
+	waitAfterFailpoint  = time.Second
+	startTimeout        = 30 * time.Second
 )
 
-const startTimeout = 30 * time.Second
+var catchUpTimeout = time.Minute
 
 type Profile struct {
 	Name    string
@@ -205,7 +205,7 @@ func persistedRequests(c *Cluster) ([]model.EtcdRequest, error) {
 func runScenario(ctx context.Context, t *testing.T, s Scenario, lg *zap.Logger, c *Cluster) []report.ClientReport {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	clus := c.Etcd(nil)
+	clus := c.Etcd()
 	var wg sync.WaitGroup
 	failpointInjected := make(chan report.FailpointInjection, 1)
 
@@ -213,7 +213,7 @@ func runScenario(ctx context.Context, t *testing.T, s Scenario, lg *zap.Logger, 
 	ids := identity.NewIDProvider()
 	wg.Go(func() {
 		defer close(failpointInjected)
-		time.Sleep(randomizeTime(WaitBeforeFailpoint, WaitJitter))
+		time.Sleep(randomizeTime(waitBeforeFailpoint, waitJitter))
 		name := "NoFailpoint"
 		start := time.Since(baseTime)
 		if s.Failpoint != nil {
@@ -225,7 +225,7 @@ func runScenario(ctx context.Context, t *testing.T, s Scenario, lg *zap.Logger, 
 			}
 		}
 		end := time.Since(baseTime)
-		time.Sleep(randomizeTime(WaitAfterFailpoint, WaitJitter))
+		time.Sleep(randomizeTime(waitAfterFailpoint, waitJitter))
 		failpointInjected <- report.FailpointInjection{Start: start, End: end, Name: name}
 	})
 	trafficSet := client.NewSet(ids, baseTime)

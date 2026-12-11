@@ -58,30 +58,17 @@ func TestARunWithoutAFailpoint(t *testing.T) {
 	if name == "" {
 		name = "KubernetesLowTraffic"
 	}
-	for _, p := range Profiles(t) {
-		if p.Name == name {
-			Run(t.Context(), t, zaptest.NewLogger(t), Scenario{Profile: p, Processes: 1}, kitvaBinary(t))
-			return
-		}
-	}
-	t.Fatalf("no profile %q", name)
+	Run(t.Context(), t, zaptest.NewLogger(t), Scenario{Profile: profileNamed(t, name), Processes: 1}, kitvaBinary(t))
 }
 
 func TestARunFailsWhenAProcessLogsACrash(t *testing.T) {
-	binary := kitvaBinary(t)
-	for name, line := range map[string]string{
-		"a fatal error":        "fatal error: concurrent map writes",
-		"a stop with an error": `time=2026-12-10T20:44:31.000+01:00 level=ERROR msg=stopped err="boom"`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			wrapper := filepath.Join(t.TempDir(), "kitva")
-			script := "#!/bin/sh\nprintf '%s\\n' \"$KITVA_CRASH_LINE\" >&2\nexec \"$KITVA_REAL_BINARY\" \"$@\"\n"
-			require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
-			out := failedRun(t, "TestARunWithoutAFailpoint", "KITVA_BINARY="+wrapper, "KITVA_CRASH_LINE="+line, "KITVA_REAL_BINARY="+binary)
-			require.Contains(t, out, "a process crashed or stopped with an error")
-			require.Contains(t, out, line)
-		})
-	}
+	line := `time=2026-12-10T20:44:31.000+01:00 level=ERROR msg=stopped err="boom"`
+	wrapper := filepath.Join(t.TempDir(), "kitva")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$KITVA_CRASH_LINE\" >&2\nexec \"$KITVA_REAL_BINARY\" \"$@\"\n"
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
+	out := failedRun(t, "TestARunWithoutAFailpoint", "KITVA_BINARY="+wrapper, "KITVA_CRASH_LINE="+line, "KITVA_REAL_BINARY="+kitvaBinary(t))
+	require.Contains(t, out, "a process crashed or stopped with an error")
+	require.Contains(t, out, line)
 }
 
 func TestARunSavesTheJournalAndTheLogsOfItsStoppedProcessesBeforeItValidates(t *testing.T) {
@@ -176,7 +163,7 @@ type rewriteTheRecord struct {
 func (r rewriteTheRecord) Name() string     { return r.name }
 func (rewriteTheRecord) Available(int) bool { return true }
 func (r rewriteTheRecord) Inject(ctx context.Context, _ *zap.Logger, c *Cluster) error {
-	return c.Store.Wait(ctx, "a transaction to rewrite in the record", func() bool { return c.Store.rec.rewrite(Prefix, r.rewrite) })
+	return Wait(ctx, "a transaction to rewrite in the record", func() bool { return c.Store.rec.rewrite(Prefix, r.rewrite) })
 }
 
 func (r *recorder) rewrite(log string, rewrite func(*kitvapb.Txn) bool) bool {
