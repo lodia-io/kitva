@@ -34,5 +34,7 @@ jobs:
         if: always()
         with:
           name: robustness-report
-          path: work/robustness
+          path: |
+            work/robustness
+            work/robustness.log
           if-no-files-found: ignore
