@@ -4,6 +4,7 @@ paths:
   - ".github/workflows/ci.yml"
   - ".github/workflows/nightly-robustness.yml"
   - ".github/workflows/nightly-conformance.yml"
+  - "Makefile"
 ---
 
 # Upstream's suites
