@@ -26,6 +26,9 @@ type watcher struct {
 	key, end         []byte
 	prevKV, progress bool
 	noPut, noDelete  bool
+	// start is the revision the watch asked for, 0 for none: nothing below it is sent, and no progress either while
+	// the visible revision is below it, since a client resumes a watch after the revision of any response but its creation.
+	start int64
 }
 
 // A stream's queue is filled under the server's lock, in the order of the log, and nothing else sends on the
@@ -89,10 +92,33 @@ func (w *watcher) response(e entry, header *pb.ResponseHeader) *pb.WatchResponse
 func (st *stream) deliver(e entry, visible int64) {
 	header := &pb.ResponseHeader{ClusterId: clusterID, MemberId: memberID, Revision: visible}
 	for _, w := range st.watchers {
+		if e.rev < w.start {
+			continue
+		}
 		if r := w.response(e, header); r != nil {
 			st.push(r)
 		}
 	}
+}
+
+// periodicProgress runs under the server's lock, at each tick of the stream's timer.
+func (s *Server) periodicProgress(st *stream) {
+	for _, w := range st.watchers {
+		if w.progress && s.visible >= w.start {
+			st.push(&pb.WatchResponse{Header: s.header(), WatchId: w.id})
+		}
+	}
+}
+
+// requestedProgress runs under the server's lock and answers a progress request, which is for the whole stream, unless
+// the visible revision is below the start of a watcher of the stream: the request is then dropped for good, as etcd does.
+func (s *Server) requestedProgress(st *stream) {
+	for _, w := range st.watchers {
+		if s.visible < w.start {
+			return
+		}
+	}
+	st.push(&pb.WatchResponse{Header: s.header(), WatchId: -1})
 }
 
 func (s *Server) create(st *stream, c *pb.WatchCreateRequest) {
@@ -111,12 +137,12 @@ func (s *Server) create(st *stream, c *pb.WatchCreateRequest) {
 	if start == 0 {
 		start = s.visible + 1
 	}
-	if start <= s.kv.CompactRev() {
+	if start <= s.kv.Oldest() {
 		st.push(&pb.WatchResponse{Header: s.header(), WatchId: id, Created: true})
-		st.push(&pb.WatchResponse{Header: s.header(), WatchId: id, Canceled: true, CompactRevision: s.kv.CompactRev(), CancelReason: rpctypes.ErrGRPCCompacted.Error()})
+		st.push(&pb.WatchResponse{Header: s.header(), WatchId: id, Canceled: true, CompactRevision: s.kv.Oldest(), CancelReason: rpctypes.ErrGRPCCompacted.Error()})
 		return
 	}
-	w := &watcher{id: id, key: c.Key, end: c.RangeEnd, prevKV: c.PrevKv, progress: c.ProgressNotify}
+	w := &watcher{id: id, key: c.Key, end: c.RangeEnd, start: c.StartRevision, prevKV: c.PrevKv, progress: c.ProgressNotify}
 	for _, f := range c.Filters {
 		w.noPut = w.noPut || f == pb.WatchCreateRequest_NOPUT
 		w.noDelete = w.noDelete || f == pb.WatchCreateRequest_NODELETE
@@ -167,7 +193,7 @@ func (w *watchServer) Watch(g pb.Watch_WatchServer) error {
 				s.mu.Unlock()
 			case *pb.WatchRequest_ProgressRequest:
 				s.mu.RLock()
-				st.push(&pb.WatchResponse{Header: s.header(), WatchId: -1})
+				s.requestedProgress(st)
 				s.mu.RUnlock()
 			}
 		}
@@ -186,11 +212,7 @@ func (w *watchServer) Watch(g pb.Watch_WatchServer) error {
 			return nil
 		case <-notify.C:
 			s.mu.RLock()
-			for _, w := range st.watchers {
-				if w.progress {
-					st.push(&pb.WatchResponse{Header: s.header(), WatchId: w.id})
-				}
-			}
+			s.periodicProgress(st)
 			s.mu.RUnlock()
 		case <-st.wake:
 		}

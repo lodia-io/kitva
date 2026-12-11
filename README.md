@@ -19,7 +19,7 @@ It has no followers, a checkpoint is built in memory before it is sent, and noth
 ## What it is not
 
 It is not a faster or cheaper etcd for a busy cluster.
-Kitva holds every key and its history back to the compacted revision in memory, which is right for a state of tens to hundreds of MiB and wrong past a few GiB.
+Kitva keeps every key and its history, back to the oldest revision it holds, in memory, which is right for a state of tens to hundreds of MiB and wrong past a few GiB.
 A write waits for one conditional append to the journal, which on S3 is a conditional `PUT` and is slower than a local disk.
 
 Prior art: [etcd](https://etcd.io) and [kine](https://github.com/k3s-io/kine), which serves etcd's API over SQL.
@@ -43,6 +43,28 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `file:///tmp/kitva?prefix=ci/` needs no service, and CI runs `make test` a second time that way.
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
+
+Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
+
+```sh
+make storage              # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
+make robustness KITVA_ROBUSTNESS_FOR=10m  # etcd's robustness tests; 30 minutes by default
+make conformance          # Kubernetes' conformance on kind; about 45 minutes, with Docker
+```
+
+`TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first scenario that fails: a violation, a process that crashed or stopped with an error other than another writer's having taken the log, a cluster that does not start or serve, or any other of its checks.
+`KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`: `make robustness` sets it to `work/robustness` unless you do, and `go test` run directly leaves it unset, so the report is under the system's temporary directory.
+`make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
+The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
+`make storage`, `make robustness`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
+A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
+A run records its process id in `run-pid` beside its `run-id`.
+The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
+CI runs the storage tests and the robustness harness's own tests on every pull request.
+The robustness and conformance workflows run on demand and on a pull request that changes them or the Makefile, and every night once the repository is public.
+A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
+`go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
 ## Run it
 
@@ -157,6 +179,9 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `internal/kitvapb` | the generated code of `proto/kitva/v1`, the format of the log and of a checkpoint |
 | `proto` | `kitva/v1` is Kitva's own, `kitva/journal/v1` is the service of a provider; `etcd` is etcd's API at v3.7.0, stripped by `proto/vendor.py` |
 | `lab` | the lab, and `lab/tool`, a small client of it |
+| `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
+| `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
+| `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing

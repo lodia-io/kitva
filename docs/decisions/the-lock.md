@@ -1,6 +1,6 @@
 # A lock replaced under its tag decides who tries to write and carries the floor that bounds every trim
 
-Decided 2026-12-07, changed 2026-12-08.
+Decided 2026-12-07, changed 2026-12-11.
 Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
@@ -38,6 +38,10 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - **The fence on every write is the append of the next segment at the next index, which succeeds only if the index is absent** ([the log](the-log-and-the-revision.md)), and the lock fences what the log cannot: a collection trims only up to a floor the lock carries, a new term serves only once the lock confirms it, and every reader trusts the lock's floor.
   `Begin` appends the term's first segment before the instance serves, so that an earlier writer's next append fails; if that index is taken, the new writer reads the segment, applies it, and tries the next, and one of a higher term means it has been replaced itself and stops.
 - **A stop in order** ends the renewals and writes the lock once more with `released`, and the next writer takes it at once.
+  What it cuts short is no failure: a read, a take of the lock, an append, a checkpoint or a collection it ends logs nothing above INFO, a batch whose append it ends is answered `kitva: stopped`, and `Serve` returns nil, so `kitva run` exits 0.
+  A call is cut short by the stop only when the stop has begun and the call's error is a cancellation (`ledger.Canceled`): `context.Canceled`, which the ledger returns at its waits and the AWS SDK wraps, or gRPC's `Canceled`, which a provider's socket answers.
+  Any other error is a failure, before the stop or after it, a cancellation in a shape `ledger.Canceled` does not know among them: it warns as it would without the stop, and one that ends `Serve`, a fence, a lock or a segment that does not parse among them, ends it with that error, so `kitva run` logs `ERROR msg=stopped` and exits 1.
+  A kill ends `Serve` with an error too.
 - **Never delete or rewrite the lock by hand.**
   After a deletion, a create of the lock that a node prepared before it, paused or held in the network, can land later with a floor below one written meanwhile, so the floor no longer bounds what was trimmed and a late append of a segment can cost data.
   And the next node takes an absent lock at once while the old holder still answers reads.
@@ -86,8 +90,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 
 ## Code
 
-- `internal/ledger/lock.go` — the lock, `Acquire`, `renewOnce`, `Release`; `internal/ledger/log.go` — `Load`, `Begin`; `internal/ledger/probe.go` — the probe; `proto/kitva/v1/kitva.proto` — `Lock`.
+- `internal/ledger/lock.go` — the lock, `Acquire`, `renewOnce`, `Release`; `internal/ledger/log.go` — `Load`, `Begin`; `internal/ledger/ledger.go` — `Canceled`, and `internal/ledger/canceled_test.go` — `TestOnlyACancellationAfterTheEndOfCtxIsWhatTheEndMadeOfACall`; `internal/ledger/probe.go` — the probe; `proto/kitva/v1/kitva.proto` — `Lock`.
 - `internal/ledger/lock_test.go`, `internal/ledger/log_test.go` — the floor through every write of the lock, a renewal whose answer is lost, the validity, `Begin`'s confirmation, the readers' restart and an empty tag from a take, a renewal, a standby's read and the read that settles a renewal, each in a `testing/synctest` bubble.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
-- `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWrites`, which fails on a renewal that writes the same bytes since `internal/journals/mem/mem.go` tags objects by digest as S3 does, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
+- `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWrites`, which fails on a renewal that writes the same bytes since `internal/journals/mem/mem.go` tags objects by digest as S3 does, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.

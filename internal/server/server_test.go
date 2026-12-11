@@ -151,6 +151,44 @@ func TestALeaseTakesItsKeysWithIt(t *testing.T) {
 	}
 }
 
+func TestARevokeAnswersAtItsOwnRevision(t *testing.T) {
+	n := newNode(t, testBucket(t), "t/", nil)
+	h := holdAppends(t, n)
+	n.serve(t)
+	n.waitServing(t)
+	c := n.client
+	lease, err := c.Grant(short(t), 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := create(t, c, "leased", "v", lease.ID)
+	h.armed.Store(true)
+	first := putAsync(c, "b", "v")
+	<-h.reached
+	revoked := make(chan *clientv3.LeaseRevokeResponse, 1)
+	revoke := async(func() error {
+		got, err := c.Revoke(short(t), lease.ID)
+		revoked <- got
+		return err
+	})
+	eventually(t, "the revoke queued", func() bool { return len(n.proposals) == 1 })
+	after := putAsync(c, "c", "v")
+	eventually(t, "the put after the revoke queued", func() bool { return len(n.proposals) == 2 })
+	h.armed.Store(false)
+	h.release <- struct{}{}
+	for _, done := range []<-chan error{first, revoke, after} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := (<-revoked).Header.Revision; got != rev+2 {
+		t.Fatalf("the revoke answered at %d, want %d", got, rev+2)
+	}
+	if v, err := valueAt(t, c, "leased", rev+2); err != nil || v != "" {
+		t.Fatalf("the leased key at the revoke's revision: %q %v", v, err)
+	}
+}
+
 func TestAStartFromTheBucketAlone(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)

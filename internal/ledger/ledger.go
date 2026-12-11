@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"go.kitva.io/kitva/internal/kitvapb"
@@ -86,8 +88,10 @@ type Ledger struct {
 	// collected is how far collections finished, from the lock this ledger took and its own collections since, and
 	// at least through on a branch; the next renewal writes it into the lock.
 	collected uint64
-
-	collecting sync.Mutex
+	// next is the collection that starts once the one running is over, which every call that asks for one joins
+	// meanwhile; running says a goroutine runs them.
+	next    *collection
+	running bool
 
 	lost     chan struct{}
 	lostOnce sync.Once
@@ -140,6 +144,13 @@ func (l *Ledger) fenced(why string) {
 	})
 }
 
+// Canceled says whether err is what the end of ctx made of a call: ctx is done and err is a cancellation,
+// context.Canceled, which the ledger returns at its waits and the AWS SDK wraps, or gRPC's Canceled, which a
+// provider's socket answers. Any other error is a failure, met before the end of ctx or after it.
+func Canceled(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled)
+}
+
 // retry reads until a read succeeds or finds nothing, as Append writes: a read changes nothing, and one refused,
 // as a table refuses reads past its throughput, may pass a moment later.
 func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, error)) (T, error) {
@@ -148,7 +159,9 @@ func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, er
 		if err == nil || errors.Is(err, journal.ErrNotFound) {
 			return v, err
 		}
-		l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
+		if !Canceled(ctx, err) {
+			l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return v, ctx.Err()

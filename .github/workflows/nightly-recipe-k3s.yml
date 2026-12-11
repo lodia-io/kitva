@@ -1,4 +1,4 @@
-name: recipe-k3s
+name: nightly-recipe-k3s
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - .github/workflows/recipe-k3s.yml
+      - .github/workflows/nightly-recipe-k3s.yml
       - docs/recipes/k3s.md
       - docs/recipes/k3s/**
       - hack/recipes/k3s-check.sh

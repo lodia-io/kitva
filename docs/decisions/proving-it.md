@@ -1,7 +1,7 @@
 # Kitva is proved against etcd itself, with a journal that fails on command, and by breaking it
 
-Decided 2026-12-07, changed 2026-12-10.
-The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
+Decided 2026-12-07, changed 2026-12-11.
+The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal, and upstream's suites run against Kitva's binary from `test/storage`, `test/robustness` and `test/conformance`; the mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
 
@@ -20,6 +20,25 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   The kit's own tests break a journal in one way per row and require the check the row names to fail with the rule the row names (`TestEachBrokenJournalFailsItsCheck`), and require every check to have a row (`TestEveryCheckHasARow`).
   The S3 fake answers 409 to an `If-Match` write while another of its key is in flight, as `PutObject` documents, and the kit's counter race passes on it; the DynamoDB fake refuses a read that is not consistent and an item over 409,600 bytes, and pages a query two items at a time.
 - **The probe at every start**, tested in `internal/ledger/probe_test.go` against a journal broken in each rule it checks, and against one whose own late writes explain an answer, which must pass or give no verdict and never a broken rule.
+- **Kubernetes' storage tests**, the packages `pkg/storage/etcd3`, `pkg/storage/cacher`, `pkg/storage/storagebackend/factory` and `pkg/registry/generic/registry` of `k8s.io/apiserver` v0.37.4 as they are, with one file swapped so that their `RunEtcd` starts kitva built with `-race` (`TestStorage`, run by `make storage`).
+  A run passes only when each package listed the number of tests pinned for its version, every test has a result, the skips are cacher's four and no test failed; a config field kitva does not follow fails the test, except the progress interval, which kitva sends every 10 s whatever the config asks, and so does any line kitva logs that is not an INFO record.
+  261 tests in about 6 minutes on a Mac, on every pull request in the job `storage` of `ci.yml`.
+- **etcd's robustness tests**, the traffic, client, report, model and validate packages of `go.etcd.io/etcd/tests/v3` v3.7.4 as they are, against one or three kitva processes on one memory journal (`test/robustness`).
+  Each process reaches the journal through a switch that holds its calls, fails them before they take effect, or lets them take effect and loses the answer; a front sends each new connection to the process that serves; the journal's record, mapped as etcd's WAL would hold it, gives the persisted requests.
+  Nine failpoints: kill the writer, kill all, stop in order, pause the writer, stall its journal, lose its answers, refuse its calls, strand a standby, lose the new writer's start.
+  Each scenario draws a profile, one or three processes, a failpoint and a checkpoint setting, and etcd's validator checks its history for linearizability, its watches and its serializable reads.
+  A scenario also fails when a process panics, meets a fatal error of the runtime, dies of a signal the test did not send, or logs `stopped` with an error other than another writer's having taken the log, after the test's SIGTERM too, since a stop in order logs no error.
+  With one process the draw leaves out two failpoints, losing the writer's answers and refusing its calls, unless `KITVA_ROBUSTNESS_FAILPOINT` names one: on the private runner (2 vCPU, 7 GiB) a validation of losing the writer's answers timed out at 5 minutes, on a history that a Mac validated as linearizable in 55 s and 12 GB, and refusing its calls is left out beside it because the slowest validation of an hour on the Mac, 57 s and about 5 GB, was a one-process refusal of the writer's calls ([todo.md](../../todo.md)).
+  `make robustness` runs them for 30 minutes, on demand and on a pull request that changes them or the Makefile (`nightly-robustness.yml`), and every night once the repository is public; an hour on a Mac ran 692 scenarios with no violation.
+  The harness's own tests run under `-race` on every pull request in the job `robustness` of `ci.yml`.
+- **Kubernetes' conformance**: hydrophone v0.8.0 on a cluster of kind v0.33.0 and its default node image, whose API server's only store is a Kitva on kind's network, on a directory in a volume (`TestConformance` in `test/conformance`, a Go module with kind and hydrophone as its tools), then checks of the saved artifacts and of Kitva's log, end state and metrics.
+  Before hydrophone the control plane must hold three nodes at the version and Kitva's endpoint alone in `--etcd-servers`; after it, the specs that passed in ginkgo's JUnit report must be the conformance list's, each once, none failed, errored or skipped at run time.
+  On demand and on a pull request that changes it or the Makefile (`nightly-conformance.yml`), and every night once the repository is public; 462 of 3206 specs pass on a Mac in 44 minutes from the run's start to its end.
+  A run removes what it made, also after a first ^C; one ended before that, by a second ^C, `go test`'s 75-minute timeout or a signal it does not catch, leaves it.
+  The workflow's cleanup step, `make conformance-cleanup`, before the upload, removes what bears the run's id and saves its logs when the run's process has ended, and when the run recorded no `run-pid`.
+  A run whose recorded process lives is left alone, a process id that another process reused included, and no process is signalled.
+  A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the run lives on until the job ends and the cleanup leaves it, saving no logs of kind or Kitva, while the upload still saves the run's own output; `go test`'s timeout ends a hung run first, and the cleanup then finds its process gone.
+- **Each make target fails unless its test passed**: `go test -run` exits 0 when it matches no test, as it does once a build tag or a test's name drifts, so `make storage`, `make robustness`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and require the `--- PASS:` line of their test in it.
 - **Mutants.**
   Each property that carries safety is checked by breaking the code, one line at a time, and the break must fail a test: no term segment, a held lock taken at once, reads outside the lock's window, an answer before the upload, a renewal that writes the same bytes, a taken index ignored, a collection past the checkpoint, a replay without `prev_kv`, a progress answer one revision ahead, a lease's keys deleted in another order.
   A mutant that survives is named, not ignored.
@@ -255,10 +274,11 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 ## Why
 
 - **The risk of Kitva is correctness and not speed.**
-  The tools that find its bugs are Go libraries that run in its own test binary, with a journal that fails on command.
+  Its own tests run in its test binary with a journal that fails on command, and the suites etcd and Kubernetes run on etcd drive its binary.
 - **The API's shapes change between minors**: the `kubernetes` client interface and `RangeStream` are newer than kine's matcher ([kine's `pkg/server`](https://github.com/k3s-io/kine/tree/f82bd25164a393b333815f41746ef89de0d5ae20/pkg/server) answers by matching `create.go`, `update.go`, `delete.go`).
   An implementation of what etcd defines, checked against etcd, needs no list of shapes to keep current.
 - **The tests found faults before any lab run did**: a stop in order that never released the lock, since handlers waited on proposals nobody would answer; a keys-only range that carried the lease and a revoked lease's keys deleted in map order where etcd sorts them; an empty instance that answered revision 0 where etcd answers 1.
+- **etcd's traffic and validator found what Kitva's own tests missed**: every robustness profile failed within seconds on a watch from a revision not yet reached, which got the events below its start, and runs checked against etcd's model showed a compaction that took effect before its batch was durable, and a start that lost the compacted revision or put it at its checkpoint's; the harness then found a lease revoke answered above its own revision, and collections that queued one per checkpoint behind the renewals.
 
 ## Rejected
 
@@ -270,10 +290,12 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   It guards liveness, since a writer that was replaced before it began would otherwise fence its replacer, and no test covers it.
   All the mutants are patches that a script applies one at a time to a clean copy of the tree, kept outside the repository until they run every night.
 - **Not built yet, in this order**:
-  1. etcd's [robustness tests](https://github.com/etcd-io/etcd/tree/v3.7.0/tests/robustness) against Kitva's binary, which drive etcd's own process management and need an adapter;
-  2. Kubernetes' storage tests, `k8s.io/apiserver/pkg/storage/testing`, the suite the etcd3 store itself runs;
-  3. a deterministic simulation under `testing/synctest` of every interleaving of two writers' journal calls, in place of one kill per run;
-  4. the lab's scenarios every night for a week at each release.
+  1. a deterministic simulation under `testing/synctest` of every interleaving of two writers' journal calls, in place of one kill per run;
+  2. the lab's scenarios every night for a week at each release.
+- **Upstream's suites are pinned and changed in one place each**: the storage tests change upstream only by the swapped file, whose original `test/storage/pins.go` pins by its SHA-256 beside the number of tests each package lists, and a version bump goes through `make storage-bump`, which prints the hash and the numbers to pin when they changed; the robustness tests use etcd's packages as they are; the conformance run takes kind and hydrophone at the versions of its `go.mod`, kind's default node image, whose tag a unit test requires to be the pinned Kubernetes version, and the suite's list of specs by its SHA-256.
+  No suite lists a failure as expected: a failure of the storage tests, the robustness tests or the conformance run is fixed.
+- **Three of etcd's harness's limits are worked around** ([todo.md](../../todo.md)): its validator keeps a failed transaction as persisted when any of its operations has a persisted count, unique or not, which made porcupine time out, so the adapter drops a failed transaction that is unique by etcd's `isUniqueTxn` and none of whose unique operations persisted; its watch collector ignores its context, so it is left behind when it has not caught up a minute after the traffic; and its patch cannot place a failed delete that persisted, so a validation of one process's history with such deletes outgrows the runner, and the draw leaves out the two failpoints that make them unless one is named.
+- **The nightly suites run on demand, on a pull request that changes them, the robustness and conformance runs also on one that changes the Makefile, and at night** (the recipes now, the robustness and conformance runs once the repository is public: it goes public soon, where standard runners cost nothing, so the organization has no payment method, and without one a private repository's jobs stop once the month's 2,000 free minutes are spent), never on one that changes only Kitva's code; the robustness tests' failpoints keep a lone writer's faults to 500 ms, below its lock, since longer ones made validations of up to 21 minutes, past 21 GB within their first 3 minutes, more than a runner holds.
 - **The tests run on the memory journal by default**; `KITVA_TEST_JOURNAL`, a URL as `-journal` takes it, runs the server's tests and the kit on that journal instead, each server test under a prefix of its own, `test/<time>/<test name>/`.
   A run leaves those objects where they are, since the contract lists no log and so nothing can clear one.
   `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
@@ -295,3 +317,6 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 - `internal/ledger/log_test.go` — `TestASuccessorPausedInBeginDoesNotServe`, `TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe`, `TestAStandbyRestoresPastARefillInItsLastPass`, `TestAStandbyRestoresPastARefillInItsFirstLoad`, `TestAStandbyRestoresPastARefillBeforeAFailedRead`, `TestAStandbyWhoseNextIndexWasCollectedRestores`, `TestATakeRightAfterARefusedOneRestoresInBegin`, `TestATakeRightAfterARefusedOneWithNoRefillBegins`.
 - `internal/ledger/branch_test.go` — `TestABranchStandbyRestoresPastARefillInItsSource`, `TestAForkRacingACollectionFails`, `TestAForkRightAfterThePinsAreListedFails`, `TestAForkOfASourceWithoutALockFails`, `TestABranchOfASourceWithATakeoverBegins`, `TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints`, `TestABranchKeepsItsPinUntilItHasACheckpoint`.
 - `lab/` — the scenarios against a real `kube-apiserver`, a kubelet and a journal on a bucket or a volume.
+- `test/storage/storage_test.go` — `TestStorage`, behind the tag `storage`; `test/storage/checks.go` — the checks of a run, `test/storage/pins.go` — what the version pins, `test/storage/bump/` — `make storage-bump`; `test/storage/testserver/test_server.go` — the swapped `RunEtcd`.
+- `test/robustness/` — `store.go`, the switches and the record; `front.go`; `cluster.go`; `persisted.go`, the persisted requests; `filter.go`, the dropped transactions; `failpoint.go`; `scenario.go`, `Run`; `robustness_test.go`, `TestRobustness`.
+- `test/conformance/conformance_test.go` — `TestConformance`, the run, and `TestCleanup`, what bears the id of a run that was stopped; `checks_test.go` — the checks, and `TestCheck`, the checks of a run's artifacts again; `harness_test.go` — the commands and the cleanup; `main_test.go` — `TestMain`, which fixes the kubeconfig and takes SIGPIPE; `broken_test.go` — the checks against planted failures; `commands_test.go` — the commands' arguments, and their order and the kubeconfig they see on fakes.

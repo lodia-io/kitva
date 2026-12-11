@@ -78,17 +78,23 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			return false
 		}
 	}
+	stopped := func(err error) error {
+		if !wasKilled() && ledger.Canceled(ctx, err) {
+			return nil
+		}
+		return err
+	}
 
 	started := time.Now()
 	if led := n.Ledger; led != nil {
 		follow := func() {
-			if err := led.Load(ctx, n.Server); err != nil && ctx.Err() == nil {
+			if err := led.Load(ctx, n.Server); err != nil && !ledger.Canceled(ctx, err) {
 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
 		}
 		follow()
 		if err := led.Acquire(ctx, follow); err != nil {
-			return err
+			return stopped(err)
 		}
 		if err := led.Begin(ctx, n.Server); err != nil {
 			if wasKilled() {
@@ -96,7 +102,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			} else if !errors.Is(err, ledger.ErrFenced) {
 				led.Release(context.WithoutCancel(ctx))
 			}
-			return err
+			return stopped(err)
 		}
 		rev, keys, _, _ := n.Stats()
 		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))

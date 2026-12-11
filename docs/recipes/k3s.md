@@ -2,7 +2,7 @@
 
 This recipe runs k3s on one Linux host with Kitva as its datastore and the journal in a bucket.
 Kitva is a draft and not for production ([README](../../README.md)).
-CI runs the `sh` blocks of this document in order, every night, and then [`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) ([`recipe-k3s.yml`](../../.github/workflows/recipe-k3s.yml)).
+CI runs the `sh` blocks of this document in order, every night, and then [`hack/recipes/k3s-check.sh`](../../hack/recipes/k3s-check.sh) ([`nightly-recipe-k3s.yml`](../../.github/workflows/nightly-recipe-k3s.yml)).
 A block fenced as `sh skip` is shown and not run.
 
 ## What runs

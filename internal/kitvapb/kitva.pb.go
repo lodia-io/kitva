@@ -91,6 +91,7 @@ type Record struct {
 	//	*Record_LeaseGrant
 	//	*Record_LeaseRevoke
 	//	*Record_TermStart
+	//	*Record_Compaction
 	Kind          isRecord_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -169,6 +170,15 @@ func (x *Record) GetTermStart() *TermStart {
 	return nil
 }
 
+func (x *Record) GetCompaction() *Compaction {
+	if x != nil {
+		if x, ok := x.Kind.(*Record_Compaction); ok {
+			return x.Compaction
+		}
+	}
+	return nil
+}
+
 type isRecord_Kind interface {
 	isRecord_Kind()
 }
@@ -189,6 +199,10 @@ type Record_TermStart struct {
 	TermStart *TermStart `protobuf:"bytes,4,opt,name=term_start,json=termStart,proto3,oneof"`
 }
 
+type Record_Compaction struct {
+	Compaction *Compaction `protobuf:"bytes,5,opt,name=compaction,proto3,oneof"`
+}
+
 func (*Record_Txn) isRecord_Kind() {}
 
 func (*Record_LeaseGrant) isRecord_Kind() {}
@@ -196,6 +210,8 @@ func (*Record_LeaseGrant) isRecord_Kind() {}
 func (*Record_LeaseRevoke) isRecord_Kind() {}
 
 func (*Record_TermStart) isRecord_Kind() {}
+
+func (*Record_Compaction) isRecord_Kind() {}
 
 // Txn holds what one write did. Its events carry no prev_kv: a replay finds it in the state.
 type Txn struct {
@@ -382,6 +398,51 @@ func (*TermStart) Descriptor() ([]byte, []int) {
 	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{5}
 }
 
+// Compaction is an accepted Compact, at its place in its batch: a read at a revision below it is refused.
+type Compaction struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Compaction) Reset() {
+	*x = Compaction{}
+	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Compaction) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Compaction) ProtoMessage() {}
+
+func (x *Compaction) ProtoReflect() protoreflect.Message {
+	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Compaction.ProtoReflect.Descriptor instead.
+func (*Compaction) Descriptor() ([]byte, []int) {
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *Compaction) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
 // CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
 type CheckpointHeader struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -391,14 +452,16 @@ type CheckpointHeader struct {
 	Leases   []*LeaseGrant          `protobuf:"bytes,4,rep,name=leases,proto3" json:"leases,omitempty"`
 	Keys     int64                  `protobuf:"varint,5,opt,name=keys,proto3" json:"keys,omitempty"`
 	// term_starts are the indexes of the terms' first segments at or below log_index, which a collection keeps.
-	TermStarts    []uint64 `protobuf:"varint,6,rep,packed,name=term_starts,json=termStarts,proto3" json:"term_starts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TermStarts []uint64 `protobuf:"varint,6,rep,packed,name=term_starts,json=termStarts,proto3" json:"term_starts,omitempty"`
+	// compact_revision is the revision of the last compaction at or below revision.
+	CompactRevision int64 `protobuf:"varint,7,opt,name=compact_revision,json=compactRevision,proto3" json:"compact_revision,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CheckpointHeader) Reset() {
 	*x = CheckpointHeader{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -410,7 +473,7 @@ func (x *CheckpointHeader) String() string {
 func (*CheckpointHeader) ProtoMessage() {}
 
 func (x *CheckpointHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -423,7 +486,7 @@ func (x *CheckpointHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointHeader.ProtoReflect.Descriptor instead.
 func (*CheckpointHeader) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{6}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CheckpointHeader) GetRevision() int64 {
@@ -468,6 +531,13 @@ func (x *CheckpointHeader) GetTermStarts() []uint64 {
 	return nil
 }
 
+func (x *CheckpointHeader) GetCompactRevision() int64 {
+	if x != nil {
+		return x.CompactRevision
+	}
+	return 0
+}
+
 // Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
 // renewal that wrote the same bytes would look like no renewal.
 type Lock struct {
@@ -488,7 +558,7 @@ type Lock struct {
 
 func (x *Lock) Reset() {
 	*x = Lock{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -500,7 +570,7 @@ func (x *Lock) String() string {
 func (*Lock) ProtoMessage() {}
 
 func (x *Lock) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -513,7 +583,7 @@ func (x *Lock) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Lock.ProtoReflect.Descriptor instead.
 func (*Lock) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{7}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Lock) GetHolder() string {
@@ -577,7 +647,7 @@ type Root struct {
 
 func (x *Root) Reset() {
 	*x = Root{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -589,7 +659,7 @@ func (x *Root) String() string {
 func (*Root) ProtoMessage() {}
 
 func (x *Root) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -602,7 +672,7 @@ func (x *Root) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Root.ProtoReflect.Descriptor instead.
 func (*Root) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{8}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Root) GetParent() string {
@@ -634,14 +704,17 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\aSegment\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x16\n" +
 	"\x06writer\x18\x02 \x01(\tR\x06writer\x12*\n" +
-	"\arecords\x18\x03 \x03(\v2\x10.kitva.v1.RecordR\arecords\"\xde\x01\n" +
+	"\arecords\x18\x03 \x03(\v2\x10.kitva.v1.RecordR\arecords\"\x96\x02\n" +
 	"\x06Record\x12!\n" +
 	"\x03txn\x18\x01 \x01(\v2\r.kitva.v1.TxnH\x00R\x03txn\x127\n" +
 	"\vlease_grant\x18\x02 \x01(\v2\x14.kitva.v1.LeaseGrantH\x00R\n" +
 	"leaseGrant\x12:\n" +
 	"\flease_revoke\x18\x03 \x01(\v2\x15.kitva.v1.LeaseRevokeH\x00R\vleaseRevoke\x124\n" +
 	"\n" +
-	"term_start\x18\x04 \x01(\v2\x13.kitva.v1.TermStartH\x00R\ttermStartB\x06\n" +
+	"term_start\x18\x04 \x01(\v2\x13.kitva.v1.TermStartH\x00R\ttermStart\x126\n" +
+	"\n" +
+	"compaction\x18\x05 \x01(\v2\x14.kitva.v1.CompactionH\x00R\n" +
+	"compactionB\x06\n" +
 	"\x04kind\"H\n" +
 	"\x03Txn\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12%\n" +
@@ -652,7 +725,10 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x03ttl\x18\x02 \x01(\x03R\x03ttl\"\x1d\n" +
 	"\vLeaseRevoke\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\"\v\n" +
-	"\tTermStart\"\xc2\x01\n" +
+	"\tTermStart\"(\n" +
+	"\n" +
+	"Compaction\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\x03R\brevision\"\xed\x01\n" +
 	"\x10CheckpointHeader\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x1b\n" +
 	"\tlog_index\x18\x02 \x01(\x04R\blogIndex\x12\x12\n" +
@@ -660,7 +736,8 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x06leases\x18\x04 \x03(\v2\x14.kitva.v1.LeaseGrantR\x06leases\x12\x12\n" +
 	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
 	"\vterm_starts\x18\x06 \x03(\x04R\n" +
-	"termStarts\"\xab\x01\n" +
+	"termStarts\x12)\n" +
+	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xab\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -688,7 +765,7 @@ func file_kitva_v1_kitva_proto_rawDescGZIP() []byte {
 	return file_kitva_v1_kitva_proto_rawDescData
 }
 
-var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_kitva_v1_kitva_proto_goTypes = []any{
 	(*Segment)(nil),          // 0: kitva.v1.Segment
 	(*Record)(nil),           // 1: kitva.v1.Record
@@ -696,24 +773,26 @@ var file_kitva_v1_kitva_proto_goTypes = []any{
 	(*LeaseGrant)(nil),       // 3: kitva.v1.LeaseGrant
 	(*LeaseRevoke)(nil),      // 4: kitva.v1.LeaseRevoke
 	(*TermStart)(nil),        // 5: kitva.v1.TermStart
-	(*CheckpointHeader)(nil), // 6: kitva.v1.CheckpointHeader
-	(*Lock)(nil),             // 7: kitva.v1.Lock
-	(*Root)(nil),             // 8: kitva.v1.Root
-	(*mvccpb.Event)(nil),     // 9: mvccpb.Event
+	(*Compaction)(nil),       // 6: kitva.v1.Compaction
+	(*CheckpointHeader)(nil), // 7: kitva.v1.CheckpointHeader
+	(*Lock)(nil),             // 8: kitva.v1.Lock
+	(*Root)(nil),             // 9: kitva.v1.Root
+	(*mvccpb.Event)(nil),     // 10: mvccpb.Event
 }
 var file_kitva_v1_kitva_proto_depIdxs = []int32{
-	1, // 0: kitva.v1.Segment.records:type_name -> kitva.v1.Record
-	2, // 1: kitva.v1.Record.txn:type_name -> kitva.v1.Txn
-	3, // 2: kitva.v1.Record.lease_grant:type_name -> kitva.v1.LeaseGrant
-	4, // 3: kitva.v1.Record.lease_revoke:type_name -> kitva.v1.LeaseRevoke
-	5, // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
-	9, // 5: kitva.v1.Txn.events:type_name -> mvccpb.Event
-	3, // 6: kitva.v1.CheckpointHeader.leases:type_name -> kitva.v1.LeaseGrant
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	1,  // 0: kitva.v1.Segment.records:type_name -> kitva.v1.Record
+	2,  // 1: kitva.v1.Record.txn:type_name -> kitva.v1.Txn
+	3,  // 2: kitva.v1.Record.lease_grant:type_name -> kitva.v1.LeaseGrant
+	4,  // 3: kitva.v1.Record.lease_revoke:type_name -> kitva.v1.LeaseRevoke
+	5,  // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
+	6,  // 5: kitva.v1.Record.compaction:type_name -> kitva.v1.Compaction
+	10, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
+	3,  // 7: kitva.v1.CheckpointHeader.leases:type_name -> kitva.v1.LeaseGrant
+	8,  // [8:8] is the sub-list for method output_type
+	8,  // [8:8] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_kitva_v1_kitva_proto_init() }
@@ -726,6 +805,7 @@ func file_kitva_v1_kitva_proto_init() {
 		(*Record_LeaseGrant)(nil),
 		(*Record_LeaseRevoke)(nil),
 		(*Record_TermStart)(nil),
+		(*Record_Compaction)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -733,7 +813,7 @@ func file_kitva_v1_kitva_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kitva_v1_kitva_proto_rawDesc), len(file_kitva_v1_kitva_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

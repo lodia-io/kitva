@@ -72,6 +72,9 @@ type Server struct {
 	history []entry
 	streams map[*stream]struct{}
 	expiry  map[int64]time.Time
+	// compacting is the revision of the last Compact accepted in the batch being written, which takes effect once
+	// the batch is durable, as a write does; 0 for none.
+	compacting int64
 
 	proposals     chan *proposal
 	stopped       chan struct{}
@@ -124,7 +127,7 @@ func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValu
 	for _, kv := range kvs {
 		s.kv.Restore(kv)
 	}
-	s.kv.Restored(header.Revision)
+	s.kv.Restored(header.Revision, header.CompactRevision)
 	s.visible, s.history = header.Revision, nil
 }
 
@@ -141,9 +144,22 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 			_ = s.kv.GrantLease(k.LeaseGrant.Id, k.LeaseGrant.Ttl)
 		case *kitvapb.Record_LeaseRevoke:
 			s.kv.DropLease(k.LeaseRevoke.Id)
+		case *kitvapb.Record_Compaction:
+			s.compact(k.Compaction.Revision)
 		}
 	}
 	s.visible = s.kv.Rev()
+}
+
+// compact applies a durable compaction to the state and to the watch history; one at or below the compacted
+// revision changes nothing.
+func (s *Server) compact(rev int64) {
+	s.kv.Compact(rev)
+	keep := 0
+	for keep < len(s.history) && s.history[keep].rev <= rev {
+		keep++
+	}
+	s.history = append([]entry(nil), s.history[keep:]...)
 }
 
 func (s *Server) header() *pb.ResponseHeader {
@@ -246,6 +262,13 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 		if err := s.commit(ctx, batch); err != nil {
+			if ledger.Canceled(ctx, err) {
+				for _, p := range batch {
+					p.err = errStopped
+					close(p.done)
+				}
+				return nil
+			}
 			s.fail(batch)
 			return err
 		}
@@ -279,6 +302,10 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
 				st.deliver(e, last)
 			}
 		}
+	}
+	if s.compacting != 0 {
+		s.compact(s.compacting)
+		s.compacting = 0
 	}
 	s.mu.Unlock()
 	for _, p := range batch {
@@ -333,8 +360,8 @@ func (s *Server) expired() []*proposal {
 	return batch
 }
 
-// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once the collection is over,
-// and its error may be the collection's, with the checkpoint written.
+// Checkpoint writes a checkpoint now and then collects what it lets go; it returns once a collection that listed the
+// checkpoint is over, and its error may be the collection's, with the checkpoint written.
 func (s *Server) Checkpoint(ctx context.Context) error {
 	if s.Ledger == nil {
 		return errors.New("kitva: nothing is kept, so there is nothing to checkpoint")
@@ -353,8 +380,9 @@ func (s *Server) Checkpoint(ctx context.Context) error {
 	}
 }
 
-// checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given. The
-// committer calls it between two batches, where the state and the log's end agree; the upload runs beside it.
+// checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given, and then asks
+// for a collection, which only done waits for. The committer calls it between two batches, where the state and the
+// log's end agree; the upload runs beside it.
 func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	if s.Ledger == nil {
 		return
@@ -376,7 +404,7 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 		return
 	}
 	s.mu.RLock()
-	header := &kitvapb.CheckpointHeader{Revision: s.visible}
+	header := &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}
 	for _, l := range s.kv.Leases() {
 		header.Leases = append(header.Leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
 	}
@@ -385,20 +413,25 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	at := s.Ledger.Loaded()
 	go func() {
 		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
-		if err != nil {
-			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
-		} else {
+		switch {
+		case err == nil:
 			s.Checkpoints.Add(1)
+		case ledger.Canceled(ctx, err):
+			s.Log.InfoContext(ctx, "checkpoint not written: the node stops")
+		default:
+			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
 		}
 		s.checkpointing.Store(false)
-		if err == nil {
-			if err = s.Ledger.Collect(ctx); err != nil {
-				s.Log.WarnContext(ctx, "the collection failed", "err", err)
+		if done == nil {
+			if err == nil {
+				s.Ledger.CollectSoon(ctx)
 			}
+			return
 		}
-		if done != nil {
-			done <- err
+		if err == nil {
+			err = s.Ledger.Collect(ctx)
 		}
+		done <- err
 	}()
 }
 

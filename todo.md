@@ -14,6 +14,10 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   A pin named otherwise would lift it to what a name's 300 bytes leave.
 - `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
 - A node whose `Begin` fails after it took the lock, on a stop among others, leaves the lock to run out: `Release` returns at once when the renewals never started, so the next node waits one validity.
+- A stop that cuts a renewal short on a store that may still apply it, S3, DynamoDB or a provider's socket, can leave the lock renewed under a tag `Release` does not know: its write is refused, it logs at warning that the lock was not released, and the next node waits one validity.
+  `Release` could settle that refusal by reading the lock against the renewal it cut short, as a renewal settles its own.
+  A stop that cuts short the take of the lock, the create or replace `Acquire` sends, is the same class: the store may still apply it, `Serve` returns from `Acquire` without a release, and the next node waits one validity.
+  The directory journal looks at no context, so the storage tests do not meet it.
 - `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
@@ -27,7 +31,11 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `Txn` refuses with `Unimplemented` a transaction inside a transaction in the branch that runs and a compare over a range that it reaches, both of which etcd serves.
 - A range inside a `Txn` ignores the sort order and target, as unary `Range` does; the mutex of `clientv3/concurrency` reads its owner by a range sorted by create revision inside a `Txn`.
 - Nothing `kube-apiserver` or k3s sends has the shapes of the five lines above.
-- A watch from a negative revision on a store never compacted is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
+- A watch from a negative revision on a store never compacted nor restored from a checkpoint is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
+- A progress request on a watch stream with no watches is answered; etcd answers through the first watch of the stream (`progressIfSync` in `server/storage/mvcc/watchable_store.go`), so with none it sends nothing.
+- A periodic progress notification goes to every watch that asked for them, where etcd skips a watch that got events since the last tick.
+- `Compact` at revision 0 on a store never compacted is refused as compacted, where etcd, whose compacted revision starts at -1, accepts it; neither Kubernetes nor etcd's robustness traffic sends 0.
+- The header of a `Txn`'s answer, and so of unary `Put`'s and `DeleteRange`'s, and of a watch response that carries events as they commit, has no `raft_term`, which etcd sets in every answer's header.
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
 
 ## The probe
@@ -102,3 +110,28 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
   Whether the scratch should answer such a write by granting the lease again is open.
 - In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
+
+## The storage tests
+
+- Two more packages of k8s.io/apiserver reach a server only through `RunEtcd` and are not run: `pkg/reconcilers` and `pkg/util/peerproxy`.
+
+## The robustness harness
+
+- `dropUnpersistedTxns` in `test/robustness/filter.go` hands etcd's validator a copy of the client reports without each failed `Txn` that is unique by etcd's `isUniqueTxn` and none of whose unique operations persisted, since `validate/patch_history.go:136-180` of `go.etcd.io/etcd/tests/v3` v3.7.4 keeps a failed `Txn` as persisted, with an infinite return time, as soon as any of its operations has a persisted count (a put by its key and value, a delete by its key), before it checks that the operation is unique.
+  A failed `Txn` with a unique put that never landed and a delete of a key another client deleted is kept so, and five to seven of them in one history made porcupine time out in runs of `LoseTheWritersAnswers`, `RefuseTheWritersCalls` and `StallTheWritersJournal` on `EtcdHighTraffic` with three processes.
+  Undo it once etcd counts a failed `Txn` as persisted only by its unique operations: delete `filter.go`, `filter_test.go` and the `// @todo` call in `Run`, and run those three failpoints on that profile with three processes, ten scenarios each, with no timeout.
+- A scenario whose cluster does not start, or does not serve within the start's timeout, fails with neither the processes' logs nor the journal's record in its report: `Run` removes the logs on its way out and saves the journal only after the traffic.
+- `runScenario` in `test/robustness/scenario.go` gives etcd's watch collector a context that is never cancelled, and leaves it behind if it has not reached the traffic's last revision a minute after the traffic's end, since `watchUntilRevision` in `robustness/client/watch.go:61-100` of `go.etcd.io/etcd/tests/v3` v3.7.4 has no case for its context's end: cancelled, or with its clients closed, it opens a new watch at once, without end, 3.3 million recorded in 5 s.
+  A scenario whose watch never catches up leaves that goroutine and its clients behind, and its report holds the traffic's clients only.
+  Undo it once etcd's collector returns when its context ends: pass it `ctx` cancelled a minute after the traffic's end, wait for it, and delete the `// @todo` and this item.
+- The nightly draw leaves out `LoseTheWritersAnswers` and `RefuseTheWritersCalls` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names the failpoint (`filter.draws` in `test/robustness/robustness_test.go`), since on the private runner (2 vCPU, 7 GiB) PR #5's run timed out at 5 minutes validating one of them.
+  A Mac validated that history as linearizable in 55 s and 12 GB: it holds 9 failed CAS deletes with no return time, which etcd's `patchOperations` cannot place.
+  Undo it once etcd's validator gives a failed delete that persisted a return time, or once the runner holds such a validation: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the two `delete` calls and the 12 in `TestTheDrawReachesEveryScenario`, and this item.
+- `nightly-robustness.yml` has no `schedule:` trigger while the repository is private: it goes public soon, where standard runners cost nothing, so the organization has no payment method, and without one a private repository's jobs stop once the month's 2,000 free minutes are spent, which the nightlies would spend.
+  Add `schedule:` with `cron: "30 1 * * *"` back to it once the repository is public, and delete this item.
+
+## The conformance run
+
+- `nightly-conformance.yml` has no `schedule:` trigger while the repository is private, for the reason `nightly-robustness.yml` has none.
+  Add `schedule:` with `cron: "10 5 * * *"` back to it once the repository is public, and delete this item.
+- `TestConformance` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.

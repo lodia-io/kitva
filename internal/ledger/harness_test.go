@@ -83,6 +83,7 @@ type plan struct {
 	every     bool
 	meanwhile func()
 	skip      int
+	answer    error
 
 	reached     chan struct{}
 	reachedOnce sync.Once
@@ -98,6 +99,8 @@ func every(p *plan) { p.every = true }
 func meanwhile(f func()) func(*plan) { return func(p *plan) { p.meanwhile = f } }
 
 func skip(n int) func(*plan) { return func(p *plan) { p.skip = n } }
+
+func answering(err error) func(*plan) { return func(p *plan) { p.answer = err } }
 
 func (p *plan) matches(op, key string) bool {
 	if p.op != "*" && p.op != op {
@@ -185,6 +188,9 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 				<-p.release
 				late()
 			}()
+			if p.answer != nil {
+				return p.answer
+			}
 			return ctx.Err()
 		}
 	case strand:
@@ -377,13 +383,14 @@ type harness struct {
 	mem     *shared
 	ctx     context.Context
 	cancel  context.CancelFunc
+	log     *slog.Logger
 	ledgers []*Ledger
 	wires   []*wire
 }
 
 func newHarness(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel}
+	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel, log: testLog()}
 }
 
 func testLog() *slog.Logger {
@@ -401,7 +408,7 @@ func (h *harness) open() (*Ledger, *wire) {
 func (h *harness) openAt(prefix string) (*Ledger, *wire) {
 	h.t.Helper()
 	w := &wire{Journal: h.mem}
-	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: h.log})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -453,6 +460,33 @@ func (h *harness) sourceUpToA() *Ledger {
 	h.checkpoint(a, 2, 2)
 	a.Release(h.ctx)
 	return a
+}
+
+func (h *harness) sourceWithAPin() (*Ledger, *wire) {
+	h.t.Helper()
+	w, ww := h.open()
+	h.must(w.Acquire(h.ctx, func() {}))
+	h.must(w.Begin(h.ctx, &recorded{}))
+	h.must(w.Append(h.ctx, txn(2)))
+	h.must(w.Checkpoint(h.ctx, 2, &kitvapb.CheckpointHeader{Revision: 2}, nil, 0, 0))
+	_, err := Fork(h.ctx, h.mem, "t/", "x/")
+	h.must(err)
+	for rev := int64(3); rev <= 5; rev++ {
+		h.must(w.Append(h.ctx, txn(rev)))
+		h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+	}
+	return w, ww
+}
+
+func (h *harness) branchWithACheckpoint() (*Ledger, *wire) {
+	h.t.Helper()
+	x, xw := h.openAt("x/")
+	h.must(x.Load(h.ctx, &recorded{}))
+	h.must(x.Acquire(h.ctx, func() {}))
+	h.must(x.Begin(h.ctx, &recorded{}))
+	h.must(x.Append(h.ctx, txn(10)))
+	h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 10}, nil, 0, 0))
+	return x, xw
 }
 
 func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {

@@ -2,7 +2,7 @@
 paths:
   - "docs/recipes/**"
   - "hack/recipes/**"
-  - ".github/workflows/recipe-*.yml"
+  - ".github/workflows/nightly-recipe-*.yml"
   - ".github/workflows/image.yml"
   - "Dockerfile"
 ---

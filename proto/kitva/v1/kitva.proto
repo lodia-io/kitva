@@ -19,6 +19,7 @@ message Record {
     LeaseGrant lease_grant = 2;
     LeaseRevoke lease_revoke = 3;
     TermStart term_start = 4;
+    Compaction compaction = 5;
   }
 }
 
@@ -39,6 +40,11 @@ message LeaseRevoke {
 
 message TermStart {}
 
+// Compaction is an accepted Compact, at its place in its batch: a read at a revision below it is refused.
+message Compaction {
+  int64 revision = 1;
+}
+
 // CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
 message CheckpointHeader {
   int64 revision = 1;
@@ -48,6 +54,8 @@ message CheckpointHeader {
   int64 keys = 5;
   // term_starts are the indexes of the terms' first segments at or below log_index, which a collection keeps.
   repeated uint64 term_starts = 6;
+  // compact_revision is the revision of the last compaction at or below revision.
+  int64 compact_revision = 7;
 }
 
 // Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a

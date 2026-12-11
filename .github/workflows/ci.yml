@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -28,6 +32,31 @@ jobs:
           mkdir "$RUNNER_TEMP/journal"
           KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" make test
 
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: /nonexistent
+    defaults:
+      run:
+        working-directory: test/storage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/storage/go.sum
+      - run: go test -count=1 .
+      - run: make storage
+        working-directory: .
+      # testserver compiles against the copy of k8s.io/apiserver that make storage makes
+      - run: go vet -tags storage ./...
+      - run: go test -count=1 ./testserver
+
   example:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -47,3 +76,24 @@ jobs:
       - run: go vet ./...
       - run: KUBECONFIG=/nonexistent go test -count=1 -race ./...
       - run: ./with-kitva.sh
+
+  robustness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KUBECONFIG: /nonexistent
+    defaults:
+      run:
+        working-directory: test/robustness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/robustness/go.sum
+      - run: go vet ./...
+      - run: go test -count=1 -race -skip '^TestRobustness$' ./...

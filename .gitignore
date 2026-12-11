@@ -3,3 +3,5 @@ lab/.work/
 lab/results/
 lab/.srl
 *.kubeconfig
+test/storage/apiserver/
+work/

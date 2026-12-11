@@ -1,4 +1,4 @@
-// Package mvcc is Kitva's state: every key with its versions back to the compacted revision, held in memory.
+// Package mvcc is Kitva's state: every key with its versions back to the oldest revision held, held in memory.
 // It is not safe for concurrent use; the server guards it.
 package mvcc
 
@@ -34,6 +34,9 @@ type Store struct {
 	compactRev int64
 	leases     map[int64]*Lease
 	liveBytes  int64
+	// restored is the revision of the checkpoint the store was restored from: nothing older is held, whatever was
+	// compacted.
+	restored int64
 }
 
 // New returns an empty store at revision 1, where etcd's begins: kube-apiserver refuses a store at revision 0.
@@ -49,6 +52,9 @@ func (s *Store) Rev() int64        { return s.rev }
 func (s *Store) CompactRev() int64 { return s.compactRev }
 func (s *Store) LiveBytes() int64  { return s.liveBytes }
 func (s *Store) Keys() int         { return s.tree.Len() }
+
+// Oldest is the oldest revision the store can read: the compacted revision, or the restored one if that is later.
+func (s *Store) Oldest() int64 { return max(s.compactRev, s.restored) }
 
 func (it *item) at(rev int64) *mvccpb.KeyValue {
 	for _, v := range slices.Backward(it.vers) {
@@ -112,7 +118,7 @@ func (s *Store) CheckRev(rev, visible int64) error {
 	if rev > visible {
 		return rpctypes.ErrGRPCFutureRev
 	}
-	if rev != 0 && rev < s.compactRev {
+	if rev != 0 && rev < s.Oldest() {
 		return rpctypes.ErrGRPCCompacted
 	}
 	return nil
@@ -426,5 +432,6 @@ func (s *Store) Snapshot(rev int64) []*mvccpb.KeyValue {
 // Restore loads one key of a checkpoint taken at rev into an empty store.
 func (s *Store) Restore(kv *mvccpb.KeyValue) { s.write(kv) }
 
-// Restored ends a restore: the state is the one at rev, and nothing older can be read.
-func (s *Store) Restored(rev int64) { s.rev, s.compactRev = rev, rev }
+// Restored ends a restore: the state is the one at rev, compacted at compacted, and nothing older than rev can be
+// read.
+func (s *Store) Restored(rev, compacted int64) { s.rev, s.restored, s.compactRev = rev, rev, compacted }
