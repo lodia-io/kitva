@@ -16,6 +16,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A node whose `Begin` fails after it took the lock, on a stop among others, leaves the lock to run out: `Release` returns at once when the renewals never started, so the next node waits one validity.
 - A stop that cuts a renewal short on a store that may still apply it, S3, DynamoDB or a provider's socket, can leave the lock renewed under a tag `Release` does not know: its write is refused, it logs at warning that the lock was not released, and the next node waits one validity.
   `Release` could settle that refusal by reading the lock against the renewal it cut short, as a renewal settles its own.
+  A stop that cuts short the take of the lock, the create or replace `Acquire` sends, is the same class: the store may still apply it, `Serve` returns from `Acquire` without a release, and the next node waits one validity.
   The directory journal looks at no context, so the storage tests do not meet it.
 - `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
