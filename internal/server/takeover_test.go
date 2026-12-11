@@ -845,7 +845,15 @@ func TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection(t *testing.T) 
 	}
 	eventually(t, "the last checkpoint to be written", func() bool { return !a.checkpointing.Load() })
 	during, written := runtime.NumGoroutine(), a.Checkpoints.Load()
-	forced := async(func() error { return a.Checkpoint(short(t)) })
+	forced := async(func() error {
+		for {
+			err := a.Checkpoint(short(t))
+			if err == nil || !strings.Contains(err.Error(), "a checkpoint is being written") {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
 	eventually(t, "the forced checkpoint to be written", func() bool { return a.Checkpoints.Load() > written })
 	at := a.Ledger.Loaded()
 	release()
