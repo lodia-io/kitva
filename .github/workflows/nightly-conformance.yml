@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/nightly-conformance.yml
       - test/conformance/**
+      - Makefile
 
 permissions:
   contents: read

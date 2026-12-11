@@ -54,11 +54,14 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 
 `TestRobustness` draws scenarios until `KITVA_ROBUSTNESS_FOR` is up, one without it, and stops at the first violation.
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`, by default `work/robustness`.
+`make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
+The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
+`make storage`, `make robustness` and `make conformance` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made; one stopped before that, by a second ^C or by `go test`'s timeout, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`, and the cleanup leaves a run whose process still lives alone.
 CI runs the storage tests and the robustness harness's own tests on every pull request.
-The robustness and conformance workflows run on demand and on a pull request that changes them, and every night once the repository is public.
+The robustness and conformance workflows run on demand and on a pull request that changes them or the Makefile, and every night once the repository is public.
 
 ## Run it
 
