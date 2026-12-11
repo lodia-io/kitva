@@ -1,4 +1,5 @@
-// Command bump moves the module to a version of k8s.io/apiserver and prints the pins in pins.go that the version changes.
+// Command bump moves the module to a version of k8s.io/apiserver and prints the hash of upstream's test_server.go and the number of tests each package lists,
+// where they differ from the pins in pins.go; it does not look at the skips.
 //
 //	go run ./bump <version>
 package main

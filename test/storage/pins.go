@@ -1,6 +1,6 @@
 // Package storage runs Kubernetes' storage tests against Kitva: the etcd3, cacher, storagebackend/factory and registry/generic/registry packages of k8s.io/apiserver
 // at the version of go.mod, unchanged but for the one file that starts an etcd, which testserver/test_server.go replaces.
-// What a run must find at the version of go.mod is pinned here; `make storage-bump` prints the pins that a new version moves.
+// What a run must find at the version of go.mod is pinned here; `make storage-bump` prints the hash of upstream's test_server.go and the number of tests each package lists, where a new version moves them, and does not look at the skips.
 package storage
 
 const (

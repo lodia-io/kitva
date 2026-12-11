@@ -72,6 +72,10 @@ func TestCheck(t *testing.T) {
 			r.Events = slices.DeleteFunc(r.Events, func(e Event) bool { return e.Test == "Test0" })
 			return runs
 		}, want: []string{etcd3 + " Test0 has no result"}},
+		{name: "a test that started and has no result", change: func(runs []Run) []Run {
+			setAction(of(runs, etcd3), "Test0", "run")
+			return runs
+		}, want: []string{etcd3 + " Test0 has no result"}},
 		{name: "a subtest's result in place of its parent's", change: func(runs []Run) []Run {
 			r := of(runs, etcd3)
 			r.Events = slices.DeleteFunc(r.Events, func(e Event) bool { return e.Test == "Test0" })
@@ -96,6 +100,10 @@ func TestCheck(t *testing.T) {
 			of(runs, etcd3).Status = 2
 			return runs
 		}, want: []string{etcd3 + "'s test binary crashed: exit status 2"}},
+		{name: "a binary killed by a signal", change: func(runs []Run) []Run {
+			of(runs, etcd3).Status = -1
+			return runs
+		}, want: []string{etcd3 + "'s test binary crashed: exit status -1"}},
 		{name: "a test that skips and is not pinned", change: func(runs []Run) []Run {
 			setAction(of(runs, etcd3), "Test5", "skip")
 			return runs

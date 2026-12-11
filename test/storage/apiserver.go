@@ -92,7 +92,7 @@ func CheckPin(path, pinned string) error {
 	return nil
 }
 
-func Prepare(ctx context.Context, moduleDir, dst string) error {
+func Prepare(ctx context.Context, moduleDir, dst, pinned string) error {
 	version, err := Version(filepath.Join(moduleDir, "go.mod"))
 	if err != nil {
 		return err
@@ -101,7 +101,7 @@ func Prepare(ctx context.Context, moduleDir, dst string) error {
 		return err
 	}
 	swapped := filepath.Join(dst, SwappedFile)
-	if err := CheckPin(swapped, UpstreamSHA256); err != nil {
+	if err := CheckPin(swapped, pinned); err != nil {
 		return err
 	}
 	ours, err := os.ReadFile(filepath.Join(moduleDir, "testserver", "test_server.go"))

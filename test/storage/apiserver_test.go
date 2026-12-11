@@ -56,7 +56,7 @@ func TestCheckPin(t *testing.T) {
 
 func TestPrepareSwapsUpstreamsFileAtItsPin(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "apiserver")
-	if err := Prepare(t.Context(), ".", dst); err != nil {
+	if err := Prepare(t.Context(), ".", dst, UpstreamSHA256); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(dst, SwappedFile))
@@ -72,5 +72,20 @@ func TestPrepareSwapsUpstreamsFileAtItsPin(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst, "pkg", "storage", "etcd3", "store.go")); err != nil {
 		t.Fatalf("the rest of the module was not copied: %v", err)
+	}
+}
+
+func TestPrepareRefusesAnotherPinAndSwapsNothing(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "apiserver")
+	err := Prepare(t.Context(), ".", dst, strings.Repeat("0", len(UpstreamSHA256)))
+	if err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("got %v, want a refusal of a file that is not at the pin", err)
+	}
+	got, err := SHA256(filepath.Join(dst, SwappedFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != UpstreamSHA256 {
+		t.Fatalf("the copy's %s has sha256 %s after the refusal, want upstream's %s", SwappedFile, got, UpstreamSHA256)
 	}
 }

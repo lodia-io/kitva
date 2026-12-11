@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"debug/buildinfo"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
@@ -81,5 +83,20 @@ func TestRunPackage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestKitvaIsBuiltWithTheRaceDetector(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "kitva")
+	if err := BuildKitva(t.Context(), filepath.Join("..", ".."), out); err != nil {
+		t.Fatal(err)
+	}
+	info, err := buildinfo.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(info.Settings, func(s debug.BuildSetting) bool { return s.Key == "-race" })
+	if i < 0 || info.Settings[i].Value != "true" {
+		t.Fatalf("kitva's build settings are %v, want -race=true", info.Settings)
 	}
 }

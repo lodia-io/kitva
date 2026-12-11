@@ -20,7 +20,7 @@ func TestStorage(t *testing.T) {
 	apiserver := filepath.Join(moduleDir, "apiserver")
 
 	began := time.Now()
-	if err := Prepare(ctx, moduleDir, apiserver); err != nil {
+	if err := Prepare(ctx, moduleDir, apiserver, UpstreamSHA256); err != nil {
 		t.Fatal(err)
 	}
 	kitva := filepath.Join(work, "kitva")
