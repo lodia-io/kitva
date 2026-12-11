@@ -383,6 +383,142 @@ func TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing(t *tes
 	}
 }
 
+type deaf struct{ journal.Journal }
+
+func (d deaf) Get(ctx context.Context, key string) ([]byte, string, error) {
+	return d.Journal.Get(context.WithoutCancel(ctx), key)
+}
+
+func (d deaf) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	return d.Journal.Replace(context.WithoutCancel(ctx), key, data, tag)
+}
+
+func (d deaf) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	return d.Journal.Append(context.WithoutCancel(ctx), log, index, data)
+}
+
+func (d deaf) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	return d.Journal.Read(context.WithoutCancel(ctx), log, index)
+}
+
+func freezeAtFirst(n *testNode, op, key string) <-chan struct{} {
+	reached := make(chan struct{})
+	var once sync.Once
+	n.gate.mu.Lock()
+	defer n.gate.mu.Unlock()
+	n.gate.onCall = func(_ int, o, k string) {
+		if o == op && strings.HasPrefix(k, key) {
+			once.Do(func() {
+				n.gate.freeze()
+				close(reached)
+			})
+		}
+	}
+	return reached
+}
+
+func TestAFenceThatAStopMeetsEndsTheNodeWithTheFence(t *testing.T) {
+	for _, c := range []struct {
+		in, op, key string
+		serving     bool
+		fence       func(t *testing.T, j journal.Journal, n *testNode)
+	}{
+		{"an append", "append", "t/log/", true, func(t *testing.T, j journal.Journal, n *testNode) {
+			if err := j.Append(t.Context(), "t/", n.Ledger.Loaded()+1, []byte("another writer's segment")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the renewal that confirms its term", "replace", "t/lock", false, func(t *testing.T, j journal.Journal, _ *testNode) {
+			data, tag, err := j.Get(t.Context(), "t/lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := &kitvapb.Lock{}
+			if err := protojson.Unmarshal(data, lock); err != nil {
+				t.Fatal(err)
+			}
+			lock.Holder, lock.Term = "another", lock.Term+1
+			if data, err = protojson.Marshal(lock); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.Replace(t.Context(), "t/lock", data, tag); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.in, func(t *testing.T) {
+			mem := testBucket(t)
+			n := newNode(t, deaf{mem}, "t/", nil)
+			var reached <-chan struct{}
+			var put <-chan error
+			if c.serving {
+				n.serve(t)
+				n.waitServing(t)
+				reached = freezeAtFirst(n, c.op, c.key)
+				put = putAsync(n.client, "/k", "v")
+			} else {
+				reached = freezeAtFirst(n, c.op, c.key)
+				n.serve(t)
+			}
+			<-reached
+			c.fence(t, mem, n)
+			n.stop()
+			n.gate.thaw()
+			select {
+			case err := <-n.done:
+				if !errors.Is(err, ledger.ErrFenced) {
+					t.Errorf("the node whose stop met a fence in %s ended with %v", c.in, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the node whose stop met a fence in %s does not end", c.in)
+			}
+			if c.serving {
+				if err := <-put; err == nil {
+					t.Error("the put whose append met another writer's segment was acknowledged")
+				}
+			}
+		})
+	}
+}
+
+func TestANodeThatEndsOtherwiseThanByAStopReturnsAnError(t *testing.T) {
+	for _, c := range []struct {
+		how   string
+		start func(t *testing.T, mem journal.Journal) *testNode
+	}{
+		{"on a lock it cannot read", func(t *testing.T, mem journal.Journal) *testNode {
+			if _, err := mem.Create(t.Context(), "t/lock", []byte("not a lock")); err != nil {
+				t.Fatal(err)
+			}
+			return startNode(t, mem, "t/", nil)
+		}},
+		{"killed while it waits for the lock", func(t *testing.T, mem journal.Journal) *testNode {
+			startNode(t, mem, "t/", nil).waitServing(t)
+			n := newNode(t, mem, "t/", nil)
+			reached := freezeAtFirst(n, "get", "t/lock")
+			n.serve(t)
+			<-reached
+			n.Kill()
+			n.gate.thaw()
+			return n
+		}},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			n := c.start(t, testBucket(t))
+			select {
+			case err := <-n.done:
+				if err == nil {
+					t.Errorf("the node that ended %s returned nil", c.how)
+				} else {
+					t.Logf("the node that ended %s returned %v", c.how, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the node that ended %s does not end", c.how)
+			}
+		})
+	}
+}
+
 func TestAKillAtEveryBucketCall(t *testing.T) {
 	ttl, renew := testTTL, testRenew
 	testTTL, testRenew = time.Duration(testScale)*240*time.Millisecond, time.Duration(testScale)*40*time.Millisecond
