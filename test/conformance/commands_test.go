@@ -253,7 +253,7 @@ func TestTheCleanupLeavesARunWhoseProcessLives(t *testing.T) {
 	plant("00000003", map[string]string{"run-id": "00000003\n"})
 	fake, calls := fakeTools(t, `"kind get clusters") echo kind ;;`)
 
-	cleanUpRuns(t.Context(), t, under, fake)
+	cleanUpRuns(t.Context(), t, under, fake, 0)
 
 	var cleaned []string
 	for _, call := range callsIn(t, calls) {
@@ -269,6 +269,10 @@ func TestTheCleanupLeavesARunWhoseProcessLives(t *testing.T) {
 type recorder struct {
 	testing.TB
 	errors []string
+}
+
+func (r *recorder) Error(args ...any) {
+	r.errors = append(r.errors, fmt.Sprint(args...))
 }
 
 func (r *recorder) Errorf(format string, args ...any) {
@@ -298,13 +302,9 @@ func TestARunWhoseRecordedProcessIdCannotBeOneIsNotCleaned(t *testing.T) {
 			fake, calls := fakeTools(t, `"kind get clusters") echo kind ;;`)
 			rec := &recorder{TB: t}
 
-			cleanUpRuns(t.Context(), rec, under, fake)
+			cleanUpRuns(t.Context(), rec, under, fake, 0)
 
-			data, err := os.ReadFile(calls)
-			if err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
-			if cleaned := strings.Contains(string(data), "docker ps"); cleaned != c.cleaned {
+			if cleaned := called(t, calls, "docker ps"); cleaned != c.cleaned {
 				t.Errorf("the run is cleaned: %v, want %v", cleaned, c.cleaned)
 			}
 			if c.valid && len(rec.errors) > 0 {

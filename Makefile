@@ -56,5 +56,5 @@ conformance-check:
 
 conformance-cleanup:
 	mkdir -p work
-	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CLEANUP=$(CONFORMANCE_OUT) $(CONFORMANCE_TEST) -run '^TestCleanup$$' 2>&1 | tee -i $(CURDIR)/work/conformance-cleanup.log
+	set -o pipefail; cd test/conformance && KITVA_CONFORMANCE_CLEANUP=$(CONFORMANCE_OUT) $(if $(STOP),KITVA_CONFORMANCE_STOP=1) $(CONFORMANCE_TEST) -run '^TestCleanup$$' 2>&1 | tee -i $(CURDIR)/work/conformance-cleanup.log
 	$(call passed,TestCleanup,conformance-cleanup)

@@ -49,14 +49,21 @@ func goTool(ctx context.Context, t *testing.T, name string) string {
 	return strings.TrimSpace(path)
 }
 
+const stopGrace = 3 * time.Minute
+
 // TestCleanup removes what bears the id of each run whose artifacts are under KITVA_CONFORMANCE_CLEANUP and whose process
-// is gone, and saves the logs of what it finds there, for a run that was stopped before its own cleanup.
+// is gone, and saves the logs of what it finds there, for a run that was stopped before its own cleanup. With
+// KITVA_CONFORMANCE_STOP set, it first stops the process of a run that lives.
 func TestCleanup(t *testing.T) {
 	under := os.Getenv("KITVA_CONFORMANCE_CLEANUP")
 	if under == "" {
 		t.Skip("KITVA_CONFORMANCE_CLEANUP names no directory of runs' artifacts")
 	}
-	cleanUpRuns(t.Context(), t, under, tools{docker: "docker", kind: goTool(t.Context(), t, "kind")})
+	var stop time.Duration
+	if os.Getenv("KITVA_CONFORMANCE_STOP") != "" {
+		stop = stopGrace
+	}
+	cleanUpRuns(t.Context(), t, under, tools{docker: "docker", kind: goTool(t.Context(), t, "kind")}, stop)
 }
 
 func (r *run) fetchList(ctx context.Context, t testing.TB) {

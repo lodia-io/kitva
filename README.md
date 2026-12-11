@@ -59,9 +59,10 @@ The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is valida
 `make storage`, `make robustness`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
-A run records its process id in `run-pid` beside its `run-id`, and the cleanup leaves a run whose process still lives alone.
+A run records its process id in `run-pid` beside its `run-id`, and the cleanup leaves a run whose process still lives alone, unless it is given `STOP=1`: `make conformance-cleanup STOP=1` sends a process that is the conformance test of that run SIGINT, so that it cleans up after itself, waits 3 minutes for it to end, kills it and its children if it has not, and then cleans up.
 CI runs the storage tests and the robustness harness's own tests on every pull request.
 The robustness and conformance workflows run on demand and on a pull request that changes them or the Makefile, and every night once the repository is public.
+A cancel or the timeout of a step signals only the step's shell, so the conformance workflow ends with `make conformance-cleanup STOP=1`.
 
 ## Run it
 

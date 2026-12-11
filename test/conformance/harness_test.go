@@ -36,6 +36,9 @@ const (
 	adminPort = "9090/tcp"
 	manifest  = "/etc/kubernetes/manifests/kube-apiserver.yaml"
 
+	stopPoll = 250 * time.Millisecond
+	killWait = 10 * time.Second
+
 	containerState  = "running={{.State.Running}} restarting={{.State.Restarting}} restarts={{.RestartCount}} exit={{.State.ExitCode}} started={{.State.StartedAt}}"
 	containerConfig = `cmd={{join .Config.Cmd " "}} mounts={{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}`
 	containerIP     = `{{(index .NetworkSettings.Networks "` + network + `").IPAddress}}`
@@ -277,8 +280,115 @@ func lives(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// cleanUpRuns cleans up each run under dir whose process is gone; a run with no run-pid is cleaned too.
-func cleanUpRuns(ctx context.Context, t testing.TB, under string, tools tools) {
+func inspect(ctx context.Context, pid int) (state, args string, err error) {
+	out, err := output(ctx, "ps", "-ww", "-o", "stat=", "-o", "args=", "-p", strconv.Itoa(pid))
+	if err != nil && lives(pid) {
+		return "", "", err
+	}
+	state, args, _ = strings.Cut(strings.TrimSpace(out), " ")
+	return state, strings.TrimSpace(args), nil
+}
+
+func isRunOf(args, dir string) bool {
+	fields := strings.Fields(args)
+	if len(fields) == 0 || filepath.Base(fields[0]) != "conformance.test" {
+		return false
+	}
+	var runs, holds bool
+	for _, field := range fields[1:] {
+		if pattern, ok := strings.CutPrefix(field, "-test.run="); ok {
+			runs = strings.Contains(pattern, "TestConformance")
+		}
+		if outputDir, ok := strings.CutPrefix(field, "-test.outputdir="); ok {
+			holds = strings.HasPrefix(dir, filepath.Clean(outputDir)+string(filepath.Separator))
+		}
+	}
+	return runs && holds
+}
+
+// A zombie has ended: it waits only for its parent.
+func ended(ctx context.Context, pid int, wait time.Duration) bool {
+	for deadline := time.Now().Add(wait); ; time.Sleep(stopPoll) {
+		if state, _, err := inspect(ctx, pid); err == nil && (state == "" || strings.HasPrefix(state, "Z")) {
+			return true
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return false
+		}
+	}
+}
+
+// descendants returns the processes below pid, found by their parents: they are lost once pid is killed.
+func descendants(ctx context.Context, pid int) ([]int, error) {
+	out, err := output(ctx, "ps", "-A", "-o", "pid=", "-o", "ppid=")
+	if err != nil {
+		return nil, err
+	}
+	children := map[int][]int{}
+	for line := range strings.Lines(out) {
+		var child, parent int
+		if _, err := fmt.Sscan(line, &child, &parent); err == nil {
+			children[parent] = append(children[parent], child)
+		}
+	}
+	var found []int
+	for queue := []int{pid}; len(queue) > 0; queue = queue[1:] {
+		found = append(found, children[queue[0]]...)
+		queue = append(queue, children[queue[0]]...)
+	}
+	return found, nil
+}
+
+// stopRun sends the conformance test of the run in dir SIGINT, so that it cleans up after itself, and kills it and its
+// children when it has not ended within grace. A process that is not that test is a pid that was reused: nothing is sent to
+// it. It returns whether the run's process is gone.
+func stopRun(ctx context.Context, t testing.TB, pid int, dir string, grace time.Duration) bool {
+	t.Helper()
+	state, args, err := inspect(ctx, pid)
+	if err != nil {
+		t.Error(err)
+		return false
+	}
+	if state == "" || strings.HasPrefix(state, "Z") {
+		return true
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		t.Error(err)
+		return false
+	}
+	if !isRunOf(args, abs) {
+		t.Logf("process %d is %q, not the test of the run in %s: not signalled", pid, args, dir)
+		return true
+	}
+	t.Logf("process %d is the test of the run in %s: SIGINT, so that it cleans up after itself", pid, dir)
+	if err := syscall.Kill(pid, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
+		t.Error(err)
+		return false
+	}
+	if ended(ctx, pid, grace) {
+		return true
+	}
+	t.Logf("process %d did not end within %s of SIGINT: killed with its children", pid, grace)
+	below, err := descendants(ctx, pid)
+	if err != nil {
+		t.Error(err)
+	}
+	for _, p := range append([]int{pid}, below...) {
+		if err := syscall.Kill(p, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Error(err)
+		}
+	}
+	if !ended(ctx, pid, killWait) {
+		t.Errorf("process %d lives after SIGKILL", pid)
+		return false
+	}
+	return true
+}
+
+// cleanUpRuns cleans up each run under dir whose process is gone; a run with no run-pid is cleaned too. A run whose process
+// lives is left alone, or stopped first when stop, the time its test has to clean up, is not 0.
+func cleanUpRuns(ctx context.Context, t testing.TB, under string, tools tools, stop time.Duration) {
 	t.Helper()
 	err := filepath.WalkDir(under, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.Name() != "run-id" {
@@ -297,8 +407,13 @@ func cleanUpRuns(ctx context.Context, t testing.TB, under string, tools tools) {
 				return nil
 			}
 			if lives(int(pid)) {
-				t.Logf("run %s, %s: its process %d lives, left alone", id, dir, pid)
-				return nil
+				if stop == 0 {
+					t.Logf("run %s, %s: its process %d lives, left alone", id, dir, pid)
+					return nil
+				}
+				if !stopRun(ctx, t, int(pid), dir, stop) {
+					return nil
+				}
 			}
 		}
 		t.Logf("run %s, %s", id, dir)

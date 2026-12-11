@@ -38,10 +38,11 @@ jobs:
           go test -count=1 ./...
       - run: make conformance
         timeout-minutes: 80
-      # A cancel or a timeout can end the run before its own cleanup: this removes what bears the run's id and saves the
-      # logs of what it finds.
+      # A cancel or the step's timeout signals only the step's shell: make, go and the run itself live on, with the run's
+      # cleanup still ahead. STOP=1 interrupts the run so that it cleans up and saves its logs, kills it if it has not ended in
+      # 3 minutes, and removes what bears its id.
       - if: always()
-        run: make conformance-cleanup
+        run: make conformance-cleanup STOP=1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
