@@ -46,10 +46,12 @@ jobs:
           cache-dependency-path: |
             go.sum
             test/storage/go.sum
-      - run: ./run_test.sh
-      - run: go vet ./...
-      - run: go test -count=1 ./...
-      - run: ./run.sh
+      - run: go test -count=1 .
+      - run: make storage
+        working-directory: .
+      # testserver compiles against the copy of k8s.io/apiserver that make storage makes
+      - run: go vet -tags storage ./...
+      - run: go test -count=1 ./testserver
 
   example:
     runs-on: ubuntu-24.04

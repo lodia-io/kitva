@@ -47,7 +47,7 @@ The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamo
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
 ```sh
-test/storage/run.sh       # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
+make storage              # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
 (cd test/robustness && KUBECONFIG=/nonexistent KITVA_ROBUSTNESS_FOR=10m go test -run '^TestRobustness$' -timeout 0 -v ./...)  # etcd's robustness tests
 hack/conformance/run.sh   # Kubernetes' conformance on kind; about 45 minutes, with Docker, kind, hydrophone and yq
 ```
