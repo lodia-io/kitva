@@ -15,6 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/journals/mem"
@@ -574,21 +576,68 @@ func (l *logLines) aboveInfo() []string {
 }
 
 func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(t *testing.T) {
-	for _, c := range []struct{ call, op, key string }{
-		{"a trim", "trim", "*"},
-		{"the renewal it waits for", "replace", "t/lock"},
+	for _, a := range []struct {
+		as  string
+		err error
+	}{
+		{"its context's error", nil},
+		{"gRPC's Canceled", status.Error(codes.Canceled, context.Canceled.Error())},
+	} {
+		for _, c := range []struct{ call, op, key string }{
+			{"a trim", "trim", "*"},
+			{"the renewal it waits for", "replace", "t/lock"},
+		} {
+			for _, e := range []struct {
+				how  string
+				end  func(*Ledger)
+				want []string
+			}{
+				{"released", func(l *Ledger) { l.Release(context.Background()) }, nil},
+				{"abandoned", (*Ledger).Abandon, nil},
+				{"fenced", func(l *Ledger) { l.fenced("another writer has taken the lock") }, []string{
+					`level=ERROR msg=superseded why="another writer has taken the lock"`,
+					`level=WARN msg="the collection failed" err="ledger: another writer has taken the log"`,
+				}},
+			} {
+				t.Run(e.how+" in "+c.call+", answered "+a.as, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						h := newHarness(t)
+						defer h.close()
+						logged := &logLines{}
+						h.log = slog.New(slog.NewTextHandler(logged, nil))
+						l, lw := h.sourceWithAPin()
+						held := lw.on(c.op, c.key, hold, answering(a.err))
+						collected := make(chan error, 1)
+						go func() { collected <- l.Collect(h.ctx) }()
+						<-held.reached
+						synctest.Wait()
+						e.end(l)
+						t.Logf("the collection whose writer was %s in %s answered %v", e.how, c.call, <-collected)
+						if got := logged.aboveInfo(); !slices.Equal(got, e.want) {
+							t.Errorf("the collection whose writer was %s in %s, answered %s, logged %q above INFO, want %q", e.how, c.call, a.as, got, e.want)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+func TestACallThatFailsOtherwiseThanByItsWritersStopWarns(t *testing.T) {
+	for _, c := range []struct {
+		call, op, key string
+		want          error
+		warns         string
+	}{
+		{"a trim", "trim", "*", errCut, `level=WARN msg="the collection failed" err="the journal cannot be reached"`},
+		{"the renewal the collection waits for", "replace", "t/lock", errStopped, `level=WARN msg="the lock cannot be renewed" err="the journal cannot be reached"`},
 	} {
 		for _, e := range []struct {
-			how  string
-			end  func(*Ledger)
-			want []string
+			how string
+			end func(*Ledger)
 		}{
-			{"released", func(l *Ledger) { l.Release(context.Background()) }, nil},
-			{"abandoned", (*Ledger).Abandon, nil},
-			{"fenced", func(l *Ledger) { l.fenced("another writer has taken the lock") }, []string{
-				`level=ERROR msg=superseded why="another writer has taken the lock"`,
-				`level=WARN msg="the collection failed" err="ledger: another writer has taken the log"`,
-			}},
+			{"released", func(l *Ledger) { l.Release(context.Background()) }},
+			{"abandoned", (*Ledger).Abandon},
 		} {
 			t.Run(e.how+" in "+c.call, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -597,15 +646,17 @@ func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(
 					logged := &logLines{}
 					h.log = slog.New(slog.NewTextHandler(logged, nil))
 					l, lw := h.sourceWithAPin()
-					held := lw.on(c.op, c.key, hold)
+					held := lw.on(c.op, c.key, hold, answering(errCut))
 					collected := make(chan error, 1)
 					go func() { collected <- l.Collect(h.ctx) }()
 					<-held.reached
 					synctest.Wait()
 					e.end(l)
-					t.Logf("the collection whose writer was %s in %s answered %v", e.how, c.call, <-collected)
-					if got := logged.aboveInfo(); !slices.Equal(got, e.want) {
-						t.Errorf("the collection whose writer was %s in %s logged %q above INFO, want %q", e.how, c.call, got, e.want)
+					if err := <-collected; !errors.Is(err, c.want) {
+						t.Errorf("the collection whose writer was %s while %s failed answered %v, want %v", e.how, c.call, err, c.want)
+					}
+					if got, want := logged.aboveInfo(), []string{c.warns}; !slices.Equal(got, want) {
+						t.Errorf("the collection whose writer was %s while %s failed logged %q above INFO, want %q", e.how, c.call, got, want)
 					}
 				})
 			})

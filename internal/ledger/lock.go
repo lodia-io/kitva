@@ -57,7 +57,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case errors.Is(err, journal.ErrNotFound):
 			tag = ""
 		case err != nil:
-			if ctx.Err() == nil {
+			if !Canceled(ctx, err) {
 				l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
 			}
 			tag = "?"
@@ -100,7 +100,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
 				return nil
 			}
-			if !errors.Is(err, journal.ErrRefused) && ctx.Err() == nil {
+			if !errors.Is(err, journal.ErrRefused) && !Canceled(ctx, err) {
 				l.Log.WarnContext(ctx, "the lock cannot be written", "err", err)
 			}
 			continue
@@ -167,7 +167,7 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
 		}
 	}
 	if err != nil {
-		if ctx.Err() == nil {
+		if !Canceled(ctx, err) {
 			l.Log.WarnContext(ctx, "the lock cannot be renewed", "err", err)
 		}
 		return false, nil

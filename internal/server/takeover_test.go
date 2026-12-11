@@ -16,6 +16,8 @@ import (
 	"time"
 
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -232,14 +234,15 @@ type stalling struct {
 	journal.Journal
 	mu      sync.Mutex
 	op, key string
+	cut     func(context.Context) error
 	reached chan struct{}
 	hit     bool
 }
 
-func (s *stalling) on(op, key string) <-chan struct{} {
+func (s *stalling) on(op, key string, cut func(context.Context) error) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.op, s.key, s.reached, s.hit = op, key, make(chan struct{}), false
+	s.op, s.key, s.cut, s.reached, s.hit = op, key, cut, make(chan struct{}), false
 	return s.reached
 }
 
@@ -250,9 +253,11 @@ func (s *stalling) stall(ctx context.Context, op, key string) error {
 		s.hit = true
 		close(s.reached)
 	}
+	cut := s.cut
 	s.mu.Unlock()
 	if first {
 		<-ctx.Done()
+		return cut(ctx)
 	}
 	return ctx.Err()
 }
@@ -309,75 +314,105 @@ func (l *logLines) aboveInfo() []string {
 	return lines
 }
 
+type busy struct {
+	busy, op, key string
+	held          bool
+	ask           func(t *testing.T, n *testNode) (answered func())
+	warns         string
+}
+
+var busyAtTheStop = []busy{
+	{"following the log as a standby", "read", "t/", true, nil, "the journal cannot be read"},
+	{"reading the lock as a standby", "get", "t/lock", true, nil, "the lock cannot be read"},
+	{"taking the lock", "create", "t/lock", false, nil, "the lock cannot be written"},
+	{"appending its term's first segment", "append", "t/", false, nil, "a segment cannot be written"},
+	{"appending a segment", "append", "t/", false, func(t *testing.T, n *testNode) func() {
+		ctx := short(t)
+		put := make(chan error, 1)
+		go func() {
+			_, err := n.client.Put(ctx, "/k", "v")
+			put <- err
+		}()
+		return func() {
+			if err := <-put; err == nil || !strings.Contains(err.Error(), "kitva: stopped") {
+				t.Errorf("the put cut short by the stop answered %v", err)
+			}
+		}
+	}, "a segment cannot be written"},
+	{"writing a checkpoint", "create", "t/checkpoint/", false, func(t *testing.T, n *testNode) func() {
+		ctx := short(t)
+		answered := make(chan error, 1)
+		go func() { answered <- n.Checkpoint(ctx) }()
+		return func() { t.Logf("the checkpoint answered %v", <-answered) }
+	}, "checkpoint failed"},
+}
+
+func (c busy) stop(t *testing.T, cut func(context.Context) error) (aboveInfo []string) {
+	mem := testBucket(t)
+	if c.held {
+		a := startNode(t, mem, "t/", nil)
+		a.waitServing(t)
+		if _, err := a.client.Put(short(t), "/k", "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := &stalling{Journal: mem}
+	logged := &logLines{}
+	n := newNode(t, st, "t/", func(cfg *Config) {
+		cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
+		cfg.Ledger.Log = cfg.Log
+	})
+	var reached <-chan struct{}
+	answered := func() {}
+	if c.ask == nil {
+		reached = st.on(c.op, c.key, cut)
+		n.serve(t)
+	} else {
+		n.serve(t)
+		n.waitServing(t)
+		reached = st.on(c.op, c.key, cut)
+		answered = c.ask(t, n)
+	}
+	<-reached
+	n.stop()
+	select {
+	case err := <-n.done:
+		if err != nil {
+			t.Errorf("the node stopped while %s ended with %v", c.busy, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the node stopped while %s does not end", c.busy)
+	}
+	answered()
+	return logged.aboveInfo()
+}
+
 func TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing(t *testing.T) {
-	for _, c := range []struct {
-		busy, op, key string
-		held          bool
-		ask           func(t *testing.T, n *testNode) (answered func())
+	for _, a := range []struct {
+		as  string
+		cut func(context.Context) error
 	}{
-		{"following the log as a standby", "read", "t/", true, nil},
-		{"reading the lock as a standby", "get", "t/lock", true, nil},
-		{"taking the lock", "create", "t/lock", false, nil},
-		{"appending its term's first segment", "append", "t/", false, nil},
-		{"appending a segment", "append", "t/", false, func(t *testing.T, n *testNode) func() {
-			ctx := short(t)
-			put := make(chan error, 1)
-			go func() {
-				_, err := n.client.Put(ctx, "/k", "v")
-				put <- err
-			}()
-			return func() {
-				if err := <-put; err == nil || !strings.Contains(err.Error(), "kitva: stopped") {
-					t.Errorf("the put cut short by the stop answered %v", err)
-				}
-			}
-		}},
-		{"writing a checkpoint", "create", "t/checkpoint/", false, func(t *testing.T, n *testNode) func() {
-			ctx := short(t)
-			answered := make(chan error, 1)
-			go func() { answered <- n.Checkpoint(ctx) }()
-			return func() { t.Logf("the checkpoint answered %v", <-answered) }
-		}},
+		{"its context's error", context.Context.Err},
+		{"gRPC's Canceled", func(context.Context) error { return status.Error(codes.Canceled, context.Canceled.Error()) }},
 	} {
-		t.Run(c.busy, func(t *testing.T) {
-			mem := testBucket(t)
-			if c.held {
-				a := startNode(t, mem, "t/", nil)
-				a.waitServing(t)
-				if _, err := a.client.Put(short(t), "/k", "v"); err != nil {
-					t.Fatal(err)
+		for _, c := range busyAtTheStop {
+			t.Run(c.busy+", answered "+a.as, func(t *testing.T) {
+				if got := c.stop(t, a.cut); len(got) > 0 {
+					t.Errorf("the node stopped while %s, answered %s, logged above INFO:\n%s", c.busy, a.as, strings.Join(got, "\n"))
 				}
-			}
-			st := &stalling{Journal: mem}
-			logged := &logLines{}
-			n := newNode(t, st, "t/", func(cfg *Config) {
-				cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
-				cfg.Ledger.Log = cfg.Log
 			})
-			var reached <-chan struct{}
-			answered := func() {}
-			if c.ask == nil {
-				reached = st.on(c.op, c.key)
-				n.serve(t)
-			} else {
-				n.serve(t)
-				n.waitServing(t)
-				reached = st.on(c.op, c.key)
-				answered = c.ask(t, n)
-			}
-			<-reached
-			n.stop()
-			select {
-			case err := <-n.done:
-				if err != nil {
-					t.Errorf("the node stopped while %s ended with %v", c.busy, err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("the node stopped while %s does not end", c.busy)
-			}
-			answered()
-			if got := logged.aboveInfo(); len(got) > 0 {
-				t.Errorf("the node stopped while %s logged above INFO:\n%s", c.busy, strings.Join(got, "\n"))
+		}
+	}
+}
+
+var errStore = errors.New("the store failed")
+
+func TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure(t *testing.T) {
+	for _, c := range busyAtTheStop {
+		t.Run(c.busy, func(t *testing.T) {
+			got := c.stop(t, func(context.Context) error { return errStore })
+			if len(got) != 1 || !strings.HasPrefix(got[0], `level=WARN msg="`+c.warns+`" `) || !strings.HasSuffix(got[0], ` err="`+errStore.Error()+`"`) {
+				t.Errorf("the node stopped while %s, whose journal failed, logged above INFO:\n%s\nwant one WARN %q of %q", c.busy, strings.Join(got, "\n"), c.warns, errStore)
 			}
 		})
 	}
@@ -387,6 +422,10 @@ type deaf struct{ journal.Journal }
 
 func (d deaf) Get(ctx context.Context, key string) ([]byte, string, error) {
 	return d.Journal.Get(context.WithoutCancel(ctx), key)
+}
+
+func (d deaf) Create(ctx context.Context, key string, data []byte) (string, error) {
+	return d.Journal.Create(context.WithoutCancel(ctx), key, data)
 }
 
 func (d deaf) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
@@ -476,6 +515,58 @@ func TestAFenceThatAStopMeetsEndsTheNodeWithTheFence(t *testing.T) {
 				if err := <-put; err == nil {
 					t.Error("the put whose append met another writer's segment was acknowledged")
 				}
+			}
+		})
+	}
+}
+
+func TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure(t *testing.T) {
+	for _, c := range []struct {
+		in, op, key string
+		plant       func(t *testing.T, j journal.Journal)
+		want        []string
+	}{
+		{"a lock that does not parse", "get", "t/lock", func(t *testing.T, j journal.Journal) {
+			if _, err := j.Create(t.Context(), "t/lock", []byte("not a lock")); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"a segment that does not parse", "read", "t/log/", func(t *testing.T, j journal.Journal) {
+			if err := j.Append(t.Context(), "t/", 1, []byte("not a segment")); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"the log cannot be followed"}},
+	} {
+		t.Run(c.in, func(t *testing.T) {
+			mem := testBucket(t)
+			c.plant(t, mem)
+			logged := &logLines{}
+			n := newNode(t, deaf{mem}, "t/", func(cfg *Config) {
+				cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
+				cfg.Ledger.Log = cfg.Log
+			})
+			reached := freezeAtFirst(n, c.op, c.key)
+			n.serve(t)
+			<-reached
+			n.stop()
+			n.gate.thaw()
+			select {
+			case err := <-n.done:
+				if err == nil {
+					t.Errorf("the node whose stop met %s returned nil", c.in)
+				} else {
+					t.Logf("the node whose stop met %s returned %v", c.in, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the node whose stop met %s does not end", c.in)
+			}
+			var warned []string
+			for _, line := range logged.aboveInfo() {
+				msg, _, _ := strings.Cut(strings.TrimPrefix(line, `level=WARN msg="`), `"`)
+				warned = append(warned, msg)
+			}
+			if !slices.Equal(warned, c.want) {
+				t.Errorf("the node whose stop met %s logged above INFO %q, want the warnings %q", c.in, logged.aboveInfo(), c.want)
 			}
 		})
 	}

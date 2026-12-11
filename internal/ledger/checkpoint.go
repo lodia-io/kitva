@@ -144,7 +144,7 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer func() {
-		if err != nil && ctx.Err() != nil {
+		if Canceled(ctx, err) {
 			err = l.ended(stopped)
 		}
 	}()

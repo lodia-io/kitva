@@ -79,7 +79,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		}
 	}
 	stopped := func(err error) error {
-		if ctx.Err() != nil && !wasKilled() && !errors.Is(err, ledger.ErrFenced) {
+		if !wasKilled() && ledger.Canceled(ctx, err) {
 			return nil
 		}
 		return err
@@ -88,7 +88,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	started := time.Now()
 	if led := n.Ledger; led != nil {
 		follow := func() {
-			if err := led.Load(ctx, n.Server); err != nil && ctx.Err() == nil {
+			if err := led.Load(ctx, n.Server); err != nil && !ledger.Canceled(ctx, err) {
 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
 		}

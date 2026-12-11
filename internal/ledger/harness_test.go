@@ -83,6 +83,7 @@ type plan struct {
 	every     bool
 	meanwhile func()
 	skip      int
+	answer    error
 
 	reached     chan struct{}
 	reachedOnce sync.Once
@@ -98,6 +99,8 @@ func every(p *plan) { p.every = true }
 func meanwhile(f func()) func(*plan) { return func(p *plan) { p.meanwhile = f } }
 
 func skip(n int) func(*plan) { return func(p *plan) { p.skip = n } }
+
+func answering(err error) func(*plan) { return func(p *plan) { p.answer = err } }
 
 func (p *plan) matches(op, key string) bool {
 	if p.op != "*" && p.op != op {
@@ -185,6 +188,9 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 				<-p.release
 				late()
 			}()
+			if p.answer != nil {
+				return p.answer
+			}
 			return ctx.Err()
 		}
 	case strand:

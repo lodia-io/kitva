@@ -239,7 +239,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			l.mu.Unlock()
 			return nil
 		}
-		if ctx.Err() == nil {
+		if !Canceled(ctx, err) {
 			l.Log.WarnContext(ctx, "a segment cannot be written", "key", k, "err", err)
 		}
 		select {

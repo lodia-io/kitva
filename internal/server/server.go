@@ -262,7 +262,7 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 		if err := s.commit(ctx, batch); err != nil {
-			if ctx.Err() != nil && !errors.Is(err, ledger.ErrFenced) {
+			if ledger.Canceled(ctx, err) {
 				for _, p := range batch {
 					p.err = errStopped
 					close(p.done)
@@ -416,7 +416,7 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 		switch {
 		case err == nil:
 			s.Checkpoints.Add(1)
-		case ctx.Err() != nil:
+		case ledger.Canceled(ctx, err):
 			s.Log.InfoContext(ctx, "checkpoint not written: the node stops")
 		default:
 			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
