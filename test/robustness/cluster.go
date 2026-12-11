@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -112,6 +113,8 @@ func NewCluster(opts Options) (*Cluster, error) {
 	return c, nil
 }
 
+// freePorts picks ports below the ephemeral ranges of Linux (from 32768) and macOS (from 49152): a port taken from
+// those could be given to a connection the test or kitva dials between the pick and kitva's bind.
 func freePorts(n int) ([]int, error) {
 	var listeners []net.Listener
 	defer func() {
@@ -119,17 +122,23 @@ func freePorts(n int) ([]int, error) {
 			_ = l.Close()
 		}
 	}()
-	ports := make([]int, n)
-	for i := range ports {
-		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	ports := make([]int, 0, n)
+	for tries := 0; len(ports) < n; tries++ {
+		if tries == 1000 {
+			return nil, fmt.Errorf("%d free ports between %d and %d not found", n, firstPort, lastPort)
+		}
+		port := firstPort + rand.IntN(lastPort-firstPort+1)
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
 		if err != nil {
-			return nil, err
+			continue
 		}
 		listeners = append(listeners, l)
-		ports[i] = l.Addr().(*net.TCPAddr).Port
+		ports = append(ports, port)
 	}
 	return ports, nil
 }
+
+const firstPort, lastPort = 20000, 32767
 
 func (c *Cluster) Start() error {
 	for _, p := range c.Procs {

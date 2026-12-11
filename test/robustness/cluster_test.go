@@ -2,8 +2,10 @@ package robustness
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,4 +162,20 @@ func TestAStandbyThatTheTestStopsLogsNothingAboveInfoAndExitsCleanly(t *testing.
 		require.True(t, strings.HasPrefix(rest, "level=INFO "), "a line above INFO after the SIGTERM: %s", line)
 	}
 	require.NoError(t, crashes(filepath.Dir(standby.logPath)))
+}
+
+func TestFreePortsAreDistinctAndBelowTheEphemeralRanges(t *testing.T) {
+	ports, err := freePorts(64)
+	require.NoError(t, err)
+	seen := map[int]bool{}
+	for _, port := range ports {
+		require.False(t, seen[port], "port %d picked twice", port)
+		seen[port] = true
+		require.GreaterOrEqual(t, port, firstPort)
+		require.LessOrEqual(t, port, lastPort)
+		require.Less(t, port, 32768)
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
+		require.NoError(t, err)
+		require.NoError(t, l.Close())
+	}
 }
