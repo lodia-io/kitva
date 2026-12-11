@@ -613,6 +613,24 @@ func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(
 	}
 }
 
+func TestACollectionEndedByAFailedTrimWhileItsWriterLivesWarns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		logged := &logLines{}
+		h.log = slog.New(slog.NewTextHandler(logged, nil))
+		l, lw := h.sourceWithAPin()
+		lw.on("trim", "*", fail)
+		if err := l.Collect(h.ctx); !errors.Is(err, errCut) {
+			t.Errorf("the collection whose trim failed answered %v, want %v", err, errCut)
+		}
+		want := []string{`level=WARN msg="the collection failed" err="the journal cannot be reached"`}
+		if got := logged.aboveInfo(); !slices.Equal(got, want) {
+			t.Errorf("the collection whose trim failed logged %q above INFO, want %q", got, want)
+		}
+	})
+}
+
 func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
 	for _, c := range []struct {
 		after   string
