@@ -38,18 +38,19 @@ func TestAProcessThatStoppedWithAnErrorOtherThanAnotherWritersIsACrash(t *testin
 	require.ErrorContains(t, crashes(dir), "kitva-1.log: "+broken)
 }
 
-func TestAStopAfterTheTestsSIGTERMIsNoCrashUntilTheNextStart(t *testing.T) {
+func TestAnErrorStopAfterTheTestsSIGTERMIsACrashAndACleanExitIsNone(t *testing.T) {
 	dir := t.TempDir()
-	stopped := `time=2026-12-10T20:44:31.000+01:00 level=ERROR msg=stopped err="context canceled"`
-	log := "--- start 1 of process 0\n" + sigterm + "\n" + stopped + "\n--- exit: exit status 1\n"
+	log := "--- start 1 of process 0\n" + sigterm + "\n" +
+		`time=2026-12-10T20:44:31.000+01:00 level=INFO msg="the lock is released"` + "\n--- exit: <nil>\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-0.log"), []byte(log), 0o600))
 	require.NoError(t, crashes(dir))
 
-	log += "--- start 2 of process 0\n" + stopped + "\n--- exit: exit status 1\n"
+	stopped := `time=2026-12-10T20:44:32.000+01:00 level=ERROR msg=stopped err="context canceled"`
+	log += "--- start 2 of process 0\n" + sigterm + "\n" + stopped + "\n--- exit: exit status 1\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kitva-0.log"), []byte(log), 0o600))
 	err := crashes(dir)
 	require.ErrorContains(t, err, "kitva-0.log: "+stopped)
-	require.Equal(t, 1, strings.Count(err.Error(), "msg=stopped"))
+	require.Equal(t, 1, strings.Count(err.Error(), "kitva-0.log: "))
 }
 
 func TestADeathOfASignalTheTestDidNotSendIsACrash(t *testing.T) {

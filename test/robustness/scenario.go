@@ -148,7 +148,7 @@ const (
 
 // crashes reports a process that panicked, met a fatal error of the runtime, stopped with an error, or died of a
 // signal the test did not send, which its supervisor would otherwise start again unseen; a stop because another
-// writer took the log, or after the test sent SIGTERM, is none.
+// writer took the log is none. A stop in order logs no error, so an error after the test's SIGTERM is a crash too.
 func crashes(dir string) error {
 	files, err := filepath.Glob(filepath.Join(dir, "kitva-*.log"))
 	if err != nil {
@@ -171,7 +171,7 @@ func crashes(dir string) error {
 			case line == sigkill:
 				killed = true
 			}
-			stopped := strings.Contains(line, " level=ERROR msg=stopped ") && !strings.HasSuffix(line, fenced) && !terminated
+			stopped := strings.Contains(line, " level=ERROR msg=stopped ") && !strings.HasSuffix(line, fenced)
 			sent := killed && line == "--- exit: signal: killed" || terminated && line == "--- exit: signal: terminated"
 			signaled := strings.HasPrefix(line, "--- exit: signal: ") && !sent
 			if strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:") || stopped || signaled {

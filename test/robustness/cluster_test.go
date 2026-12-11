@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,7 +142,7 @@ func TestAKilledProcessStaysDownUntilItIsStarted(t *testing.T) {
 	require.NoError(t, c.Front.WaitReady(ctx))
 }
 
-func TestAStandbyThatTheTestStopsLogsItsStopAndIsNoCrash(t *testing.T) {
+func TestAStandbyThatTheTestStopsLogsNothingAboveInfoAndExitsCleanly(t *testing.T) {
 	c := startedCluster(t, 2)
 	writer, err := c.Writer(t.Context())
 	require.NoError(t, err)
@@ -150,7 +151,13 @@ func TestAStandbyThatTheTestStopsLogsItsStopAndIsNoCrash(t *testing.T) {
 
 	data, err := os.ReadFile(standby.logPath)
 	require.NoError(t, err)
-	require.Contains(t, string(data), sigterm+"\n")
-	require.Contains(t, string(data), " level=ERROR msg=stopped ")
+	_, after, found := strings.Cut(string(data), sigterm+"\n")
+	require.True(t, found, string(data))
+	lines := strings.Split(strings.TrimSuffix(after, "\n"), "\n")
+	require.Equal(t, "--- exit: <nil>", lines[len(lines)-1], string(data))
+	for _, line := range lines[:len(lines)-1] {
+		_, rest, _ := strings.Cut(line, " ")
+		require.True(t, strings.HasPrefix(rest, "level=INFO "), "a line above INFO after the SIGTERM: %s", line)
+	}
 	require.NoError(t, crashes(filepath.Dir(standby.logPath)))
 }
