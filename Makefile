@@ -28,7 +28,7 @@ binaries:
 
 storage:
 	mkdir -p work
-	set -o pipefail; cd test/storage && KUBECONFIG=/nonexistent go test -tags storage -run '^TestStorage$$' -timeout 25m -v 2>&1 | tee $(CURDIR)/work/storage.log
+	set -o pipefail; cd test/storage && KUBECONFIG=/nonexistent go test -tags storage -run '^TestStorage$$' -timeout 25m -v 2>&1 | tee -i $(CURDIR)/work/storage.log
 	$(call passed,TestStorage,storage)
 
 storage-bump:
@@ -40,12 +40,12 @@ RESULTS_DIR ?= work/robustness
 
 robustness:
 	mkdir -p work
-	set -o pipefail; cd test/robustness && KUBECONFIG=/nonexistent KITVA_ROBUSTNESS_FOR=$(KITVA_ROBUSTNESS_FOR) RESULTS_DIR=$(abspath $(RESULTS_DIR)) go test -count=1 -run '^TestRobustness$$' -timeout $(KITVA_ROBUSTNESS_TIMEOUT) -v 2>&1 | tee $(CURDIR)/work/robustness.log
+	set -o pipefail; cd test/robustness && KUBECONFIG=/nonexistent KITVA_ROBUSTNESS_FOR=$(KITVA_ROBUSTNESS_FOR) RESULTS_DIR=$(abspath $(RESULTS_DIR)) go test -count=1 -run '^TestRobustness$$' -timeout $(KITVA_ROBUSTNESS_TIMEOUT) -v 2>&1 | tee -i $(CURDIR)/work/robustness.log
 	$(call passed,TestRobustness,robustness)
 
 conformance:
 	mkdir -p $(CONFORMANCE_OUT)
-	set -o pipefail; cd test/conformance && $(CONFORMANCE_TEST) -run '^TestConformance$$' -timeout 75m -artifacts -outputdir $(CONFORMANCE_OUT) 2>&1 | tee $(CURDIR)/work/conformance.log
+	set -o pipefail; cd test/conformance && $(CONFORMANCE_TEST) -run '^TestConformance$$' -timeout 75m -artifacts -outputdir $(CONFORMANCE_OUT) 2>&1 | tee -i $(CURDIR)/work/conformance.log
 	$(call passed,TestConformance,conformance)
 
 conformance-check:
