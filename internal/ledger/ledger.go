@@ -150,7 +150,9 @@ func retry[T any](ctx context.Context, l *Ledger, key string, read func() (T, er
 		if err == nil || errors.Is(err, journal.ErrNotFound) {
 			return v, err
 		}
-		l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
+		if ctx.Err() == nil {
+			l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return v, ctx.Err()

@@ -1,11 +1,14 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -539,6 +542,70 @@ func TestACollectionStopsWithItsWriter(t *testing.T) {
 						}
 					default:
 						t.Errorf("the collection goes on after its writer was %s in %s", e.how, c.call)
+					}
+				})
+			})
+		}
+	}
+}
+
+type logLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logLines) aboveInfo() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var lines []string
+	for line := range strings.Lines(l.buf.String()) {
+		_, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !strings.HasPrefix(rest, "level=INFO ") {
+			lines = append(lines, rest)
+		}
+	}
+	return lines
+}
+
+func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(t *testing.T) {
+	for _, c := range []struct{ call, op, key string }{
+		{"a trim", "trim", "*"},
+		{"the renewal it waits for", "replace", "t/lock"},
+	} {
+		for _, e := range []struct {
+			how  string
+			end  func(*Ledger)
+			want []string
+		}{
+			{"released", func(l *Ledger) { l.Release(context.Background()) }, nil},
+			{"abandoned", (*Ledger).Abandon, nil},
+			{"fenced", func(l *Ledger) { l.fenced("another writer has taken the lock") }, []string{
+				`level=ERROR msg=superseded why="another writer has taken the lock"`,
+				`level=WARN msg="the collection failed" err="ledger: another writer has taken the log"`,
+			}},
+		} {
+			t.Run(e.how+" in "+c.call, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					logged := &logLines{}
+					h.log = slog.New(slog.NewTextHandler(logged, nil))
+					l, lw := h.sourceWithAPin()
+					held := lw.on(c.op, c.key, hold)
+					collected := make(chan error, 1)
+					go func() { collected <- l.Collect(h.ctx) }()
+					<-held.reached
+					synctest.Wait()
+					e.end(l)
+					t.Logf("the collection whose writer was %s in %s answered %v", e.how, c.call, <-collected)
+					if got := logged.aboveInfo(); !slices.Equal(got, e.want) {
+						t.Errorf("the collection whose writer was %s in %s logged %q above INFO, want %q", e.how, c.call, got, e.want)
 					}
 				})
 			})

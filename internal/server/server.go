@@ -262,6 +262,13 @@ func (s *Server) Run(ctx context.Context) error {
 			}
 		}
 		if err := s.commit(ctx, batch); err != nil {
+			if ctx.Err() != nil && !errors.Is(err, ledger.ErrFenced) {
+				for _, p := range batch {
+					p.err = errStopped
+					close(p.done)
+				}
+				return nil
+			}
 			s.fail(batch)
 			return err
 		}
@@ -406,10 +413,13 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	at := s.Ledger.Loaded()
 	go func() {
 		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
-		if err != nil {
-			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
-		} else {
+		switch {
+		case err == nil:
 			s.Checkpoints.Add(1)
+		case ctx.Err() != nil:
+			s.Log.InfoContext(ctx, "checkpoint not written: the node stops")
+		default:
+			s.Log.WarnContext(ctx, "checkpoint failed", "err", err)
 		}
 		s.checkpointing.Store(false)
 		if done == nil {

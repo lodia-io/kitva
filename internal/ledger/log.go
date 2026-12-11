@@ -239,7 +239,9 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			l.mu.Unlock()
 			return nil
 		}
-		l.Log.WarnContext(ctx, "a segment cannot be written", "key", k, "err", err)
+		if ctx.Err() == nil {
+			l.Log.WarnContext(ctx, "a segment cannot be written", "key", k, "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

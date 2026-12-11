@@ -377,13 +377,14 @@ type harness struct {
 	mem     *shared
 	ctx     context.Context
 	cancel  context.CancelFunc
+	log     *slog.Logger
 	ledgers []*Ledger
 	wires   []*wire
 }
 
 func newHarness(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel}
+	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel, log: testLog()}
 }
 
 func testLog() *slog.Logger {
@@ -401,7 +402,7 @@ func (h *harness) open() (*Ledger, *wire) {
 func (h *harness) openAt(prefix string) (*Ledger, *wire) {
 	h.t.Helper()
 	w := &wire{Journal: h.mem}
-	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: h.log})
 	if err != nil {
 		h.t.Fatal(err)
 	}

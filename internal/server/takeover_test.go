@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"slices"
 	"strconv"
@@ -223,6 +225,161 @@ func TestAStopInOrderHandsOverAtOnce(t *testing.T) {
 	}
 	if n, at := counter(t, b.client); n != 1 || at != rev {
 		t.Fatalf("the counter is %d at %d", n, at)
+	}
+}
+
+type stalling struct {
+	journal.Journal
+	mu      sync.Mutex
+	op, key string
+	reached chan struct{}
+	hit     bool
+}
+
+func (s *stalling) on(op, key string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.op, s.key, s.reached, s.hit = op, key, make(chan struct{}), false
+	return s.reached
+}
+
+func (s *stalling) stall(ctx context.Context, op, key string) error {
+	s.mu.Lock()
+	first := !s.hit && op == s.op && strings.HasPrefix(key, s.key)
+	if first {
+		s.hit = true
+		close(s.reached)
+	}
+	s.mu.Unlock()
+	if first {
+		<-ctx.Done()
+	}
+	return ctx.Err()
+}
+
+func (s *stalling) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if err := s.stall(ctx, "get", key); err != nil {
+		return nil, "", err
+	}
+	return s.Journal.Get(ctx, key)
+}
+
+func (s *stalling) Create(ctx context.Context, key string, data []byte) (string, error) {
+	if err := s.stall(ctx, "create", key); err != nil {
+		return "", err
+	}
+	return s.Journal.Create(ctx, key, data)
+}
+
+func (s *stalling) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	if err := s.stall(ctx, "append", log); err != nil {
+		return err
+	}
+	return s.Journal.Append(ctx, log, index, data)
+}
+
+func (s *stalling) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	if err := s.stall(ctx, "read", log); err != nil {
+		return nil, err
+	}
+	return s.Journal.Read(ctx, log, index)
+}
+
+type logLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logLines) aboveInfo() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var lines []string
+	for line := range strings.Lines(l.buf.String()) {
+		_, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !strings.HasPrefix(rest, "level=INFO ") {
+			lines = append(lines, rest)
+		}
+	}
+	return lines
+}
+
+func TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing(t *testing.T) {
+	for _, c := range []struct {
+		busy, op, key string
+		held          bool
+		ask           func(t *testing.T, n *testNode) (answered func())
+	}{
+		{"following the log as a standby", "read", "t/", true, nil},
+		{"reading the lock as a standby", "get", "t/lock", true, nil},
+		{"taking the lock", "create", "t/lock", false, nil},
+		{"appending its term's first segment", "append", "t/", false, nil},
+		{"appending a segment", "append", "t/", false, func(t *testing.T, n *testNode) func() {
+			ctx := short(t)
+			put := make(chan error, 1)
+			go func() {
+				_, err := n.client.Put(ctx, "/k", "v")
+				put <- err
+			}()
+			return func() {
+				if err := <-put; err == nil || !strings.Contains(err.Error(), "kitva: stopped") {
+					t.Errorf("the put cut short by the stop answered %v", err)
+				}
+			}
+		}},
+		{"writing a checkpoint", "create", "t/checkpoint/", false, func(t *testing.T, n *testNode) func() {
+			ctx := short(t)
+			answered := make(chan error, 1)
+			go func() { answered <- n.Checkpoint(ctx) }()
+			return func() { t.Logf("the checkpoint answered %v", <-answered) }
+		}},
+	} {
+		t.Run(c.busy, func(t *testing.T) {
+			mem := testBucket(t)
+			if c.held {
+				a := startNode(t, mem, "t/", nil)
+				a.waitServing(t)
+				if _, err := a.client.Put(short(t), "/k", "v"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := &stalling{Journal: mem}
+			logged := &logLines{}
+			n := newNode(t, st, "t/", func(cfg *Config) {
+				cfg.Log = slog.New(slog.NewTextHandler(logged, nil))
+				cfg.Ledger.Log = cfg.Log
+			})
+			var reached <-chan struct{}
+			answered := func() {}
+			if c.ask == nil {
+				reached = st.on(c.op, c.key)
+				n.serve(t)
+			} else {
+				n.serve(t)
+				n.waitServing(t)
+				reached = st.on(c.op, c.key)
+				answered = c.ask(t, n)
+			}
+			<-reached
+			n.stop()
+			select {
+			case err := <-n.done:
+				if err != nil {
+					t.Errorf("the node stopped while %s ended with %v", c.busy, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the node stopped while %s does not end", c.busy)
+			}
+			answered()
+			if got := logged.aboveInfo(); len(got) > 0 {
+				t.Errorf("the node stopped while %s logged above INFO:\n%s", c.busy, strings.Join(got, "\n"))
+			}
+		})
 	}
 }
 

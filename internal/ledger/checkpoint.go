@@ -124,7 +124,10 @@ func (l *Ledger) collections(ctx context.Context) {
 		if c == nil {
 			return
 		}
-		if c.err = l.collectOnce(ctx); c.err != nil {
+		switch c.err = l.collectOnce(ctx); {
+		case errors.Is(c.err, errStopped):
+			l.Log.InfoContext(ctx, "the collection stopped with its writer")
+		case c.err != nil:
 			l.Log.WarnContext(ctx, "the collection failed", "err", c.err)
 		}
 		close(c.done)

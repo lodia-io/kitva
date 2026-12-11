@@ -57,7 +57,9 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case errors.Is(err, journal.ErrNotFound):
 			tag = ""
 		case err != nil:
-			l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
+			if ctx.Err() == nil {
+				l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
+			}
 			tag = "?"
 		default:
 			if err := protojson.Unmarshal(data, held); err != nil {
@@ -98,7 +100,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
 				return nil
 			}
-			if !errors.Is(err, journal.ErrRefused) {
+			if !errors.Is(err, journal.ErrRefused) && ctx.Err() == nil {
 				l.Log.WarnContext(ctx, "the lock cannot be written", "err", err)
 			}
 			continue
