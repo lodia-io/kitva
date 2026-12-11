@@ -214,7 +214,7 @@ func TestAStandbyWhoseNextIndexWasCollectedRestores(t *testing.T) {
 		h.checkpoint(a, 5, 5)
 		h.must(a.Append(h.ctx, txn(6)))
 		h.checkpoint(a, 6, 6)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		a.Release(h.ctx)
 		pass.open()
 		h.must(<-taken)
@@ -254,7 +254,7 @@ func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 		h.checkpoint(b, 4, 3)
 		h.must(b.Append(h.ctx, txn(4)))
 		h.checkpoint(b, 5, 4)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
 		h.must(<-taken)
@@ -286,7 +286,7 @@ func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
 		h.checkpoint(b, 4, 3)
 		h.must(b.Append(h.ctx, txn(4)))
 		h.checkpoint(b, 5, 4)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
 		h.must(<-taken)
@@ -348,7 +348,7 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, 4, 4)
 		x2.Release(h.ctx)
-		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.lockOf("x/"), h.mem.Indexes("t/"))
+		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
 
 		take.open()
 		h.must(<-taken)
@@ -382,7 +382,7 @@ func TestALoadStopsAtAHoleBelowTheFloor(t *testing.T) {
 		h.must(w2.Append(h.ctx, txn(4)))
 		h.checkpoint(w2, 5, 4)
 		h.must(s.Load(h.ctx, state))
-		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor, s.Loaded(), state)
+		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor, s.Loaded(), state)
 		if s.Loaded() != 3 || state.has(4) {
 			t.Errorf("S read past the hole at 4: at %d, %s", s.Loaded(), state)
 		}

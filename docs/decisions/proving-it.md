@@ -1,6 +1,6 @@
 # Kitva is proved against etcd itself, with a journal that fails on command, and by breaking it
 
-Decided 2026-12-07, changed 2026-12-11.
+Decided 2026-12-07, changed 2026-12-12.
 The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` and beside each journal, and upstream's suites run against Kitva's binary from `test/storage`, `test/robustness` and `test/conformance`; the stale writer's mutants and the design's are patches in `test/mutants/patches` that `make mutants` runs, the journals' and the serving mutants are run by hand and are not in the repository, and what else is not built yet is under Consequences.
 
 ## Decision
@@ -11,7 +11,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 - **A journal in memory with S3's conditional semantics**, `internal/journals/mem`, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
   Among the tests: a kill at every call to the journal, from the node's start through a checkpoint and a collection, after which the next instance must hold every acknowledged write and at most one more, and a third must agree; a second instance beside a living one never writes; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
 - **The ledger's interleavings in `testing/synctest` bubbles.**
-  A wrapper of the journal holds one ledger's call by operation and key, strands it to land later, or lets it land and loses its answer, while other ledgers run; the shared journal checks on every trim that the lock's floor covers each segment, and on every delete of a pin that a branch's floor is at `through`.
+  A wrapper of the journal holds one ledger's call by operation and key, strands it to land later, or lets it land and loses its answer, while other ledgers run; the shared journal, `sim.Shared`, checks on every trim that the lock's floor covers each segment, on every replace that its tag is not empty, and on every delete of a pin that a branch's floor is at `through`.
   The trim's check skips the probe's own log, which has no lock.
   Each case of a writer replaced mid-call is a test: an append that lands after a collection, a collection by a writer that was replaced, a renewal held or lost while the floor rises, a successor paused in `Begin`, a standby that read a segment put back below the floor, and a branch read while its source collects.
 - **Linearizability across takeovers.**
@@ -335,7 +335,8 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 - `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcd`; `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`.
 - `internal/server/takeover_test.go` — the takeover, kill, checkpoint and branch tests; `internal/server/harness_test.go` — nodes that start, stop and die, the journal's faults, and `KITVA_TEST_JOURNAL`, `KITVA_TEST_SCALE` and `KITVA_TEST_LOG`.
 - `internal/journals/mem/mem.go` — the journal in memory, with `Before` and `After` hooks that fail a call or lose its answer, and `internal/journals/mem/mem_test.go` with `TestTheKitPassesOnTheMemoryJournal`.
-- `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call, and the shared journal's check of the floor on every trim and of a branch's `through` on every pin deleted.
+- `internal/ledger/harness_test.go` — the wrapper that holds, strands or loses a ledger's call; `internal/sim/shared.go` — `Shared`, the shared journal's checks of the floor on every trim, of the tag on every replace and of a branch's `through` on every pin deleted.
+- `internal/sim/` — the gate on every journal call of a process, the scheduler, the search of every schedule within a bound of departures, the trace and the replay; `internal/sim/sim_test.go` — the harness's own tests.
 - `journal/journaltest/` — the kit; `journal/journaltest/journaltest_test.go` — `TestEveryCheckHasARow`, `TestEachBrokenJournalFailsItsCheck`, `TestTheKitPassesWholeOnTheMemoryJournalWithTwoClientsOfOneStore`; `internal/journals/env_test.go` — `TestTheKitPassesOnTheJournalOfTheEnvironment`.
 - `test/mutants/mutants_test.go` — `TestMutants`, behind the tag `mutants`, `TestTheVerdictOfAGoTestRun` and `TestAPatchHeaderNamesWhatItBreaksAndWhatMustFail`; `test/mutants/patches/` — the patches.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.

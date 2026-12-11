@@ -261,7 +261,7 @@ func TestACollectionWaitsForARenewalAskedAfterItsFloor(t *testing.T) {
 			t.Errorf("the collection deleted after a renewal sent before its floor was asked for: log %v, was %v", got, segments)
 		}
 		h.must(<-collected)
-		t.Logf("after the next renewal: log %v, the lock's floor %d", h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor)
+		t.Logf("after the next renewal: log %v, the lock's floor %d", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor)
 	})
 }
 
@@ -279,7 +279,7 @@ func TestACollectionCutShortGoesOnFromItsLastWholeBatch(t *testing.T) {
 		h.must(w.Append(h.ctx, txn(251)))
 		h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, 0, 0))
 		var trimmed []uint64
-		h.mem.onLanded(func(c mem.Call) {
+		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "trim" && c.Log == "t/" {
 				trimmed = append(trimmed, c.Indexes...)
 			}
@@ -292,7 +292,7 @@ func TestACollectionCutShortGoesOnFromItsLastWholeBatch(t *testing.T) {
 			t.Fatalf("the first collection did not fail at its second batch")
 		}
 		time.Sleep(2 * w.Renew)
-		if got := h.mem.lockOf("t/").Collected; got != 100 {
+		if got := h.mem.LockOf("t/").Collected; got != 100 {
 			t.Errorf("after a renewal the lock carries collected %d, want the first batch's end, 100", got)
 		}
 
@@ -363,7 +363,7 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 			h.must(s.Append(h.ctx, txn(rev)))
 		}
 		var trimmed []uint64
-		h.mem.onLanded(func(c mem.Call) {
+		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "trim" && c.Log == "t/" {
 				trimmed = append(trimmed, c.Indexes...)
 			}
@@ -401,7 +401,7 @@ func TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne(t *testing.T) {
 		checkpoint()
 		h.must(w.Collect(h.ctx))
 		lists := 0
-		h.mem.onLanded(func(c mem.Call) {
+		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "list" && c.Keys[0] == "t/checkpoint/" {
 				lists++
 			}
@@ -419,7 +419,7 @@ func TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne(t *testing.T) {
 		synctest.Wait()
 		held.open()
 		err := <-answered
-		ran, floor := lists, h.mem.lockOf("t/").Floor
+		ran, floor := lists, h.mem.LockOf("t/").Floor
 		t.Logf("%d collections ran; the forced checkpoint %d answered %v with the lock's floor %d; checkpoints %v, log %v", ran, forced, err, floor, h.list("t/checkpoint/"), h.mem.Indexes("t/"))
 		if err != nil || floor+1 < forced {
 			t.Errorf("the collection asked after checkpoint %d answered %v with the lock's floor %d, below the checkpoint before it", forced, err, floor)
@@ -453,7 +453,7 @@ func TestACollectionKeepsWhatACheckpointInFlightNeeds(t *testing.T) {
 		go func() { written <- w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0) }()
 		<-inFlight.reached
 		h.must(w.Collect(h.ctx))
-		t.Logf("with checkpoint 5 in flight: checkpoints %v, log %v, the lock's floor %d", h.list("t/checkpoint/"), h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor)
+		t.Logf("with checkpoint 5 in flight: checkpoints %v, log %v, the lock's floor %d", h.list("t/checkpoint/"), h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor)
 		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 4, 5}) {
 			t.Errorf("the log keeps %v while checkpoint 5 is not durable, want what is above checkpoint 3: [1 4 5]", got)
 		}
@@ -722,7 +722,7 @@ func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
 					var ended atomic.Bool
 					var mu sync.Mutex
 					var late []string
-					h.mem.onLanded(func(call mem.Call) {
+					h.mem.OnLanded(func(call mem.Call) {
 						switch {
 						case ended.Load():
 							if call.Op == "delete" || call.Op == "trim" {
@@ -789,7 +789,7 @@ func TestACollectionSeesItsWritersEndWithoutWaitingForItsContext(t *testing.T) {
 					var ended atomic.Bool
 					var mu sync.Mutex
 					var late []string
-					h.mem.onLanded(func(call mem.Call) {
+					h.mem.OnLanded(func(call mem.Call) {
 						switch {
 						case ended.Load():
 							if call.Op == "delete" || call.Op == "trim" {
@@ -857,7 +857,7 @@ func TestACollectionAskedAfterItsWriterEndedWritesNothing(t *testing.T) {
 					synctest.Wait()
 					var mu sync.Mutex
 					var late []string
-					h.mem.onLanded(func(call mem.Call) {
+					h.mem.OnLanded(func(call mem.Call) {
 						if call.Op == "delete" || call.Op == "trim" {
 							mu.Lock()
 							late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
@@ -906,7 +906,7 @@ func TestACollectionQueuedWhenItsWriterEndsWritesNothing(t *testing.T) {
 				synctest.Wait()
 				var mu sync.Mutex
 				var late []string
-				h.mem.onLanded(func(call mem.Call) {
+				h.mem.OnLanded(func(call mem.Call) {
 					if call.Op == "delete" || call.Op == "trim" {
 						mu.Lock()
 						late = append(late, fmt.Sprintf("%s %v %d indexes", call.Op, call.Keys, len(call.Indexes)))
@@ -991,7 +991,7 @@ func TestEveryCallThatJoinsTheWaitingCollectionReturns(t *testing.T) {
 				t.Errorf("call %d of 2 that joined the waiting collection never returned", i+1)
 			}
 		}
-		if floor := h.mem.lockOf("t/").Floor; floor < 4 {
+		if floor := h.mem.LockOf("t/").Floor; floor < 4 {
 			t.Errorf("the lock's floor is %d, below the checkpoint 4 before the last", floor)
 		}
 	})

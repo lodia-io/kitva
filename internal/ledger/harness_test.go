@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"google.golang.org/protobuf/encoding/protojson"
 
-	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/sim"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -293,94 +292,9 @@ func (w *wire) Trim(ctx context.Context, log string, indexes ...uint64) error {
 	}, func() { _ = w.Journal.Trim(context.Background(), log, indexes...) })
 }
 
-type shared struct {
-	*mem.Journal
-	mu     sync.Mutex
-	broken []string
-	landed func(mem.Call)
-}
-
-func newShared() *shared {
-	s := &shared{Journal: mem.New()}
-	s.Before, s.After = s.check, s.after
-	return s
-}
-
-func (s *shared) onLanded(f func(mem.Call)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.landed = f
-}
-
-func (s *shared) after(c mem.Call) error {
-	s.mu.Lock()
-	f := s.landed
-	s.mu.Unlock()
-	if f != nil {
-		f(c)
-	}
-	return nil
-}
-
-func (s *shared) breaks(format string, args ...any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.broken = append(s.broken, fmt.Sprintf(format, args...))
-}
-
-func (s *shared) lockOf(prefix string) *kitvapb.Lock {
-	lock := &kitvapb.Lock{}
-	if data, _, err := s.Get(context.Background(), prefix+"lock"); err == nil {
-		_ = protojson.Unmarshal(data, lock)
-	}
-	return lock
-}
-
-func (s *shared) check(c mem.Call) error {
-	switch c.Op {
-	case "replace":
-		if c.Tag == "" {
-			s.breaks("%s replaced under an empty tag", c.Keys[0])
-		}
-	case "delete":
-		for _, k := range c.Keys {
-			if parent, _, ok := strings.CutLast(k, "pins/"); ok {
-				s.checkPin(parent, k)
-			}
-		}
-	case "trim":
-		if strings.Contains(c.Log, "probe/") {
-			return nil
-		}
-		floor := s.lockOf(c.Log).Floor
-		for _, n := range c.Indexes {
-			if n > floor {
-				s.breaks("%s trimmed while %slock carries floor %d", key(c.Log, "log", n), c.Log, floor)
-			}
-		}
-	}
-	return nil
-}
-
-func (s *shared) checkPin(parent, pin string) {
-	keys, _ := s.List(context.Background(), "")
-	for _, k := range keys {
-		child, ok := strings.CutSuffix(k, "root")
-		if !ok || pinKey(parent, child) != pin {
-			continue
-		}
-		data, _, _ := s.Get(context.Background(), k)
-		root := &kitvapb.Root{}
-		_ = protojson.Unmarshal(data, root)
-		if floor := s.lockOf(child).Floor; floor < root.Through {
-			s.breaks("%s deleted while %slock carries floor %d, below through %d", pin, child, floor, root.Through)
-		}
-	}
-}
-
 type harness struct {
 	t       *testing.T
-	mem     *shared
+	mem     *sim.Shared
 	ctx     context.Context
 	cancel  context.CancelFunc
 	log     *slog.Logger
@@ -390,7 +304,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &harness{t: t, mem: newShared(), ctx: ctx, cancel: cancel, log: testLog()}
+	return &harness{t: t, mem: sim.NewShared(pinKey), ctx: ctx, cancel: cancel, log: testLog()}
 }
 
 func testLog() *slog.Logger {
@@ -433,10 +347,8 @@ func (h *harness) close() {
 	for _, l := range h.ledgers {
 		l.Abandon()
 	}
-	h.mem.mu.Lock()
-	defer h.mem.mu.Unlock()
-	if len(h.mem.broken) > 0 {
-		h.t.Errorf("broken: %v", h.mem.broken)
+	if broken := h.mem.Broken(); len(broken) > 0 {
+		h.t.Errorf("broken: %v", broken)
 	}
 }
 
