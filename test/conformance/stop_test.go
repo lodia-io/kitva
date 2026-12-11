@@ -27,7 +27,7 @@ func TestConformanceFixture(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	child := exec.Command("sleep", "300")
+	child := exec.Command("sleep", "60")
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
