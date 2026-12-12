@@ -7,8 +7,8 @@ Built; `go.mod`, `LICENSE` and `CONTRIBUTING.md` hold it.
 
 - **Name:** Kitva.
 - **Home:** `github.com/lodia-io/kitva`, public since 2026-12-12.
-- **Go module:** `go.kitva.io/kitva`, a path of the project's own domain, so it stays when the repository moves.
-  It does not resolve before the first release: build Kitva from a clone.
+- **Go module:** `go.kitva.io/kitva`, not the repository's path, so that it stays when the repository moves.
+  Nothing serves it before the first release: `go install` and `go get` do not find Kitva there, and it is built from a clone.
 - **License:** Apache License 2.0.
   Contributions are accepted under the Developer Certificate of Origin: every commit is signed off, and signed.
 - **A history that starts from a tree:** the first commit is a tree taken from a draft whose history tracked build output and the results of lab runs, so that history is not carried.

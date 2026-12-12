@@ -11,7 +11,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
   The blocks run alike in bash and zsh, name the kubeconfig in every `kubectl` and `helm` command, have `kind` write its kubeconfig to a file of the recipe's own, and wait with a bound.
 - **Each recipe has a workflow of its own** that runs every night, on demand, and on a pull request that changes the recipe's document, its files, its check, `run.sh` or the workflow; never on Kitva's code, which `ci.yml` covers.
   The k3s recipe runs on an arm64 runner and the vCluster recipe on an amd64 one, so that each architecture runs a recipe every night.
-- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request that changes the `Dockerfile`, the `Makefile`, `go.mod`, `go.sum` or the workflow.
+- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request that changes the `Dockerfile`, the `Makefile`, `go.mod`, `go.sum` or the workflow; one from a fork builds no image, since its token cannot push.
   The pushed image is then started on an amd64 and an arm64 runner, each of which must pull its own architecture and see `/readyz` pass.
   The package is private and linked to the repository; until the first release the recipes build `kitva:dev` with `make image`.
 - **Every Kitva of a recipe serves TLS and asks for a client certificate.**
