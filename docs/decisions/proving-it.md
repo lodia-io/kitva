@@ -75,7 +75,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   A mutant passes only when every test it names has a `--- FAIL:` line, or was running when a `panic:` or a `fatal error:` ended the run; a patch that does not apply, does not build, or leaves a named test passing, ended by a timeout or cut short by a kill from outside fails, so a test that hangs under a mutant is not named.
   A header holds one line saying what the patch breaks, then `Fails: <package> <tests>` lines and `Fails without -race: <package> <tests>` lines, whose tests run without `-race` and without a timeout of their own, and `git apply` ignores it.
   The simulation's line is one of those: where it no longer catches a mutant its search runs to its end, for minutes at one core, and is then reported as the pass it is and not as a timeout.
-  Two mutants run at a time, each with half the machine's cores, `KUBECONFIG` at a path that does not exist and no `KITVA_SIM_` variable of the caller's, and `KITVA_MUTANTS=name,name` runs some.
+  Two mutants run at a time, each with half the machine's cores, `KUBECONFIG` at a path that does not exist and no `KITVA_` variable of the caller's, and `KITVA_MUTANTS=name,name` runs some.
   `make mutants` keeps its log in `work/mutants.log`.
   It runs on demand and on a pull request that changes the patches, their runner, the simulation or the Makefile (`nightly-mutants.yml`), and every night once the repository is public.
   A run of 49 of the 50 patches on a Mac with 16 cores took 84 and 83 seconds with a warm build cache; the job's 30-minute limit is a guess for a runner of two cores, which was not measured.

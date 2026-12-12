@@ -334,7 +334,7 @@ func TestMutants(t *testing.T) {
 	for i := range slots {
 		free <- filepath.Join(base, fmt.Sprintf("tree%d", i))
 	}
-	env := append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "KITVA_SIM_") }),
+	env := append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "KITVA_") }),
 		"KUBECONFIG="+filepath.Join(base, "no-kubeconfig"),
 		fmt.Sprintf("GOMAXPROCS=%d", max(1, runtime.NumCPU()/slots)),
 		"KITVA_SIM_DEPTH=2",
