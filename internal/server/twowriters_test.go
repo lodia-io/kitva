@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,10 +41,11 @@ const (
 	simHeal        = 2 * time.Second
 	simHealPace    = simPace + 7*time.Microsecond
 	simUnanswered  = math.MaxInt64 / 2
+	simOrderBits   = 20
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Steps: 70, Schedules: []int{1, 250, 50_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Steps: 90, Schedules: []int{1, 250, 50_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -68,6 +70,9 @@ func twoWriters(r *sim.Run) {
 	w.mu.Lock()
 	w.over = true
 	w.mu.Unlock()
+	if r.Default() {
+		w.checkShape()
+	}
 	w.heal()
 	w.end()
 	<-w.recovered
@@ -79,9 +84,6 @@ func twoWriters(r *sim.Run) {
 	w.checkStored()
 	w.checkWritten()
 	w.checkHistory()
-	if r.Default() {
-		w.checkShape()
-	}
 }
 
 type world struct {
@@ -92,6 +94,7 @@ type world struct {
 	clients sync.WaitGroup
 	readers sync.WaitGroup
 	began   time.Time
+	order   atomic.Int64
 
 	mu       sync.Mutex
 	over     bool
@@ -120,12 +123,14 @@ func newWorld(r *sim.Run) *world {
 		unknown:  map[int]bool{},
 		finished: make(chan struct{}),
 
-		lacks:     "a write in flight at the heal has no answer",
+		lacks:     "the heal a write in flight then has no answer",
 		recovered: make(chan struct{}),
 	}
 }
 
-func (w *world) now() int64 { return int64(time.Since(w.began)) }
+func (w *world) now() int64 { return int64(time.Since(w.began))<<simOrderBits + w.order.Add(1) }
+
+func instant(at int64) time.Duration { return time.Duration(at >> simOrderBits) }
 
 type slot struct {
 	name string
@@ -145,7 +150,6 @@ type instance struct {
 	node   *Node
 	killed bool
 	want   *view
-	events int
 	wrong  bool
 }
 
@@ -162,6 +166,16 @@ func (in *instance) kill() {
 func (in *instance) stopInOrder() {
 	in.cancelOpen()
 	in.stop()
+}
+
+func (s *slot) end() {
+	s.mu.Lock()
+	s.ended = true
+	in := s.current
+	s.mu.Unlock()
+	if in != nil {
+		in.stopInOrder()
+	}
 }
 
 func (s *slot) up() (*instance, *Node) {
@@ -390,39 +404,61 @@ func (w *world) heal() {
 	bound := time.NewTimer(simHeal)
 	defer bound.Stop()
 	w.r.Heal()
-	go w.recover(end)
+	go w.recover(end, bound)
 	select {
 	case <-w.recovered:
 	case <-bound.C:
 		w.mu.Lock()
-		w.r.Errorf("%v after the heal %s", simHeal, w.lacks)
+		w.r.Errorf("%v after %s", simHeal, w.lacks)
 		w.mu.Unlock()
 	}
 }
 
-func (w *world) recover(end uint64) {
+func (w *world) recover(end uint64, bound *time.Timer) {
 	defer close(w.recovered)
 	w.clients.Wait()
-	w.lack("no process has served a write and a read")
+	w.lack("the heal no process has served a write and a read")
 	served := false
 	for {
-		if w.serve() && !served {
+		if w.serve(w.slots) && !served {
 			served = true
 			w.checkStart()
 			w.checkStored()
-			w.lack(fmt.Sprintf("no collection has trimmed the log above segment %d, where it ended at the heal", end))
+			w.lack(fmt.Sprintf("the heal no collection has trimmed the log above segment %d, where it ended at the heal", end))
 		}
 		time.Sleep(simHealPace)
-		w.mu.Lock()
-		ended := w.ended
-		w.mu.Unlock()
 		w.log.mu.Lock()
 		trimmed := w.log.trimmed
 		w.log.mu.Unlock()
-		if ended || served && trimmed > end {
+		if w.hasEnded() || served && trimmed > end && w.handOver(bound) {
 			return
 		}
 	}
+}
+
+func (w *world) handOver(bound *time.Timer) bool {
+	i := slices.IndexFunc(w.slots, func(s *slot) bool {
+		_, n := s.serving()
+		return n != nil
+	})
+	if i < 0 {
+		w.lack("the heal no process serves that could be stopped in order")
+		return false
+	}
+	stopped, other := w.slots[i], w.slots[1-i]
+	stopped.end()
+	bound.Reset(simHeal)
+	w.lack(fmt.Sprintf("%s was stopped in order %s has not served a write and a read", stopped.name, other.name))
+	for !w.serve([]*slot{other}) && !w.hasEnded() {
+		time.Sleep(simHealPace)
+	}
+	return true
+}
+
+func (w *world) hasEnded() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ended
 }
 
 func (w *world) lack(what string) {
@@ -431,9 +467,9 @@ func (w *world) lack(what string) {
 	w.lacks = what
 }
 
-func (w *world) serve() bool {
+func (w *world) serve(slots []*slot) bool {
 	id := len(w.slots)
-	for _, s := range w.slots {
+	for _, s := range slots {
 		_, n := s.serving()
 		if n == nil {
 			continue
@@ -452,13 +488,7 @@ func (w *world) end() {
 	w.ended = true
 	w.mu.Unlock()
 	for _, s := range w.slots {
-		s.mu.Lock()
-		s.ended = true
-		in := s.current
-		s.mu.Unlock()
-		if in != nil {
-			in.stopInOrder()
-		}
+		s.end()
 	}
 	for _, s := range w.slots {
 		<-s.done
@@ -532,7 +562,7 @@ func (w *world) checkHistory() {
 	if !porcupine.CheckOperations(register.ToModel(), history) {
 		var b strings.Builder
 		for _, op := range history {
-			fmt.Fprintf(&b, "\n\tclient %d %+v -> %+v, %v to %v", op.ClientId, op.Input, op.Output, time.Duration(op.Call), time.Duration(op.Return))
+			fmt.Fprintf(&b, "\n\tclient %d %+v -> %+v, %v to %v", op.ClientId, op.Input, op.Output, instant(op.Call), instant(op.Return))
 		}
 		w.r.Errorf("the history of %d operations is not linearizable:%s", len(history), b.String())
 	}
@@ -555,10 +585,10 @@ func (w *world) checkView(in *instance, n *Node) {
 	if in.want == nil {
 		in.want = emptyView()
 	}
-	index := n.Ledger.Loaded()
+	index, want := n.Ledger.Loaded(), in.want.s
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	if index > 0 && index == in.want.index && n.visible == in.want.s.visible && len(n.history) == in.events {
+	if index > 0 && index == in.want.index && n.visible == want.visible && len(n.history) == len(want.history) {
 		return
 	}
 	problem := ""
@@ -570,10 +600,11 @@ func (w *world) checkView(in *instance, n *Node) {
 		}
 	}
 	if problem == "" {
-		problem = stateDiffers(n.Server, in.want.s)
+		problem = stateDiffers(n.Server, want)
 	}
-	for ; problem == "" && in.events < len(n.history); in.events++ {
-		problem = entryDiffers(n.history[in.events], in.want.s.history)
+	if problem == "" {
+		want.history = historyAfter(want.history, n.kv.Oldest())
+		problem = historyDiffers(historyAfter(n.history, n.kv.Oldest()), want.history)
 	}
 	if problem != "" {
 		in.wrong = true
@@ -581,13 +612,25 @@ func (w *world) checkView(in *instance, n *Node) {
 	}
 }
 
-func entryDiffers(got entry, log []entry) string {
-	i, ok := slices.BinarySearchFunc(log, got.rev, func(e entry, rev int64) int { return cmp.Compare(e.rev, rev) })
-	if !ok {
-		return fmt.Sprintf("the log has no revision %d", got.rev)
+func historyAfter(history []entry, rev int64) []entry {
+	return slices.DeleteFunc(slices.Clone(history), func(e entry) bool { return e.rev <= rev })
+}
+
+func historyDiffers(a, b []entry) string {
+	revisions := func(history []entry) []int64 {
+		revs := make([]int64, len(history))
+		for i, e := range history {
+			revs[i] = e.rev
+		}
+		return revs
 	}
-	if !slices.EqualFunc(got.events, log[i].events, func(x, y *mvccpb.Event) bool { return x.Type == y.Type && proto.Equal(x.Kv, y.Kv) }) {
-		return fmt.Sprintf("the events of revision %d are %v against %v", got.rev, got.events, log[i].events)
+	if ra, rb := revisions(a), revisions(b); !slices.Equal(ra, rb) {
+		return fmt.Sprintf("a watch history of revisions %v against %v", ra, rb)
+	}
+	for i := range a {
+		if !slices.EqualFunc(a[i].events, b[i].events, func(x, y *mvccpb.Event) bool { return x.Type == y.Type && proto.Equal(x.Kv, y.Kv) }) {
+			return fmt.Sprintf("the events of revision %d are %v against %v", a[i].rev, a[i].events, b[i].events)
+		}
 	}
 	return ""
 }
@@ -683,8 +726,8 @@ func (w *world) checkStored() {
 		if err != nil {
 			continue
 		}
-		for _, older := range keys[:i] {
-			if w.log.landedLate(older) {
+		for j, older := range keys[:i] {
+			if j < len(keys)-2 && w.log.landedLate(older) {
 				continue
 			}
 			data, _, _ := w.store.Get(context.Background(), older)

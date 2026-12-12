@@ -170,6 +170,24 @@ func TestAWriterThatWakesAfterATakeoverWritesNothing(t *testing.T) {
 	}
 }
 
+func TestAnIdleWriterFencedByItsRenewalEnds(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	a.gate.freeze()
+	b := startNode(t, mem, "t/", nil)
+	b.waitServing(t)
+	a.gate.thaw()
+	select {
+	case err := <-a.done:
+		if !errors.Is(err, ledger.ErrFenced) {
+			t.Fatalf("the first node ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first node lives on")
+	}
+}
+
 func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)

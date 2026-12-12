@@ -1,0 +1,17 @@
+A fenced writer does not end: `Run` no longer watches whether its ledger is lost, so a writer that only its renewal finds replaced neither serves nor stands by again
+Fails: ./internal/server TestAnIdleWriterFencedByItsRenewalEnds
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 7be15fc..21e3def 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -225,9 +225,6 @@ func (s *Server) Run(ctx context.Context) error {
+ 	}
+ 	s.mu.Unlock()
+ 	var lost <-chan struct{}
+-	if s.Ledger != nil {
+-		lost = s.Ledger.Lost()
+-	}
+ 	tick := time.NewTicker(500 * time.Millisecond)
+ 	defer tick.Stop()
+ 	s.checkpoint(ctx, nil)
