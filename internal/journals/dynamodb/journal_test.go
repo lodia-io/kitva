@@ -14,6 +14,7 @@ import (
 
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
+	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/journal"
 	"go.kitva.io/kitva/journal/journaltest"
@@ -714,6 +715,15 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
 		if o := c.Options(); o.Region != "us-east-1" || o.BaseEndpoint != nil {
 			t.Errorf("%s: region %q, endpoint %v, want the environment's region and AWS's endpoint", name, o.Region, o.BaseEndpoint)
+		}
+	}
+}
+
+func TestBothClientsSendTheirRequestsThroughPlain(t *testing.T) {
+	j, _, _ := open(t)
+	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
+		if _, ok := c.Options().HTTPClient.(awsclient.Plain); !ok {
+			t.Errorf("%s sends through %T", name, c.Options().HTTPClient)
 		}
 	}
 }

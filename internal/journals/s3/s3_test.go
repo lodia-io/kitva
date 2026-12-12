@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/journal"
 	"go.kitva.io/kitva/journal/journaltest"
 )
@@ -587,5 +588,12 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	}
 	if o := j.client.Options(); o.Region != "us-east-1" || o.BaseEndpoint != nil || o.UsePathStyle {
 		t.Errorf("region %q, endpoint %v, path style %v, want the environment's region and AWS's endpoint", o.Region, o.BaseEndpoint, o.UsePathStyle)
+	}
+}
+
+func TestTheClientSendsItsRequestsThroughPlain(t *testing.T) {
+	sends := newFake(t).journal().client.Options().HTTPClient
+	if _, ok := sends.(awsclient.Plain); !ok {
+		t.Errorf("the client sends through %T", sends)
 	}
 }
