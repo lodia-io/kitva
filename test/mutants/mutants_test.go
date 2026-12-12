@@ -89,11 +89,13 @@ const (
 	skips
 	fails
 	ends
+	hangs
 )
 
 var (
-	started = regexp.MustCompile(`(?m)^=== RUN +(Test[^\s/]*)$`)
-	result  = regexp.MustCompile(`(?m)^--- (FAIL|PASS|SKIP): (Test[^\s/]*) \(`)
+	started  = regexp.MustCompile(`(?m)^=== RUN +(Test[^\s/]*)$`)
+	result   = regexp.MustCompile(`(?m)^--- (FAIL|PASS|SKIP): (Test[^\s/]*) \(`)
+	timedOut = regexp.MustCompile(`(?m)^(panic: test timed out after |\*\*\* Test killed)`)
 )
 
 func verdicts(out string, exit int, tests []string) map[string]outcome {
@@ -101,9 +103,13 @@ func verdicts(out string, exit int, tests []string) map[string]outcome {
 	for _, test := range tests {
 		got[test] = notRun
 	}
+	unfinished := ends
+	if timedOut.MatchString(out) {
+		unfinished = hangs
+	}
 	for _, m := range started.FindAllStringSubmatch(out, -1) {
 		if _, ok := got[m[1]]; ok {
-			got[m[1]] = ends
+			got[m[1]] = unfinished
 		}
 	}
 	for _, m := range result.FindAllStringSubmatch(out, -1) {
@@ -139,6 +145,8 @@ func (o outcome) String() string {
 		return "fails"
 	case ends:
 		return "ended the run"
+	case hangs:
+		return "timed out"
 	case notRun:
 	}
 	return "did not run"
@@ -150,7 +158,7 @@ func tail(out string, n int) string {
 }
 
 // goTest runs tests of pkg, under -race with a budget of its own, or without either: a line without -race runs the
-// simulation, whose search a mutant it misses runs to its end, which a budget of its own would count as caught.
+// simulation, whose search runs to its end under a mutant it misses, and a budget would report that as a timeout.
 func goTest(dir string, g group, tests []string, env []string) (string, int, error) {
 	args := []string{"test", "-race", "-timeout", childBudget}
 	if !g.race {
@@ -213,7 +221,7 @@ func (p *patch) run(t *testing.T, dir string, env []string) {
 				caught = append(caught, test)
 			case ends:
 				caught = append(caught, test+" (ended the run)")
-			case passes, skips, notRun:
+			case passes, skips, hangs, notRun:
 				missed = append(missed, fmt.Sprintf("%s %s", test, o))
 			}
 		}
@@ -383,7 +391,13 @@ func TestTheVerdictOfAGoTestRun(t *testing.T) {
 			map[string]outcome{"TestA": passes, "TestB": ends, "TestC": notRun, "TestD": notRun}},
 		{"a timeout", run(
 			"=== RUN   TestA", "=== RUN   TestB", "--- PASS: TestB (0.00s)", "panic: test timed out after 5m0s", "\trunning tests:", "\t\tTestA (5m0s)", "FAIL"), 2,
-			map[string]outcome{"TestA": ends, "TestB": passes, "TestC": notRun, "TestD": notRun}},
+			map[string]outcome{"TestA": hangs, "TestB": passes, "TestC": notRun, "TestD": notRun}},
+		{"a failure before a timeout", run(
+			"=== RUN   TestA", "--- FAIL: TestA (0.00s)", "=== RUN   TestB", "panic: test timed out after 5m0s", "\trunning tests:", "\t\tTestB (4m59s)", "FAIL"), 2,
+			map[string]outcome{"TestA": fails, "TestB": hangs, "TestC": notRun, "TestD": notRun}},
+		{"a test binary that go test killed past its timeout", run(
+			"=== RUN   TestA", "SIGQUIT: quit", "*** Test killed with quit: ran too long (6m0s).", "FAIL"), 1,
+			map[string]outcome{"TestA": hangs, "TestB": notRun, "TestC": notRun, "TestD": notRun}},
 		{"a run that passes", run(
 			"=== RUN   TestA", "--- PASS: TestA (0.00s)", "PASS"), 0,
 			map[string]outcome{"TestA": passes, "TestB": notRun, "TestC": notRun, "TestD": notRun}},

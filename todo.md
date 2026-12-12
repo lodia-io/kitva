@@ -130,6 +130,11 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `nightly-robustness.yml` has no `schedule:` trigger while the repository is private: it goes public soon, where standard runners cost nothing, so the organization has no payment method, and without one a private repository's jobs stop once the month's 2,000 free minutes are spent, which the nightlies would spend.
   Add `schedule:` with `cron: "30 1 * * *"` back to it once the repository is public, and delete this item.
 
+## The mutants
+
+- `nightly-mutants.yml` has no `schedule:` trigger while the repository is private, for the reason `nightly-robustness.yml` has none.
+  Add `schedule:` with `cron: "20 4 * * *"` to it once the repository is public, and delete this item.
+
 ## The conformance run
 
 - `nightly-conformance.yml` has no `schedule:` trigger while the repository is private, for the reason `nightly-robustness.yml` has none.
