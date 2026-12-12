@@ -14,6 +14,7 @@ const (
 	instead
 	fail
 	lose
+	strand
 	hold
 	kill
 	pause
@@ -22,7 +23,7 @@ const (
 	nth
 )
 
-var kinds = [...]string{answer: "answer", instead: "call", fail: "fail", lose: "lose", hold: "hold", kill: "kill", pause: "pause", land: "land", resume: "resume", nth: "nth"}
+var kinds = [...]string{answer: "answer", instead: "call", fail: "fail", lose: "lose", strand: "strand", hold: "hold", kill: "kill", pause: "pause", land: "land", resume: "resume", nth: "nth"}
 
 // choice is what a step does: answer is the default; instead and land name a call, as <process>:<operation>:<key>,
 // and resume a process. nth is the choice of that number, from 1, among those the step turns out to have besides the

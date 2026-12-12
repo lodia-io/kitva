@@ -1,0 +1,229 @@
+package sim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.kitva.io/kitva/journal"
+)
+
+type echo struct {
+	mu     sync.Mutex
+	got    []string
+	answer error
+}
+
+func (e *echo) note(format string, args ...any) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.got = append(e.got, fmt.Sprintf(format, args...))
+	return e.answer
+}
+
+func (e *echo) calls() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.got)
+}
+
+func (e *echo) Get(_ context.Context, key string) ([]byte, string, error) {
+	return []byte("data of " + key), "tag of " + key, e.note("get %s", key)
+}
+
+func (e *echo) Create(_ context.Context, key string, data []byte) (string, error) {
+	return "tag of " + key, e.note("create %s %s", key, data)
+}
+
+func (e *echo) Replace(_ context.Context, key string, data []byte, tag string) (string, error) {
+	return "tag of " + key, e.note("replace %s %s %s", key, data, tag)
+}
+
+func (e *echo) List(_ context.Context, dir string) ([]string, error) {
+	return []string{dir + "x"}, e.note("list %s", dir)
+}
+
+func (e *echo) Delete(_ context.Context, keys ...string) error { return e.note("delete %v", keys) }
+
+func (e *echo) Append(_ context.Context, log string, index uint64, data []byte) error {
+	return e.note("append %s %d %s", log, index, data)
+}
+
+func (e *echo) Read(_ context.Context, log string, index uint64) ([]byte, error) {
+	return fmt.Appendf(nil, "data of %s %d", log, index), e.note("read %s %d", log, index)
+}
+
+func (e *echo) Trim(_ context.Context, log string, indexes ...uint64) error {
+	return e.note("trim %s %v", log, indexes)
+}
+
+type operation struct {
+	name  string
+	write bool
+	step  string
+	call  func(context.Context, journal.Journal) string
+	sends string
+}
+
+func operations(prefix string) []operation {
+	return []operation{
+		{"get", false, "get:" + prefix + "k", func(ctx context.Context, j journal.Journal) string {
+			data, tag, err := j.Get(ctx, prefix+"k")
+			return fmt.Sprint(string(data), tag, err)
+		}, "get " + prefix + "k"},
+		{"create", true, "create:" + prefix + "k", func(ctx context.Context, j journal.Journal) string {
+			tag, err := j.Create(ctx, prefix+"k", []byte("new"))
+			return fmt.Sprint(tag, err)
+		}, "create " + prefix + "k new"},
+		{"replace", true, "replace:" + prefix + "k", func(ctx context.Context, j journal.Journal) string {
+			tag, err := j.Replace(ctx, prefix+"k", []byte("new"), "old")
+			return fmt.Sprint(tag, err)
+		}, "replace " + prefix + "k new old"},
+		{"list", false, "list:" + prefix + "d/", func(ctx context.Context, j journal.Journal) string {
+			keys, err := j.List(ctx, prefix+"d/")
+			return fmt.Sprint(keys, err)
+		}, "list " + prefix + "d/"},
+		{"delete", true, "delete:" + prefix + "a+" + prefix + "b", func(ctx context.Context, j journal.Journal) string {
+			return fmt.Sprint(j.Delete(ctx, prefix+"a", prefix+"b"))
+		}, "delete [" + prefix + "a " + prefix + "b]"},
+		{"append", true, "append:" + prefix + "log/00000000000000000007", func(ctx context.Context, j journal.Journal) string {
+			return fmt.Sprint(j.Append(ctx, prefix, 7, []byte("new")))
+		}, "append " + prefix + " 7 new"},
+		{"read", false, "read:" + prefix + "log/00000000000000000007", func(ctx context.Context, j journal.Journal) string {
+			data, err := j.Read(ctx, prefix, 7)
+			return fmt.Sprint(string(data), err)
+		}, "read " + prefix + " 7"},
+		{"trim", true, "trim:" + prefix + "log/00000000000000000007+1", func(ctx context.Context, j journal.Journal) string {
+			return fmt.Sprint(j.Trim(ctx, prefix, 7, 8))
+		}, "trim " + prefix + " [7 8]"},
+	}
+}
+
+func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing.T) {
+	for _, answer := range []error{nil, journal.ErrRefused, errors.New("cut")} {
+		for _, o := range operations("t/") {
+			j := &echo{answer: answer}
+			want := o.call(context.Background(), &echo{answer: answer})
+			var got string
+			res := run(t, Options{}, nil, nil, func(r *Run) {
+				got = o.call(context.Background(), r.Process("A", nil).Gate(j, "t/probe/"))
+			})
+			if len(res.failures) > 0 {
+				t.Fatal(res.failures)
+			}
+			if got != want {
+				t.Errorf("%s answering %v answers %q through the gate, want %q", o.name, answer, got, want)
+			}
+			if calls := j.calls(); !slices.Equal(calls, []string{o.sends}) {
+				t.Errorf("%s reaches the journal as %q, want %q", o.name, calls, o.sends)
+			}
+			steps := res.steps()
+			if len(steps) != 1 || steps[0].Call != "A1:"+o.step {
+				t.Fatalf("%s made the steps %v, want one of A1:%s", o.name, steps, o.step)
+			}
+			faults := []choice{{kind: fail}, {kind: hold}, {kind: kill}, {kind: pause}}
+			if o.write {
+				faults = []choice{{kind: fail}, {kind: lose}, {kind: strand}, {kind: hold}, {kind: kill}, {kind: pause}}
+			}
+			if !slices.Equal(steps[0].Choices, faults) {
+				t.Errorf("%s may %v, want %v", o.name, steps[0].Choices, faults)
+			}
+		}
+	}
+}
+
+func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
+	steps := func(through, prefix string) []string {
+		var made []string
+		res := run(t, Options{}, nil, nil, func(r *Run) {
+			j := &echo{}
+			g := r.Process("A", nil).Gate(j, through)
+			for _, o := range operations(prefix) {
+				_ = o.call(context.Background(), g)
+			}
+			if calls := j.calls(); len(calls) != 8 {
+				r.Errorf("the journal got %q", calls)
+			}
+		})
+		if len(res.failures) > 0 {
+			t.Fatal(res.failures)
+		}
+		for _, s := range res.steps() {
+			made = append(made, s.Call)
+		}
+		return made
+	}
+	if got := steps("t/probe/", "t/probe/x/"); len(got) > 0 {
+		t.Errorf("calls under the prefix made the steps %q", got)
+	}
+	for _, c := range [][2]string{{"t/probe/", "t/"}, {"t/probe/", "t/prob"}, {"", "t/probe/"}} {
+		if got := steps(c[0], c[1]); len(got) != 8 {
+			t.Errorf("with %q passing, calls under %q made the steps %q, want 8", c[0], c[1], got)
+		}
+	}
+	res := run(t, Options{}, nil, nil, func(r *Run) {
+		_ = r.Process("A", nil).Gate(&echo{}, "t/probe/").Delete(context.Background(), "t/probe/x", "t/k")
+	})
+	if got := lines(res); !slices.Equal(got, []string{"1 0s A1:delete:t/probe/x+t/k answer ok"}) {
+		t.Errorf("a delete of a key under the prefix and one outside made %q", got)
+	}
+}
+
+func TestAHeldWriteLandsWithWhatItsCallerSent(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		call func(context.Context, journal.Journal) func()
+		want string
+	}{
+		{"create", func(ctx context.Context, j journal.Journal) func() {
+			data := []byte("sent")
+			_, _ = j.Create(ctx, "k", data)
+			return func() { copy(data, "oops") }
+		}, "create k sent"},
+		{"replace", func(ctx context.Context, j journal.Journal) func() {
+			data := []byte("sent")
+			_, _ = j.Replace(ctx, "k", data, "old")
+			return func() { copy(data, "oops") }
+		}, "replace k sent old"},
+		{"append", func(ctx context.Context, j journal.Journal) func() {
+			data := []byte("sent")
+			_ = j.Append(ctx, "l/", 1, data)
+			return func() { copy(data, "oops") }
+		}, "append l/ 1 sent"},
+		{"delete", func(ctx context.Context, j journal.Journal) func() {
+			keys := []string{"a", "b"}
+			_ = j.Delete(ctx, keys...)
+			return func() { keys[0], keys[1] = "x", "y" }
+		}, "delete [a b]"},
+		{"trim", func(ctx context.Context, j journal.Journal) func() {
+			indexes := []uint64{1, 2}
+			_ = j.Trim(ctx, "l/", indexes...)
+			return func() { indexes[0], indexes[1] = 8, 9 }
+		}, "trim l/ [1 2]"},
+	} {
+		for _, fault := range []string{"1:hold", "1:strand"} {
+			j := &echo{}
+			res := run(t, Options{}, mustParse(t, fault), nil, func(r *Run) {
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				c.call(ctx, r.Process("A", nil).Gate(j, ""))()
+				if calls := j.calls(); len(calls) > 0 {
+					r.Errorf("the journal got %q before the heal", calls)
+				}
+				r.Heal()
+				time.Sleep(time.Second)
+			})
+			if len(res.failures) > 0 {
+				t.Fatal(res.failures)
+			}
+			if calls := j.calls(); !slices.Equal(calls, []string{c.want}) {
+				t.Errorf("a %s under %s landed as %q, want %q", c.name, fault, strings.Join(calls, ", "), c.want)
+			}
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -125,6 +126,18 @@ func TestEachDepartureActsAtItsStepWithItsOutcome(t *testing.T) {
 			keys:     []string{"a", "b", "c", "d"},
 		},
 		{
+			schedule: "1:strand",
+			trace:    []string{"1 0s A1:create:a strand", "2 0s A1:create:b answer ok", "3 0s B1:create:c answer ok", "4 200ms B1:create:d answer ok", "heal 200ms A1:create:a land ok, its caller gone"},
+			errs:     map[string]error{"a": ErrStranded},
+			keys:     []string{"a", "b", "c", "d"},
+		},
+		{
+			schedule: "1:strand,3:land=A1:create:a",
+			trace:    []string{"1 0s A1:create:a strand", "2 0s A1:create:b answer ok", "3 0s B1:create:c land=A1:create:a ok, its caller gone", "4 0s B1:create:c answer ok", "5 200ms B1:create:d answer ok"},
+			errs:     map[string]error{"a": ErrStranded},
+			keys:     []string{"a", "b", "c", "d"},
+		},
+		{
 			schedule: "1:call=B1:create:c",
 			trace:    []string{"1 0s A1:create:a call=B1:create:c ok", "2 0s A1:create:a answer ok", "3 0s A1:create:b answer ok", "4 200ms B1:create:d answer ok"},
 			keys:     []string{"a", "b", "c", "d"},
@@ -221,6 +234,75 @@ func TestACallerWhoseContextEndsWhileItsCallIsHeldGetsItsErrorAndTheCallStillLan
 	}
 }
 
+func TestAStrandedWriteLandsOnlyWhenItIsLanded(t *testing.T) {
+	var o *outcomes
+	res := run(t, Options{}, mustParse(t, "1:strand"), nil, func(r *Run) {
+		o = &outcomes{j: mem.New(), errs: map[string]error{}}
+		a := r.Process("A", nil).Gate(o.j, "")
+		start := time.Now()
+		_, err := a.Create(context.Background(), "a", []byte("late"))
+		if d := time.Since(start); d != 0 {
+			r.Errorf("the caller got its error after %v", d)
+		}
+		o.set("a", err)
+		time.Sleep(time.Second)
+		if keys := o.keys(); len(keys) > 0 {
+			r.Errorf("before the heal the journal holds %v", keys)
+		}
+		if _, err := a.Create(context.Background(), "b", nil); err != nil {
+			r.Errorf("the next create answered %v", err)
+		}
+		r.Heal()
+		time.Sleep(time.Second)
+	})
+	if len(res.failures) > 0 {
+		t.Fatal(res.failures)
+	}
+	if !errors.Is(o.errs["a"], ErrStranded) {
+		t.Errorf("the caller got %v, want %v", o.errs["a"], ErrStranded)
+	}
+	if data, _, err := o.j.Get(context.Background(), "a"); err != nil || string(data) != "late" {
+		t.Errorf("after the heal a holds %q, %v", data, err)
+	}
+}
+
+func TestAKillDropsThePendingCallsOfItsProcessAndNoCallInFlight(t *testing.T) {
+	var o *outcomes
+	res := run(t, Options{}, mustParse(t, "1:hold,2:kill"), nil, func(r *Run) {
+		o = &outcomes{j: mem.New(), errs: map[string]error{}}
+		a := r.Process("A", o.kill("A1")).Gate(o.j, "")
+		b := r.Process("B", o.kill("B1")).Gate(o.j, "")
+		var wg sync.WaitGroup
+		for _, k := range []string{"a", "b", "c", "d"} {
+			wg.Go(func() {
+				_, err := a.Create(context.Background(), k, nil)
+				o.set(k, err)
+			})
+		}
+		wg.Go(func() { o.set("x", create(b, "x")) })
+		time.Sleep(time.Second)
+		if keys := o.keys(); !slices.Equal(keys, []string{"x"}) {
+			r.Errorf("before the heal the journal holds %v", keys)
+		}
+		r.Heal()
+		wg.Wait()
+	})
+	if len(res.failures) > 0 {
+		t.Fatal(res.failures)
+	}
+	if keys := o.keys(); !slices.Equal(keys, []string{"a", "x"}) {
+		t.Errorf("after the heal the journal holds %v, want the call in flight at the kill and the other process's", keys)
+	}
+	if !slices.Equal(o.killed, []string{"A1"}) {
+		t.Errorf("killed %v", o.killed)
+	}
+	for _, k := range []string{"b", "c", "d"} {
+		if !errors.Is(o.errs[k], ErrKilled) {
+			t.Errorf("the create of %s answered %v, want %v", k, o.errs[k], ErrKilled)
+		}
+	}
+}
+
 func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:pause"), nil, func(r *Run) {
@@ -298,8 +380,8 @@ func TestEveryScheduleOfOneDepartureRunTwiceMakesTheSameTrace(t *testing.T) {
 	if len(e.failed) > 0 {
 		t.Fatal(e.failed)
 	}
-	if len(e.ran) != 1+6+6+5+5 || e.same != len(e.ran) {
-		t.Errorf("%d schedules ran twice and %d of them made the same trace twice, want 23 and 23", len(e.ran), e.same)
+	if len(e.ran) != 1+7+7+6+6 || e.same != len(e.ran) {
+		t.Errorf("%d schedules ran twice and %d of them made the same trace twice, want 27 and 27", len(e.ran), e.same)
 	}
 }
 
@@ -311,6 +393,7 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 				_ = get(a, "k")
 			}
 			r.Heal()
+			_ = get(a, "after the heal")
 			time.Sleep(time.Second)
 		})
 		if len(e.failed) > 0 {
@@ -374,6 +457,87 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 			t.Errorf("ran %d schedules\n%s\nwant %d\n%s", len(got), strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
 		}
 	})
+}
+
+func TestTheSearchOffersEveryFaultOfAWriteAndEveryOtherPendingCall(t *testing.T) {
+	e := search(t, Options{Depth: 2, All: true}, func(r *Run) {
+		j := mem.New()
+		a := r.Process("A", func() {}).Gate(j, "")
+		b := r.Process("B", func() {}).Gate(j, "")
+		c := r.Process("C", func() {}).Gate(j, "")
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = create(a, "k") })
+		wg.Go(func() { _ = get(b, "k") })
+		wg.Go(func() { _ = get(c, "k") })
+		wg.Wait()
+		r.Heal()
+		time.Sleep(time.Second)
+	})
+	if len(e.failed) > 0 {
+		t.Fatal(e.failed)
+	}
+	reads := []string{"fail", "hold", "kill", "pause"}
+	writes := []string{"fail", "hold", "kill", "lose", "pause", "strand"}
+	var want []string
+	add := func(prefix, step string, choices ...string) {
+		for _, c := range choices {
+			want = append(want, prefix+step+":"+c)
+		}
+	}
+	want = append(want, "")
+	add("", "1", append([]string{"call=B1:get:k", "call=C1:get:k"}, writes...)...)
+	add("", "2", append([]string{"call=C1:get:k"}, reads...)...)
+	add("", "3", reads...)
+	add("1:call=B1:get:k,", "2", append([]string{"call=C1:get:k"}, writes...)...)
+	add("1:call=B1:get:k,", "3", reads...)
+	add("1:call=C1:get:k,", "2", append([]string{"call=B1:get:k"}, writes...)...)
+	add("1:call=C1:get:k,", "3", reads...)
+	for _, f := range writes {
+		var more []string
+		switch f {
+		case "hold", "strand":
+			more = []string{"land=A1:create:k"}
+		case "pause":
+			more = []string{"resume=A1"}
+		}
+		add("1:"+f+",", "2", slices.Concat([]string{"call=C1:get:k"}, reads, more)...)
+		add("1:"+f+",", "3", slices.Concat(reads, more)...)
+	}
+	add("2:call=C1:get:k,", "3", reads...)
+	for _, f := range reads {
+		var more []string
+		switch f {
+		case "hold":
+			more = []string{"land=B1:get:k"}
+		case "pause":
+			more = []string{"resume=B1"}
+		}
+		add("2:"+f+",", "3", slices.Concat(reads, more)...)
+	}
+	if len(want) != 1+8+5+4+2*(7+4)+6*(5+4)+3*2+4+4*4+2 {
+		t.Fatalf("the hand count is %d", len(want))
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(slices.Values(e.ran)); !slices.Equal(got, want) {
+		t.Errorf("ran %d schedules\n%s\nwant %d\n%s", len(got), strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
+	}
+}
+
+func TestAFailureIsReportedWithItsScheduleAtEveryDepth(t *testing.T) {
+	for _, schedule := range []string{"", "3:lose", "1:fail,3:lose"} {
+		e := search(t, Options{Depth: 2, All: true}, func(r *Run) {
+			pair(r)
+			r.mu.Lock()
+			ran := r.schedule.String()
+			r.mu.Unlock()
+			if ran == schedule {
+				r.Errorf("an acknowledged write is lost")
+			}
+		})
+		if len(e.failed) != 1 || !strings.Contains(e.failed[0], "an acknowledged write is lost") || !strings.HasPrefix(e.failed[0], "schedule "+cmp.Or(schedule, "the default")+" failed") {
+			t.Errorf("a failure under %q was reported as %q", schedule, e.failed)
+		}
+	}
 }
 
 func TestTheSearchStopsAtTheFirstFailingSchedule(t *testing.T) {

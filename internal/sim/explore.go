@@ -2,11 +2,13 @@ package sim
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"hash/maphash"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +28,10 @@ type Options struct {
 	All bool
 	// Twice runs every schedule twice and fails one whose two traces differ; KITVA_SIM_TWICE=1 sets it.
 	Twice bool
+	// Steps is the fewest steps the default schedule may take, and Schedules the fewest schedules the search may run,
+	// by its depth: a gate that lets calls through, or a search that misses choices, passes broken code.
+	Steps     int
+	Schedules []int
 	// unnamed counts the schedules that ran without keeping their names, which only the harness's own tests read.
 	unnamed bool
 }
@@ -36,7 +42,8 @@ type Options struct {
 // each other choice there. Schedules of fewer departures run first, GOMAXPROCS at a time, each in a bubble of its
 // own. A run extends the run of its schedule without its last departure, and fails when its steps before that
 // departure differ from that run's. KITVA_SIM_SCHEDULE, a schedule such as 12:lose,40:pause, runs that one schedule
-// alone and prints its trace.
+// alone and prints its trace. Every goroutine of a run carries its schedule as the label "schedule", which the
+// runtime prints in a traceback, so that a panic names the schedule it came from.
 func Explore(t *testing.T, opts Options, scenario func(*Run)) {
 	t.Helper()
 	if text := os.Getenv("KITVA_SIM_SCHEDULE"); text != "" {
@@ -67,6 +74,12 @@ func Explore(t *testing.T, opts Options, scenario func(*Run)) {
 	t.Logf("the default schedule: %d steps, %d of them before the heal with %d choices besides the default", steps, len(e.root.marks), choices)
 	for _, f := range e.failed {
 		t.Error(f)
+	}
+	if steps < opts.Steps {
+		t.Errorf("the default schedule makes %d steps, fewer than %d", steps, opts.Steps)
+	}
+	if opts.Depth < len(opts.Schedules) && len(e.failed) == 0 && e.count < opts.Schedules[opts.Depth] {
+		t.Errorf("%d schedules within %d departures of the default, fewer than %d", e.count, opts.Depth, opts.Schedules[opts.Depth])
 	}
 	t.Logf("%d schedules within %d departures of the default ran in %v", e.count, opts.Depth, time.Since(began).Round(time.Millisecond))
 	if opts.Twice {
@@ -130,13 +143,18 @@ type explorer struct {
 	failed  []string
 }
 
-// one runs s, twice if the options ask, and fails it when the two traces differ.
+// one runs s, twice if the options ask, and fails it when the two traces differ or either run fails.
 func (e *explorer) one(t *testing.T, s schedule, parent *result, scenario func(*Run)) *result {
 	res := run(t, e.opts, s, parent, scenario)
 	if !e.opts.Twice {
 		return res
 	}
 	again := run(t, e.opts, s, parent, scenario)
+	for _, f := range again.failures {
+		if !slices.Contains(res.failures, f) {
+			res.failures = append(res.failures, "its second run: "+f)
+		}
+	}
 	if d := res.differs(again); d != "" {
 		res.failures = append(res.failures, "the schedule ran twice made two traces: "+d)
 		return res
@@ -237,10 +255,11 @@ func marks(trace []Step) []mark {
 	return out
 }
 
+// steps returns the trace without the scenario's notes: the scheduler's steps and what the heal did.
 func (res *result) steps() []Step {
 	var out []Step
 	for _, s := range res.trace {
-		if s.N > 0 {
+		if s.N >= 0 {
 			out = append(out, s)
 		}
 	}
@@ -251,11 +270,11 @@ func (res *result) differs(other *result) string {
 	mine, theirs := res.steps(), other.steps()
 	for i := range max(len(mine), len(theirs)) {
 		if i >= len(mine) || i >= len(theirs) {
-			return fmt.Sprintf("one made %d steps, the other %d", len(mine), len(theirs))
+			return fmt.Sprintf("one has %d entries, the other %d", len(mine), len(theirs))
 		}
 		a, b := mine[i], theirs[i]
-		if a.Call != b.Call || a.At != b.At || a.Did != b.Did || a.Result != b.Result || !slices.Equal(a.Choices, b.Choices) {
-			return fmt.Sprintf("at step %d one did\n\t%s %v\nand the other\n\t%s %v", a.N, a, a.Choices, b, b.Choices)
+		if a.N != b.N || a.Call != b.Call || a.At != b.At || a.Did != b.Did || a.Result != b.Result || !slices.Equal(a.Choices, b.Choices) {
+			return fmt.Sprintf("at entry %d one has\n\t%s %v\nand the other\n\t%s %v", i+1, a, a.Choices, b, b.Choices)
 		}
 	}
 	return ""
@@ -276,11 +295,7 @@ func (res *result) departsFrom(parent *result) string {
 
 func (res *result) report(n int) string {
 	var b strings.Builder
-	name := res.s.String()
-	if name == "" {
-		name = "the default"
-	}
-	fmt.Fprintf(&b, "schedule %s failed, run %d of the search:\n", name, n)
+	fmt.Fprintf(&b, "schedule %s failed, run %d of the search:\n", cmp.Or(res.s.String(), "the default"), n)
 	for _, f := range res.failures {
 		fmt.Fprintf(&b, "\t%s\n", strings.ReplaceAll(f, "\n", "\n\t"))
 	}
@@ -298,7 +313,13 @@ func (res *result) report(n int) string {
 // departure.
 func run(t *testing.T, opts Options, s schedule, parent *result, scenario func(*Run)) *result {
 	r := newRun(s, cmp.Or(opts.Limit, time.Minute))
-	func() {
+	name := cmp.Or(s.String(), "the default")
+	defer func() {
+		if v := recover(); v != nil {
+			panic(fmt.Sprintf("sim: schedule %s: %v", name, v))
+		}
+	}()
+	pprof.Do(context.Background(), pprof.Labels("schedule", name), func(context.Context) {
 		defer func() {
 			if v := recover(); v != nil {
 				err, ok := v.(error)
@@ -318,7 +339,7 @@ func run(t *testing.T, opts Options, s schedule, parent *result, scenario func(*
 			}()
 			r.loop(done)
 		})
-	}()
+	})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	res := &result{s: r.schedule, trace: r.trace, marks: marks(r.trace), failures: r.failures}

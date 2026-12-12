@@ -5,10 +5,11 @@
 // A step is one choice of the scheduler, made once every other goroutine of the bubble waits and a call is pending:
 // by default the first pending call in the order (process slot, process instance, operation, key, then arrival
 // within the process) is let through and answered. A departure makes one other choice at a step: a later pending
-// call through instead; the call fails before it takes effect; it takes effect and its answer is lost; it is held in
-// flight, to land later; its process is killed or paused; a held call lands; a paused process resumes. When nothing
-// is pending, time moves to the next timer. Once the scenario heals, every held call lands, every paused process
-// resumes, and the steps after it make no departure.
+// call through instead; the call fails before it takes effect; a write takes effect and its answer is lost; a write is
+// answered with an error while it stays in flight, to land later, as when a client gives up on a request its store
+// still has; the call is held in flight with its caller waiting, to land later; its process is killed or paused; a
+// held call lands; a paused process resumes. When nothing is pending, time moves to the next timer. Once the scenario
+// heals, every held call lands, every paused process resumes, and the steps after it make no departure.
 package sim
 
 import (
@@ -31,6 +32,8 @@ var (
 	ErrFailed = errors.New("sim: the call failed before it took effect")
 	// ErrLost answers a call that took effect and whose answer was lost.
 	ErrLost = errors.New("sim: the call took effect and its answer was lost")
+	// ErrStranded answers a write that is still in flight and lands later.
+	ErrStranded = errors.New("sim: the call is in flight and its caller was answered with an error")
 	// ErrKilled answers a call of a killed process, which is never sent.
 	ErrKilled = errors.New("sim: the process was killed")
 )
@@ -43,6 +46,7 @@ type Run struct {
 	arrived chan struct{}
 
 	mu       sync.Mutex
+	observe  func()
 	start    time.Time
 	slots    map[string]int
 	pending  []*call
@@ -75,6 +79,14 @@ func (r *Run) Logf(format string, args ...any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.trace = append(r.trace, Step{N: -1, At: time.Since(r.start), Note: fmt.Sprintf(format, args...)})
+}
+
+// Observe has f called at every turn of the scheduler, once every other goroutine of the bubble waits, so f sees what
+// each step left behind. f makes no call through a gate.
+func (r *Run) Observe(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observe = f
 }
 
 // Heal lands every held call and resumes every paused process at the scheduler's next turn; no step after it makes
@@ -240,6 +252,12 @@ func (r *Run) loop(done <-chan struct{}) {
 			return
 		default:
 		}
+		r.mu.Lock()
+		observe := r.observe
+		r.mu.Unlock()
+		if observe != nil {
+			observe()
+		}
 		if time.Since(r.start) > r.limit {
 			r.Errorf("the run did not end within %v", r.limit)
 			return
@@ -292,19 +310,19 @@ func (r *Run) heal() bool {
 
 func (r *Run) land(c *call) string {
 	a := c.do(c.ctx)
-	c.reply <- a
 	r.mu.Lock()
 	gone := c.gone
 	r.mu.Unlock()
 	if gone {
 		return outcome(a.err) + ", its caller gone"
 	}
+	c.reply <- a
 	return outcome(a.err)
 }
 
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
-// fault on first or its process, a held call landing, a paused process resuming. A read's lost answer is a read
-// that failed, so a read offers no lose.
+// fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
+// answered with an error is a read that failed, so only a write offers lose and strand.
 func (r *Run) choices(first *call) []choice {
 	var out []choice
 	seen := map[string]bool{first.name: true}
@@ -316,7 +334,7 @@ func (r *Run) choices(first *call) []choice {
 	}
 	out = append(out, choice{kind: fail})
 	if first.write {
-		out = append(out, choice{kind: lose})
+		out = append(out, choice{kind: lose}, choice{kind: strand})
 	}
 	out = append(out, choice{kind: hold}, choice{kind: kill}, choice{kind: pause})
 	for _, name := range r.heldNames() {
@@ -393,6 +411,12 @@ func (r *Run) step() bool {
 		r.pending = r.pending[1:]
 		r.held = append(r.held, first)
 		r.mu.Unlock()
+	case strand:
+		r.pending = r.pending[1:]
+		first.gone = true
+		r.held = append(r.held, first)
+		r.mu.Unlock()
+		first.reply <- returned{err: ErrStranded}
 	case kill:
 		p := first.p
 		p.killed = true
