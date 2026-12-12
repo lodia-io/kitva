@@ -49,6 +49,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `awsclient.Plain` in `internal/journals/awsclient` hides the `WriteTo` of every request body the S3 and DynamoDB journals send, since `safeWriteToReadCloser.WriteTo` of `github.com/aws/smithy-go` v1.28.11 returns `io.EOF` once the body is closed ([smithy-go#719](https://github.com/aws/smithy-go/issues/719), [smithy-go#751](https://github.com/aws/smithy-go/issues/751)).
   `net/http` drains a body after it has sent it, takes that `io.EOF` for a failed write and closes the connection: when the store's answer has begun before the drain, the rest of it is lost, and a call that needs it ends not known, with `use of closed network connection`.
   Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): move `go.mod` to it, see `TestABodyDrainedAfterItsCloseIsNoError` pass with the wrapping in `Plain.Do` removed, delete `Plain`, the four tests that name it and this item, have `New` return its client itself, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
+- A `credential_process` whose child outlives it stops every later call of the S3 and DynamoDB journals for good: the SDK's `processcreds` kills the process after a minute and then waits for its output to close, which the child still holds.
+  Every source of credentials that is asked over HTTP has 5 s a request.
 
 ## The S3 journal
 
@@ -67,7 +69,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Nothing sweeps `large/`.
 - A 2xx with no body from something that is not the store reads as the store's answer: an absent item, an empty listing, and a write that landed.
 - A run of the kit leaves in the bucket the bodies its cancelled writes staged, 96 MiB on the fake.
-- A body's delete that runs after its call was cancelled has no deadline of its own, so a bucket that takes the request and never answers holds the call.
 - The lab's `bucket_list` in `lab/run.py` reads the table's items by attribute name, unchecked against the layout of an entry's item, and the lab runs on DynamoDB only in AWS.
 
 ## The directory journal

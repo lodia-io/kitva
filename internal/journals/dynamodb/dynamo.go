@@ -13,7 +13,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
-	"github.com/aws/aws-sdk-go-v2/config"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"golang.org/x/sync/errgroup"
@@ -41,7 +40,7 @@ func New(ctx context.Context, table, endpoint, region string, bucket journal.Jou
 	if bucket == nil {
 		return nil, errors.New("dynamodb: a table needs a bucket for what an item cannot hold")
 	}
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	cfg, err := awsclient.Load(ctx, region)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +154,7 @@ func (b *Journal) put(ctx context.Context, name string, item map[string]types.At
 		ExpressionAttributeValues: values, ReturnValues: types.ReturnValueAllOld})
 	if _, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
 		if large != "" {
-			_ = b.large.Delete(context.WithoutCancel(ctx), large)
+			_ = b.removeBody(ctx, large)
 		}
 		return "", journal.ErrRefused
 	}
@@ -163,7 +162,7 @@ func (b *Journal) put(ctx context.Context, name string, item map[string]types.At
 		return "", err
 	}
 	if old := str(out.Attributes, "s3"); old != "" {
-		_ = b.large.Delete(context.WithoutCancel(ctx), old)
+		_ = b.removeBody(ctx, old)
 	}
 	return tag, nil
 }
@@ -193,15 +192,20 @@ func (b *Journal) removeOne(ctx context.Context, client *awsdynamodb.Client, nam
 	if body == "" {
 		return nil
 	}
-	// Once its item is gone nothing names the body, so it is deleted even when the call is cancelled.
-	ctx = context.WithoutCancel(ctx)
 	for try := range 3 {
 		time.Sleep(time.Duration(try) * 100 * time.Millisecond)
-		if err = b.large.Delete(ctx, body); err == nil {
+		if err = b.removeBody(ctx, body); err == nil {
 			return nil
 		}
 	}
 	return fmt.Errorf("dynamodb: %s is deleted, and its body %s is left in the bucket: %w", name, body, err)
+}
+
+// removeBody deletes a body that no item names, even when its call is cancelled: nothing would find it later.
+func (b *Journal) removeBody(ctx context.Context, body string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return b.large.Delete(ctx, body)
 }
 
 func (b *Journal) Get(ctx context.Context, key string) ([]byte, string, error) {

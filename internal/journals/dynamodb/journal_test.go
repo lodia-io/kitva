@@ -394,6 +394,68 @@ func TestBodiesWhoseDeletesFailForGoodAreLeftAndEachNamed(t *testing.T) {
 	}
 }
 
+type muteOnce struct {
+	journal.Journal
+	cancel  context.CancelFunc
+	deletes atomic.Int32
+}
+
+func (m *muteOnce) Delete(ctx context.Context, keys ...string) error {
+	m.cancel()
+	if m.deletes.Add(1) == 1 {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.Journal.Delete(ctx, keys...)
+}
+
+func TestADeleteOfABodyOutlivesItsCallAndGivesUpOnABucketThatNeverAnswers(t *testing.T) {
+	var calls sync.WaitGroup
+	for _, c := range []struct {
+		name  string
+		do    func(ctx context.Context, j *Journal, tag string) error
+		want  error
+		after int
+	}{
+		{"a create refused", func(ctx context.Context, j *Journal, _ string) error {
+			_, err := j.Create(ctx, "t/k", big('c'))
+			return err
+		}, journal.ErrRefused, 2},
+		{"a replace", func(ctx context.Context, j *Journal, tag string) error {
+			_, err := j.Replace(ctx, "t/k", []byte("small"), tag)
+			return err
+		}, nil, 1},
+		{"a delete, which tries again", func(ctx context.Context, j *Journal, _ string) error { return j.Delete(ctx, "t/k") }, nil, 0},
+	} {
+		j, _, bucket := open(t)
+		tag, err := j.Create(t.Context(), "t/k", big('b'))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		j.large = &muteOnce{Journal: bucket, cancel: cancel}
+		calls.Go(func() {
+			answered := make(chan error, 1)
+			go func() { answered <- c.do(ctx, j, tag) }()
+			select {
+			case err := <-answered:
+				if !errors.Is(err, c.want) {
+					t.Errorf("%s answered %v, want %v", c.name, err, c.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("%s is not back after 10 s", c.name)
+				return
+			}
+			if left := bodies(t, bucket); len(left) != c.after {
+				t.Errorf("%s left %v in the bucket, want %d bodies", c.name, left, c.after)
+			}
+		})
+	}
+	calls.Wait()
+}
+
 func TestADeleteItemThatFailsLeavesNoBodyOfTheItemsDeletedBesideIt(t *testing.T) {
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {

@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"go.kitva.io/kitva/internal/journals/awsclient"
@@ -33,7 +34,7 @@ type Journal struct {
 // New reads credentials and the region as the AWS SDK does, unless region is set; endpoint, when set, names an
 // S3-compatible store, which is reached by path style.
 func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error) {
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	cfg, err := awsclient.Load(ctx, region)
 	if err != nil {
 		return nil, err
 	}
@@ -46,8 +47,29 @@ func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error)
 		o.RetryMaxAttempts = 1
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+			return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("SessionTimeout", sessionTimeout), middleware.Before)
+		})
 	})
+	client = awss3.New(client.Options(), func(o *awss3.Options) { o.ExpressCredentials = sessions{o.ExpressCredentials} })
 	return &Journal{client: client, bucket: bucket}, nil
+}
+
+// sessions hides the type of the SDK's own provider of S3 Express's sessions, which the SDK would copy for each call:
+// each call in a session's last minute would then ask for the next one beside the others.
+type sessions struct {
+	awss3.ExpressCredentialsProvider
+}
+
+// sessionTimeout gives the request for a session 5 s of its own: the SDK sends it under the context of the call that
+// found the session ending, and goes on without its answer, so the call's end would cut it.
+func sessionTimeout(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+	if _, ok := in.Parameters.(*awss3.CreateSessionInput); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	return next.HandleInitialize(ctx, in)
 }
 
 func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }

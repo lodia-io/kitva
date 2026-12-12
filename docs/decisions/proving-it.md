@@ -350,6 +350,12 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | a04. HTTP/2 spoken to a store that offers it | `a04-http2-to-a-store-that-offers-it` | `TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle`, `TestAStoreThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle` |
 | a05. The DynamoDB journal's trims sent through the SDK's own client | `a05-the-trims-on-the-sdks-own-client` | `TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle` |
 | a06. A redirect followed | `a06-a-redirect-followed` | `TestNoRedirectIsFollowed` |
+| a07. A request for credentials without a deadline | `a07-a-request-for-credentials-without-a-deadline` | `TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain` |
+| a08. The sources of ECS and EKS Pod Identity on a client of their own | `a08-the-container-sources-on-a-client-of-their-own` | `TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain` |
+| a09. S3 Express's session asked for under the call that found it ending | `a09-a-session-asked-for-under-its-call` | `TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt` |
+| a10. S3 Express's session asked for without a deadline | `a10-a-session-asked-for-without-a-deadline` | `TestASessionThatIsNeverAnsweredIsAskedForAgain` |
+| a11. S3 Express's session asked for by each call of its last minute | `a11-a-session-asked-for-by-each-call` | `TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt` |
+| a12. A delete of a body that no item names without a deadline | `a12-a-delete-of-a-body-without-a-deadline` | `TestADeleteOfABodyOutlivesItsCallAndGivesUpOnABucketThatNeverAnswers` |
 
 - **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 37 breaks of TLS from files, `t1` to `t11`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r15`, and of `/metrics` and `/livez`, `m1` to `m11`, each fail a test under `-race`:
 
