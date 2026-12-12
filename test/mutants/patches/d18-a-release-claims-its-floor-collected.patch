@@ -1,0 +1,14 @@
+A release claims its floor collected: `Release` writes `collected` as the floor, so what a collection cut short left below it is never trimmed
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+index ceaa800..9eac8b9 100644
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -231,6 +231,7 @@ func (l *Ledger) Release(ctx context.Context) {
+ 	tag := l.lockTag
+ 	l.mu.Unlock()
+ 	last.Released = true
++	last.Collected = last.Floor
+ 	last.Seq++
+ 	if _, err := l.writeLock(ctx, last, tag); err != nil {
+ 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)

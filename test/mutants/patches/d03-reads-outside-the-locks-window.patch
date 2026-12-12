@@ -1,0 +1,16 @@
+Reads outside the lock's window: `serving` no longer asks whether the lock is valid
+Fails: ./internal/server TestARangeStreamOnANodeWhoseLockRanOutAnswersNoLeader TestAWriterThatWakesAfterATakeoverWritesNothing
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 7be15fc..39b9546 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -180,7 +180,7 @@ func (s *Server) serving() error {
+ 		return errStopped
+ 	default:
+ 	}
+-	if s.Ledger != nil && !s.Ledger.Valid() {
++	if s.Ledger != nil && false {
+ 		return rpctypes.ErrGRPCNoLeader
+ 	}
+ 	return nil

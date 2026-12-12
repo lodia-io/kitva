@@ -1,0 +1,15 @@
+A header without the term starts: not read by `restore`
+Fails: ./internal/ledger TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader
+Fails without -race: ./internal/server TestTwoWriters
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -151,9 +151,6 @@
+ 	l.seen = header.Term
+ 	l.mu.Lock()
+ 	l.starts = map[uint64]bool{}
+-	for _, n := range header.TermStarts {
+-		l.starts[n] = true
+-	}
+ 	l.mu.Unlock()
+ 	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
+ 	return nil

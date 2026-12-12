@@ -80,6 +80,9 @@ type Ledger struct {
 	validUntil time.Time
 	sinceCkptN int
 	sinceCkptB int
+	// passed is how many bytes of checkpoints and segments went through memory since it was last given back, with the
+	// checkpoint it was given back at.
+	passed int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
 	// want is the floor a collection asks the renewals for; renewed is closed and replaced at each renewal.

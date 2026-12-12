@@ -1,0 +1,16 @@
+A write of the lock that drops the floor: in a renewal
+Fails: ./internal/ledger TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+index ceaa800..054ab90 100644
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -134,7 +134,7 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
+ 	if r.data == nil {
+ 		l.mu.Lock()
+ 		next := proto.Clone(l.lock).(*kitvapb.Lock)
+-		next.Floor = max(next.Floor, l.want)
++		next.Floor = l.want
+ 		next.Collected = l.collected
+ 		tag := l.lockTag
+ 		l.mu.Unlock()

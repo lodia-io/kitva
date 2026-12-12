@@ -1,0 +1,17 @@
+No term segment: `Begin` appends no first segment for its term
+Fails: ./internal/ledger TestABranchReadsItsSourceOnlyThroughThrough TestABranchStandbyRestoresPastARefillInItsSource TestABranchTrimsNothingThroughThrough TestABranchWhoseRootReadFailsOnceIsStillABranch TestACallsCancellationEndsOnlyItsOwnWait TestACollectionCutShortGoesOnFromItsLastWholeBatch TestACollectionKeepsWhatACheckpointInFlightNeeds TestACollectionThatCannotReadAPinDeletesNothing TestALoadStopsAtAHoleBelowTheFloor TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestATermStartAtTheCheckpointsIndexIsKept TestATermStartLearnedByFollowingIsKept TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne TestEveryCallThatJoinsTheWaitingCollectionReturns TestEveryWriteOfTheLockCarriesTheFloor
+Fails: ./internal/server TestALivingNodeWarnsOfACallItsJournalFails
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 3ebec59..a2feab1 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -172,7 +172,7 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
+ 			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
+ 			return ErrFenced
+ 		}
+-		err = l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
++		err = nil
+ 		if err == nil {
+ 			l.mu.Lock()
+ 			l.starts[l.loaded.Load()] = true

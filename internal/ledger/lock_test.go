@@ -36,7 +36,7 @@ func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 		w.mu.Lock()
 		mine := w.lock.Floor
 		w.mu.Unlock()
-		inBucket := h.mem.lockOf("t/").Floor
+		inBucket := h.mem.LockOf("t/").Floor
 		t.Logf("the collection: %v; the floor the writer counts on %d, the bucket's %d; log %v", err, mine, inBucket, h.mem.Indexes("t/"))
 		select {
 		case <-w.Lost():
@@ -76,7 +76,7 @@ func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
 		h.must(c.Begin(h.ctx, &recorded{}))
 		c.Abandon()
 		h.must(held.land())
-		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.lockOf("t/"), h.mem.Indexes("t/"))
+		t.Logf("after B stopped in order and C was killed: the lock %v; log %v", h.mem.LockOf("t/"), h.mem.Indexes("t/"))
 
 		pass.open()
 		h.must(<-taken)
@@ -151,7 +151,7 @@ func TestAnEmptyTagFromATakeIsNotKnown(t *testing.T) {
 		h.must(<-h.acquire(s, state))
 		h.must(s.Begin(h.ctx, state))
 		time.Sleep(3 * s.Renew)
-		t.Logf("S took the lock after a take answered with an empty tag: %v; the lock %v", s.Valid(), h.mem.lockOf("t/"))
+		t.Logf("S took the lock after a take answered with an empty tag: %v; the lock %v", s.Valid(), h.mem.LockOf("t/"))
 		select {
 		case <-blanked.reached:
 		default:

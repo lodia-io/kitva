@@ -1,0 +1,34 @@
+A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq
+Fails: ./internal/ledger TestARenewalLostWhileTheFloorRisesKeepsTheFloor TestTheValidityCountsFromARenewalsFirstSend TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+index ceaa800..e90391e 100644
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -131,7 +131,7 @@ type renewal struct {
+ // answer is not known, an empty tag among them, which keeps it in r; a lock that is now another's fences the
+ // ledger.
+ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
+-	if r.data == nil {
++	if r.data == nil || true {
+ 		l.mu.Lock()
+ 		next := proto.Clone(l.lock).(*kitvapb.Lock)
+ 		next.Floor = max(next.Floor, l.want)
+@@ -160,7 +160,7 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
+ 		}
+ 		if err == nil {
+ 			written = &kitvapb.Lock{}
+-			if protojson.Unmarshal(data, written) != nil || !proto.Equal(written, r.lock) {
++			if protojson.Unmarshal(data, written) != nil || !(written.Holder == r.lock.Holder && written.Term == r.lock.Term && written.Seq == r.lock.Seq) {
+ 				l.fenced("the lock is " + written.Holder + "'s, term " + strconv.FormatUint(written.Term, 10))
+ 				return false, ErrFenced
+ 			}
+@@ -173,7 +173,7 @@ func (l *Ledger) renewOnce(ctx context.Context, r *renewal) (bool, error) {
+ 		return false, nil
+ 	}
+ 	l.mu.Lock()
+-	l.lock, l.lockTag, l.validUntil = written, newTag, r.first.Add(l.TTL-l.margin())
++	l.lock, l.lockTag, l.validUntil = r.lock, newTag, r.first.Add(l.TTL-l.margin())
+ 	close(l.renewed)
+ 	l.renewed = make(chan struct{})
+ 	l.mu.Unlock()

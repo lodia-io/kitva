@@ -170,6 +170,24 @@ func TestAWriterThatWakesAfterATakeoverWritesNothing(t *testing.T) {
 	}
 }
 
+func TestAnIdleWriterFencedByItsRenewalEnds(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	a.gate.freeze()
+	b := startNode(t, mem, "t/", nil)
+	b.waitServing(t)
+	a.gate.thaw()
+	select {
+	case err := <-a.done:
+		if !errors.Is(err, ledger.ErrFenced) {
+			t.Fatalf("the first node ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first node lives on")
+	}
+}
+
 func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)
@@ -178,7 +196,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.gate.mu.Lock()
-	a.gate.onCall = func(_ int, op, key string) {
+	a.gate.onCall = func(op, key string) {
 		if op == "append" {
 			a.gate.freeze()
 		}
@@ -516,7 +534,7 @@ func freezeAtFirst(n *testNode, op, key string) <-chan struct{} {
 	var once sync.Once
 	n.gate.mu.Lock()
 	defer n.gate.mu.Unlock()
-	n.gate.onCall = func(_ int, o, k string) {
+	n.gate.onCall = func(o, k string) {
 		if o == op && strings.HasPrefix(k, key) {
 			once.Do(func() {
 				n.gate.freeze()
@@ -681,92 +699,6 @@ func TestANodeThatEndsOtherwiseThanByAStopReturnsAnError(t *testing.T) {
 	}
 }
 
-func TestAKillAtEveryBucketCall(t *testing.T) {
-	ttl, renew := testTTL, testRenew
-	testTTL, testRenew = time.Duration(testScale)*240*time.Millisecond, time.Duration(testScale)*40*time.Millisecond
-	defer func() { testTTL, testRenew = ttl, renew }()
-	small := func(c *Config) { c.CheckpointSegments = 4 }
-
-	for at := 1; ; at++ {
-		mem := testBucket(t)
-		a := newNode(t, mem, "t/", small)
-		a.gate.calls = 0
-		a.gate.onCall = func(n int, _, _ string) {
-			if n == at {
-				a.Kill()
-			}
-		}
-		a.serve(t)
-
-		acked, rev, dead := 0, int64(0), false
-		deadline := time.Now().Add(5 * time.Second)
-		for !a.Serving() && time.Now().Before(deadline) {
-			select {
-			case <-a.kill:
-				dead = true
-			default:
-				time.Sleep(time.Millisecond)
-				continue
-			}
-			break
-		}
-		for i := 1; i <= 12 && !dead; i++ {
-			next, err := bump(t.Context(), a.client, rev, i)
-			if err != nil {
-				dead = true
-				break
-			}
-			acked, rev = i, next
-		}
-		for !dead && a.Checkpoint(short(t)) != nil {
-			select {
-			case <-a.kill:
-				dead = true
-			case <-time.After(10 * time.Millisecond):
-			}
-		}
-		select {
-		case <-a.kill:
-			dead = true
-		default:
-		}
-		if !dead {
-			t.Logf("the first node made %d bucket calls for the whole run", at-1)
-			return
-		}
-		select {
-		case err := <-a.done:
-			t.Logf("call %d: the killed node ended with %v", at, err)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("call %d: the killed node does not end", at)
-		}
-
-		b := startNode(t, mem, "t/", small)
-		b.waitServing(t)
-		n, now := counter(t, b.client)
-		if n != acked && n != acked+1 {
-			t.Fatalf("call %d: %d writes were acknowledged and the next node has %d", at, acked, n)
-		}
-		if n == acked && acked > 0 && now != rev {
-			t.Fatalf("call %d: the counter's revision is %d, acknowledged at %d", at, now, rev)
-		}
-		for i := n + 1; i <= n+6; i++ {
-			var err error
-			if now, err = bump(t.Context(), b.client, now, i); err != nil {
-				t.Fatalf("call %d: write %d on the next node: %v", at, i, err)
-			}
-		}
-		b.stopInOrder(t)
-
-		c := startNode(t, mem, "t/", small)
-		c.waitServing(t)
-		if m, _ := counter(t, c.client); m != n+6 {
-			t.Fatalf("call %d: a third node has %d, want %d", at, m, n+6)
-		}
-		c.stopInOrder(t)
-	}
-}
-
 func TestACheckpointBoundsTheLog(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 10 })
@@ -820,7 +752,7 @@ func TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection(t *testing.T) 
 		close(renewals)
 	})
 	a := newNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 1 })
-	a.gate.onCall = func(_ int, op, key string) {
+	a.gate.onCall = func(op, key string) {
 		if op == "replace" && key == "t/lock" && holding.Load() {
 			<-renewals
 		}
@@ -1116,7 +1048,7 @@ func TestANodeWhoseFirstLoadMeetsAGapServes(t *testing.T) {
 	checkpoint()
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	held := &gate{Journal: mem, onCall: func(_ int, op, key string) {
+	held := &gate{Journal: mem, onCall: func(op, key string) {
 		if op == "read" && strings.HasPrefix(key, "t/log/") {
 			once.Do(func() {
 				close(reached)
@@ -1169,7 +1101,7 @@ func TestANodeWhoseFirstLoadLosesItsCheckpointServes(t *testing.T) {
 	}
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	held := &gate{Journal: mem, onCall: func(_ int, op, key string) {
+	held := &gate{Journal: mem, onCall: func(op, key string) {
 		if op == "get" && strings.HasPrefix(key, "t/checkpoint/") {
 			once.Do(func() {
 				close(reached)

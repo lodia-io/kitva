@@ -1,0 +1,14 @@
+`Begin`'s check removed
+Fails: ./internal/ledger TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins
+Fails without -race: ./internal/server TestTwoWriters
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -172,7 +172,7 @@
+ 		l.mu.Lock()
+ 		floor := l.lock.Floor
+ 		l.mu.Unlock()
+-		if from < floor {
++		if from < floor && false {
+ 			l.again = true
+ 			l.Log.InfoContext(ctx, "the lock's floor is past where this writer read from; it restores before its term starts", "floor", floor, "from", from)
+ 			continue

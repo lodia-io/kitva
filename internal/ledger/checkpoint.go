@@ -18,6 +18,23 @@ import (
 	"go.kitva.io/kitva/journal"
 )
 
+// giveBack counts size, the bytes of a checkpoint just read or written, and returns free memory to the system once 1 MiB
+// of checkpoints and segments went through memory since it last did. The count starts anew from size, since the state as
+// of this checkpoint may be gone by the next; what a later compaction drops is not counted, and Go returns it by itself
+// within minutes. FreeOSMemory collects the whole heap, too much for less.
+func (l *Ledger) giveBack(size int) {
+	l.mu.Lock()
+	l.passed += size
+	due := l.passed >= 1<<20
+	if due {
+		l.passed = size
+	}
+	l.mu.Unlock()
+	if due {
+		debug.FreeOSMemory()
+	}
+}
+
 // SinceCheckpoint returns how many segments and bytes of log a start would replay now.
 func (l *Ledger) SinceCheckpoint() (segments, size int) {
 	l.mu.Lock()
@@ -61,7 +78,7 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 	l.mu.Unlock()
 	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
 	buf = bytes.Buffer{}
-	debug.FreeOSMemory()
+	l.giveBack(need)
 	return nil
 }
 

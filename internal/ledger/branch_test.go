@@ -46,7 +46,7 @@ func TestABranchStandbyRestoresPastARefillInItsSource(t *testing.T) {
 		h.must(b.Append(h.ctx, txn(5)))
 		h.checkpoint(b, b.Loaded(), 5)
 		h.must(held.land())
-		t.Logf("root %v; the source's log %v; the branch's lock %v", root, h.mem.Indexes("t/"), h.mem.lockOf("x/"))
+		t.Logf("root %v; the source's log %v; the branch's lock %v", root, h.mem.Indexes("t/"), h.mem.LockOf("x/"))
 		pass.open()
 		h.must(<-first)
 		x1.Release(h.ctx)
@@ -82,7 +82,7 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		var err error
 		if rightAfterThePins {
 			listings := 0
-			h.mem.onLanded(func(c mem.Call) {
+			h.mem.OnLanded(func(c mem.Call) {
 				if c.Op == "list" && c.Keys[0] == "t/pins/" {
 					if listings++; listings == 2 {
 						pin.open()
@@ -93,13 +93,13 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		}
 		h.checkpoint(a, 3, 3)
 		h.checkpoint(a, 4, 4)
-		h.mem.onLanded(nil)
+		h.mem.OnLanded(nil)
 		if !rightAfterThePins {
 			pin.open()
 			err = <-forked
 		}
 		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
-		t.Logf("Fork through 5 at checkpoint 2: %v; x/root: %v; the source's floor %d; the source %v", err, rootErr, h.mem.lockOf("t/").Floor, h.list("t/"))
+		t.Logf("Fork through 5 at checkpoint 2: %v; x/root: %v; the source's floor %d; the source %v", err, rootErr, h.mem.LockOf("t/").Floor, h.list("t/"))
 		if err == nil {
 			x, _ := h.openAt("x/")
 			state := &recorded{}
@@ -109,7 +109,7 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		}
 
 		var trimmed []uint64
-		h.mem.onLanded(func(c mem.Call) {
+		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "trim" {
 				trimmed = append(trimmed, c.Indexes...)
 			}
@@ -254,7 +254,7 @@ func TestABranchKeepsItsPinUntilItHasACheckpoint(t *testing.T) {
 		h.checkpoint(a, a.Loaded(), 3)
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, a.Loaded(), 4)
-		t.Logf("root %v; the branch collected with no checkpoint of its own, then the source twice: pins %v, the source %v, the branch's lock %v", root, h.list("t/pins/"), h.list("t/"), h.mem.lockOf("x/"))
+		t.Logf("root %v; the branch collected with no checkpoint of its own, then the source twice: pins %v, the source %v, the branch's lock %v", root, h.list("t/pins/"), h.list("t/"), h.mem.LockOf("x/"))
 
 		y, _ := h.openAt("x/")
 		state := &recorded{}
@@ -325,7 +325,7 @@ func TestABranchTrimsNothingThroughThrough(t *testing.T) {
 		h.must(x.Acquire(h.ctx, func() {}))
 		h.must(x.Begin(h.ctx, &recorded{}))
 		var trimmed []uint64
-		h.mem.onLanded(func(c mem.Call) {
+		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "trim" && c.Log == "x/" {
 				trimmed = append(trimmed, c.Indexes...)
 			}
@@ -373,16 +373,14 @@ func TestABranchWhoseSourceLacksAnIndexThroughThroughDoesNotServe(t *testing.T) 
 		root, err := Fork(h.ctx, h.mem, "t/", "x/")
 		h.must(err)
 		h.must(h.mem.Trim(h.ctx, "t/", 3))
-		h.mem.mu.Lock()
-		h.mem.broken = slices.DeleteFunc(h.mem.broken, func(b string) bool { return strings.HasPrefix(b, key("t/", "log", 3)+" trimmed") })
-		h.mem.mu.Unlock()
+		h.mem.Excuse(key("t/", "log", 3) + " trimmed")
 
 		x, _ := h.openAt("x/")
 		state := &recorded{}
 		loaded := x.Load(h.ctx, state)
 		h.must(x.Acquire(h.ctx, func() {}))
 		begun := x.Begin(h.ctx, state)
-		t.Logf("root %v; the source's log %v; the branch's floor %d; Load: %v; Begin: %v; the branch at %d: %s", root, h.mem.Indexes("t/"), h.mem.lockOf("x/").Floor, loaded, begun, x.Loaded(), state)
+		t.Logf("root %v; the source's log %v; the branch's floor %d; Load: %v; Begin: %v; the branch at %d: %s", root, h.mem.Indexes("t/"), h.mem.LockOf("x/").Floor, loaded, begun, x.Loaded(), state)
 		if loaded == nil || begun == nil {
 			t.Errorf("the branch's node goes on though its source lacks index 3, at or below through %d: Load %v, Begin %v", root.Through, loaded, begun)
 		}

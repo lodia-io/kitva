@@ -2,6 +2,8 @@ package ledger
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -212,7 +214,7 @@ func TestAStandbyWhoseNextIndexWasCollectedRestores(t *testing.T) {
 		h.checkpoint(a, 5, 5)
 		h.must(a.Append(h.ctx, txn(6)))
 		h.checkpoint(a, 6, 6)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		a.Release(h.ctx)
 		pass.open()
 		h.must(<-taken)
@@ -252,7 +254,7 @@ func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 		h.checkpoint(b, 4, 3)
 		h.must(b.Append(h.ctx, txn(4)))
 		h.checkpoint(b, 5, 4)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
 		h.must(<-taken)
@@ -284,7 +286,7 @@ func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
 		h.checkpoint(b, 4, 3)
 		h.must(b.Append(h.ctx, txn(4)))
 		h.checkpoint(b, 5, 4)
-		floor := h.mem.lockOf("t/").Floor
+		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
 		h.must(<-taken)
@@ -346,7 +348,7 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, 4, 4)
 		x2.Release(h.ctx)
-		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.lockOf("x/"), h.mem.Indexes("t/"))
+		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
 
 		take.open()
 		h.must(<-taken)
@@ -380,9 +382,38 @@ func TestALoadStopsAtAHoleBelowTheFloor(t *testing.T) {
 		h.must(w2.Append(h.ctx, txn(4)))
 		h.checkpoint(w2, 5, 4)
 		h.must(s.Load(h.ctx, state))
-		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.lockOf("t/").Floor, s.Loaded(), state)
+		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor, s.Loaded(), state)
 		if s.Loaded() != 3 || state.has(4) {
 			t.Errorf("S read past the hole at 4: at %d, %s", s.Loaded(), state)
+		}
+	})
+}
+
+func TestALoadStopsAtASegmentAppendedAfterItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 4; rev++ {
+			h.must(a.Append(h.ctx, txn(rev)))
+		}
+
+		b, bw := h.open()
+		state := &recorded{}
+		later := bw.on("read", key("t/", "log", 6), hold)
+		loaded := make(chan error, 1)
+		go func() { loaded <- b.Load(h.ctx, state) }()
+		<-later.reached
+		synctest.Wait()
+		h.must(a.Append(h.ctx, txn(5)))
+		h.must(a.Append(h.ctx, txn(6)))
+		later.open()
+		h.must(<-loaded)
+		h.must(b.Load(h.ctx, state))
+		if want := []int64{2, 3, 4, 5, 6}; !slices.Equal(state.replayed, want) {
+			t.Errorf("B replayed %v, want %v", state.replayed, want)
 		}
 	})
 }
@@ -470,6 +501,57 @@ func TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn(t *testing.T) {
 		t.Logf("W's append at 2, its answer lost after it landed: %v; fenced %v; W at %d; the log %v", err, fenced, w.Loaded(), h.mem.Indexes("t/"))
 		if err != nil || fenced || w.Loaded() != 2 {
 			t.Errorf("W took its own segment at 2 for another writer's: Append %v, fenced %v, at %d", err, fenced, w.Loaded())
+		}
+	})
+}
+
+func TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		a.Abandon()
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+
+		aw.on("read", key("t/", "log", 2), fail)
+		if err := a.Append(h.ctx, txn(2)); !errors.Is(err, ErrFenced) {
+			t.Errorf("A's append at the index of B's term start returned %v, want ErrFenced", err)
+		}
+	})
+}
+
+func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+		h.must(b.Append(h.ctx, txn(2)))
+		before := h.mem.Indexes("t/")
+
+		err := a.Begin(h.ctx, &recorded{})
+		after := h.mem.Indexes("t/")
+		t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
+		if !errors.Is(err, ErrFenced) {
+			t.Errorf("A's Begin returned %v, want ErrFenced", err)
+		}
+		if !slices.Equal(after, before) {
+			t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
+		}
+		if err := b.Append(h.ctx, txn(3)); err != nil {
+			t.Errorf("B's next append: %v", err)
+		}
+		select {
+		case <-b.Lost():
+			t.Errorf("B was fenced by a writer that was replaced before it began")
+		default:
 		}
 	})
 }

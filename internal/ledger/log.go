@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -89,6 +88,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 			}
 			l.sinceCkptN++
 			l.sinceCkptB += sizes[i]
+			l.passed += sizes[i]
 		}
 	}
 }
@@ -134,7 +134,7 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		}
 	}
 	state.Restore(header, kvs)
-	debug.FreeOSMemory()
+	l.giveBack(len(data))
 	l.loaded.Store(header.LogIndex)
 	l.seen = header.Term
 	l.mu.Lock()
@@ -236,6 +236,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			l.mu.Lock()
 			l.sinceCkptN++
 			l.sinceCkptB += len(data)
+			l.passed += len(data)
 			l.mu.Unlock()
 			return nil
 		}

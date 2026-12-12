@@ -1,0 +1,51 @@
+An answer before the upload: a batch's proposals are answered before its append, and a failure of the append answers no one again
+Fails: ./internal/server TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure TestAWriteInFlightAtATakeoverIsNotAcknowledged TestAWriterThatWakesAfterATakeoverWritesNothing
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 7be15fc..f0accb0 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -264,6 +264,11 @@ func (s *Server) Run(ctx context.Context) error {
+ 		if err := s.commit(ctx, batch); err != nil {
+ 			if ledger.Canceled(ctx, err) {
+ 				for _, p := range batch {
++					select {
++					case <-p.done:
++						continue
++					default:
++					}
+ 					p.err = errStopped
+ 					close(p.done)
+ 				}
+@@ -287,6 +292,9 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+ 	}
+ 	last := s.kv.Rev()
+ 	s.mu.Unlock()
++	for _, p := range batch {
++		close(p.done)
++	}
+ 	if len(records) > 0 && s.Ledger != nil {
+ 		if err := s.Ledger.Append(ctx, records); err != nil {
+ 			return err
+@@ -308,9 +316,6 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+ 		s.compacting = 0
+ 	}
+ 	s.mu.Unlock()
+-	for _, p := range batch {
+-		close(p.done)
+-	}
+ 	return nil
+ }
+ 
+@@ -318,6 +323,11 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+ func (s *Server) fail(batch []*proposal) {
+ 	s.dead.Store(true)
+ 	for _, p := range batch {
++		select {
++		case <-p.done:
++			continue
++		default:
++		}
+ 		p.err = errSuperseded
+ 		close(p.done)
+ 	}

@@ -1,0 +1,24 @@
+---
+paths:
+  - "internal/sim/**"
+  - "internal/server/twowriters_test.go"
+---
+
+# The simulation
+
+What the simulation runs, its bound and its checks are in [docs/decisions/proving-it.md](../../docs/decisions/proving-it.md); a change to what it runs or checks changes that file in the same commit.
+
+- The scheduler lets calls through in the fixed order (process slot, instance, operation, key, then arrival within the process), never in the order they arrive, so a schedule runs the same twice; `KITVA_SIM_TWICE=1` checks it.
+- Every call of a process goes through its gate but the probe's own, under `<prefix>probe/`; a call the scenario makes around the gate is a step no schedule can depart at.
+- A client or a reader of the scenario reaches a server only while its node's gRPC server is up, `n.serving`, as a client of Kitva does; the readers ask nothing else first, so the server alone decides whether its lock still lets it answer.
+- Timers due at one instant fire in a random order in a bubble: what the scenario does to a process otherwise than through a journal call, a stop or the end of the workload or of the run, comes at an instant no other timer falls on, as `simApart` and `simHealPace` make it; after a change to the scenario's timers `KITVA_SIM_TWICE=1 KITVA_SIM_DEPTH=2 KITVA_SIM_ALL=1` shows no pair differing.
+- What must hold while a process serves is checked at every turn of the scheduler through `Run.Observe`, and no hook for it goes into production code.
+- The bound after the heal counts from `Run.Heal` and covers what is in flight then, and the hand over's counts from the stop; a check of what the heal left runs right after the first write that follows it, since later checkpoints and collections hide it, and again at the end.
+- The default schedule's shape is checked at the heal, before the hand over adds a stop in order and a takeover of its own.
+- A call or a return in the history is `w.now()`, the bubble's time with a count below it: by the time alone porcupine takes the operations of one instant as concurrent, and passes an answer followed at once by a stale read.
+- A panic prints its schedule beside the goroutine in the traceback, as `{schedule: "16:fail,28:nth=3"}`, and not the trace: `KITVA_SIM_SCHEDULE` takes it as it stands.
+- The shared journal's checks are one set, `sim.Shared`, which the ledger's tests and the simulation both use; a rule checked on every call is added there.
+- A new kind of departure comes with a test in `internal/sim` that makes it at a named step and checks its outcome, and the hand counts of the tests of the search change with it; a check of the harness comes with a test that fails without it, `Explore`'s own in a child process.
+- The search keeps runs and never their children, so its memory does not grow with the schedules of the last depth.
+- The scenario runs on the memory journal whatever `KITVA_TEST_JOURNAL` says, and its checks run after the heal on every schedule; none is skipped to fit the time.
+- A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` before it goes in, and move the floors of `TestTwoWriters` with it, round figures below what the search counts.

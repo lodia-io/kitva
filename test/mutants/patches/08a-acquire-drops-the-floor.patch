@@ -1,0 +1,16 @@
+A write of the lock that drops the floor: in `Acquire`
+Fails: ./internal/ledger TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+index ceaa800..3479090 100644
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -83,7 +83,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
+ 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
+ 		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
+ 			sent := time.Now()
+-			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
++			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected}
+ 			newTag, err := l.writeLock(ctx, mine, tag)
+ 			if err == nil && newTag == "" {
+ 				err = errEmptyTag

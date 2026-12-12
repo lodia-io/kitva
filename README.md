@@ -44,6 +44,10 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 56,952 of them, in 16 s on a Mac with 16 cores and 63 s at two of them: a departure delays, fails or reorders a journal call, loses its answer, answers an error while the call is still in flight, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 9.2 million schedules, about an hour on all 16 cores, and peaks at about 19 GB of memory, most of it 1.5 KB a schedule that Go's runtime never frees ([proving it](docs/decisions/proving-it.md)).
+
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
 ```sh
@@ -56,13 +60,14 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`: `make robustness` sets it to `work/robustness` unless you do, and `go test` run directly leaves it unset, so the report is under the system's temporary directory.
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
-`make storage`, `make robustness`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about a minute and a half on a Mac with 16 cores.
+`make storage`, `make robustness`, `make simulation`, `make mutants`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
-CI runs the storage tests and the robustness harness's own tests on every pull request.
-The robustness and conformance workflows run on demand and on a pull request that changes them or the Makefile, and every night once the repository is public.
+CI runs the simulation, the storage tests and the robustness harness's own tests on every pull request.
+The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night once the repository is public.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
@@ -173,6 +178,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `internal/mvcc` | the state in memory |
 | `internal/ledger` | the lock, the log, checkpoints and branches in the journal |
 | `internal/server` | etcd's services, the committer, the watch streams; the tests |
+| `internal/sim` | the harness of the simulation: it holds every journal call of a process and searches the schedules |
 | `internal/journals` | the URLs of journals and how they are opened; `s3`, `dynamodb`, `file` and `mem` are the journals built in |
 | `journal` | the contract every journal keeps; `journaltest` is its conformance kit, `remote` carries a journal over a Unix socket and `journalpb` is the generated code of `kitva.journal.v1` |
 | `examples/journal-sqlite` | an example provider, a journal in one SQLite file served on a socket, in a Go module of its own |
@@ -182,6 +188,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
 | `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
 | `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
+| `test/mutants` | the patches that break the ledger and the server one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing

@@ -1,0 +1,19 @@
+A write tried again after half a minute: `Append` waits 30 s between two tries once its writer has begun, while the lock is renewed
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 61b2912..e04dd4e 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -219,7 +219,11 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
+ 	}
+ 	n := l.loaded.Load() + 1
+ 	k := key(l.Prefix, "log", n)
+-	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
++	first := 20 * time.Millisecond
++	if l.done != nil {
++		first = 30 * time.Second
++	}
++	for wait := first; ; wait = min(2*wait, max(first, time.Second)) {
+ 		err := l.Journal.Append(ctx, l.Prefix, n, data)
+ 		if errors.Is(err, journal.ErrRefused) {
+ 			var got []byte

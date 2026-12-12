@@ -1,0 +1,15 @@
+No term start noted by `Begin`
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestABranchTrimsNothingThroughThrough TestACollectionCutShortGoesOnFromItsLastWholeBatch TestALoadStopsAtAHoleBelowTheFloor TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader
+Fails without -race: ./internal/server TestTwoWriters
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -186,9 +186,6 @@
+ 		}
+ 		err = l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
+ 		if err == nil {
+-			l.mu.Lock()
+-			l.starts[l.loaded.Load()] = true
+-			l.mu.Unlock()
+ 			break
+ 		}
+ 		if !errors.Is(err, errTaken) {

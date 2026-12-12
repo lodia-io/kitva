@@ -32,7 +32,7 @@ func holdAppends(t *testing.T, n *testNode) *held {
 	h := &held{reached: make(chan struct{}), release: make(chan struct{}), done: make(chan struct{})}
 	t.Cleanup(func() { close(h.done) })
 	n.gate.mu.Lock()
-	n.gate.onCall = func(_ int, op, key string) {
+	n.gate.onCall = func(op, key string) {
 		if op != "append" || !strings.HasPrefix(key, "t/log/") || !h.armed.Load() {
 			return
 		}
@@ -164,7 +164,7 @@ func checkpointNow(t *testing.T, n *testNode) {
 
 func TestACompactionAheadOfWhatIsVisibleHidesNoKey(t *testing.T) {
 	n := newNode(t, testBucket(t), "t/", nil)
-	n.gate.onCall = func(_ int, op, _ string) {
+	n.gate.onCall = func(op, _ string) {
 		if op == "append" {
 			time.Sleep(time.Millisecond)
 		}
