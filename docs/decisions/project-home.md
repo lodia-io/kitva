@@ -1,15 +1,14 @@
 # Kitva is an Apache-2.0 project with the Go module go.kitva.io/kitva
 
-Decided 2026-12-07.
+Decided 2026-12-07, changed 2026-12-12.
 Built; `go.mod`, `LICENSE` and `CONTRIBUTING.md` hold it.
 
 ## Decision
 
 - **Name:** Kitva.
-- **Home:** `github.com/lodia-io/kitva`, private until it has a README with numbers and a demo.
-  Going public is the maintainer's call.
-- **Go module:** `go.kitva.io/kitva`, a path of the project's own domain, so it stays when the repository moves; `go.kitva.io` is to serve the `go-import` page that points it at the repository once `kitva.io` is registered ([remote import paths](https://pkg.go.dev/cmd/go#hdr-Remote_import_paths)).
-  Nothing needs it to resolve while the repository is private.
+- **Home:** `github.com/lodia-io/kitva`, public since 2026-12-12.
+- **Go module:** `go.kitva.io/kitva`, a path of the project's own domain, so it stays when the repository moves.
+  It does not resolve before the first release: build Kitva from a clone.
 - **License:** Apache License 2.0.
   Contributions are accepted under the Developer Certificate of Origin: every commit is signed off, and signed.
 - **A history that starts from a tree:** the first commit is a tree taken from a draft whose history tracked build output and the results of lab runs, so that history is not carried.
