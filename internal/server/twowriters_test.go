@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -34,17 +35,20 @@ const (
 	simPace        = 30 * time.Millisecond
 	simPoll        = 20 * time.Millisecond
 	simRestart     = 150 * time.Millisecond
-	simWorkload    = 3 * time.Second
+	simApart       = 100 * time.Microsecond
+	simWorkload    = 3*time.Second + simApart/2
 	simHeal        = 2 * time.Second
+	simHealPace    = simPace + 7*time.Microsecond
 	simUnanswered  = math.MaxInt64 / 2
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Steps: 70, Schedules: []int{1, 250, 50_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
 	w := newWorld(r)
+	r.Observe(w.checkServing)
 	for _, s := range w.slots {
 		go w.supervise(s)
 	}
@@ -64,20 +68,17 @@ func twoWriters(r *sim.Run) {
 	w.mu.Lock()
 	w.over = true
 	w.mu.Unlock()
-	r.Heal()
-	w.clients.Wait()
-	healed := w.heal()
+	w.heal()
 	w.end()
+	<-w.recovered
 	w.readers.Wait()
-	if !healed {
-		r.Errorf("no process served a write and a read within %v of the heal", simHeal)
-	}
 	for _, b := range w.store.Broken() {
 		r.Errorf("the shared journal's check: %s", b)
 	}
 	w.checkStart()
+	w.checkStored()
+	w.checkWritten()
 	w.checkHistory()
-	w.checkCheckpoints()
 	if r.Default() {
 		w.checkShape()
 	}
@@ -94,8 +95,7 @@ type world struct {
 
 	mu       sync.Mutex
 	over     bool
-	halved   bool
-	done     bool
+	ended    bool
 	acked    int
 	value    int
 	last     [2]int64
@@ -103,6 +103,9 @@ type world struct {
 	unknown  map[int]bool
 	history  []porcupine.Operation
 	finished chan struct{}
+
+	lacks     string
+	recovered chan struct{}
 }
 
 func newWorld(r *sim.Run) *world {
@@ -110,12 +113,15 @@ func newWorld(r *sim.Run) *world {
 	return &world{
 		r:        r,
 		store:    store,
-		log:      &record{Journal: store, store: store, first: map[uint64][]byte{}},
+		log:      &record{Journal: store, store: store, first: map[uint64]*kitvapb.Segment{}, late: map[string]bool{}},
 		slots:    []*slot{{name: "A", done: make(chan struct{})}, {name: "B", done: make(chan struct{})}},
 		began:    time.Now(),
 		ackedAt:  map[int]int64{},
 		unknown:  map[int]bool{},
 		finished: make(chan struct{}),
+
+		lacks:     "a write in flight at the heal has no answer",
+		recovered: make(chan struct{}),
 	}
 }
 
@@ -138,6 +144,9 @@ type instance struct {
 	mu     sync.Mutex
 	node   *Node
 	killed bool
+	want   *view
+	events int
+	wrong  bool
 }
 
 func (in *instance) kill() {
@@ -155,36 +164,28 @@ func (in *instance) stopInOrder() {
 	in.stop()
 }
 
-func (s *slot) serving() (*instance, *Node) {
+func (s *slot) up() (*instance, *Node) {
 	s.mu.Lock()
 	in := s.current
 	s.mu.Unlock()
 	if in == nil {
 		return nil, nil
-	}
-	in.mu.Lock()
-	n := in.node
-	in.mu.Unlock()
-	if n == nil || !n.Serving() {
-		return nil, nil
-	}
-	return in, n
-}
-
-func (s *slot) node() *Node {
-	s.mu.Lock()
-	in := s.current
-	s.mu.Unlock()
-	if in == nil {
-		return nil
 	}
 	in.mu.Lock()
 	n := in.node
 	in.mu.Unlock()
 	if n == nil || !n.serving.Load() {
-		return nil
+		return nil, nil
 	}
-	return n
+	return in, n
+}
+
+func (s *slot) serving() (*instance, *Node) {
+	in, n := s.up()
+	if n == nil || !n.Serving() {
+		return nil, nil
+	}
+	return in, n
 }
 
 type quietListener struct {
@@ -241,6 +242,11 @@ func (w *world) start(s *slot) bool {
 	go w.watch(in.p.Name(), led, ended)
 	err = n.Serve(serveCtx, &quietListener{closed: make(chan struct{})})
 	close(ended)
+	select {
+	case <-n.stopped:
+		w.checkView(in, n)
+	default:
+	}
 	w.r.Logf("%s ended: %v", in.p.Name(), err)
 	return true
 }
@@ -290,23 +296,21 @@ func (w *world) client(id int, s *slot) {
 			time.Sleep(simPoll)
 			continue
 		}
-		v, rev, ok := w.read(id, n)
-		if !ok || !w.cas(id, n, v, rev) {
+		acked := 0
+		if v, rev, ok := w.read(id, n); ok {
+			acked = w.cas(id, n, v, rev)
+		}
+		if acked == 0 {
 			time.Sleep(simPoll)
 			continue
 		}
 		time.Sleep(simPace)
-		w.mu.Lock()
-		half := !w.halved && w.acked >= simWrites/2
-		w.halved = w.halved || half
-		done := !w.done && w.acked >= simWrites
-		w.done = w.done || done
-		w.mu.Unlock()
-		if half {
-			w.r.Logf("%s is stopped in order after %d writes", in.p.Name(), simWrites/2)
+		switch acked {
+		case simWrites / 2:
+			time.Sleep(simApart)
+			w.r.Logf("%s is stopped in order after %d writes", in.p.Name(), acked)
 			in.stopInOrder()
-		}
-		if done {
+		case simWrites:
 			close(w.finished)
 		}
 	}
@@ -315,7 +319,7 @@ func (w *world) client(id int, s *slot) {
 func (w *world) reader(id int, s *slot) {
 	defer w.readers.Done()
 	for {
-		if n := s.node(); n != nil {
+		if _, n := s.up(); n != nil {
 			w.read(id, n)
 		}
 		select {
@@ -344,7 +348,7 @@ func (w *world) read(id int, n *Node) (int, int64, bool) {
 	return value, rev, true
 }
 
-func (w *world) cas(id int, n *Node, old int, rev int64) bool {
+func (w *world) cas(id int, n *Node, old int, rev int64) int {
 	w.mu.Lock()
 	w.value++
 	value := w.value
@@ -360,6 +364,7 @@ func (w *world) cas(id int, n *Node, old int, rev int64) bool {
 	ret := w.now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	acked := 0
 	op := porcupine.Operation{ClientId: id, Input: in, Call: call, Output: regOut{ok: err == nil && got.Succeeded}, Return: ret}
 	switch {
 	case err != nil:
@@ -371,31 +376,81 @@ func (w *world) cas(id int, n *Node, old int, rev int64) bool {
 			w.last = [2]int64{int64(value), got.Header.Revision}
 		}
 		w.acked++
+		acked = w.acked
 	}
 	w.history = append(w.history, op)
-	return err == nil && got.Succeeded
+	return acked
 }
 
-func (w *world) heal() bool {
-	deadline := time.Now().Add(simHeal)
-	for time.Now().Before(deadline) {
-		for _, s := range w.slots {
-			_, n := s.serving()
-			if n == nil {
-				continue
-			}
-			if v, rev, ok := w.read(len(w.slots), n); ok && w.cas(len(w.slots), n, v, rev) {
-				if _, _, ok := w.read(len(w.slots), n); ok {
-					return true
-				}
+func (w *world) heal() {
+	var end uint64
+	if held := w.store.Indexes("t/"); len(held) > 0 {
+		end = held[len(held)-1]
+	}
+	bound := time.NewTimer(simHeal)
+	defer bound.Stop()
+	w.r.Heal()
+	go w.recover(end)
+	select {
+	case <-w.recovered:
+	case <-bound.C:
+		w.mu.Lock()
+		w.r.Errorf("%v after the heal %s", simHeal, w.lacks)
+		w.mu.Unlock()
+	}
+}
+
+func (w *world) recover(end uint64) {
+	defer close(w.recovered)
+	w.clients.Wait()
+	w.lack("no process has served a write and a read")
+	served := false
+	for {
+		if w.serve() && !served {
+			served = true
+			w.checkStart()
+			w.checkStored()
+			w.lack(fmt.Sprintf("no collection has trimmed the log above segment %d, where it ended at the heal", end))
+		}
+		time.Sleep(simHealPace)
+		w.mu.Lock()
+		ended := w.ended
+		w.mu.Unlock()
+		w.log.mu.Lock()
+		trimmed := w.log.trimmed
+		w.log.mu.Unlock()
+		if ended || served && trimmed > end {
+			return
+		}
+	}
+}
+
+func (w *world) lack(what string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.lacks = what
+}
+
+func (w *world) serve() bool {
+	id := len(w.slots)
+	for _, s := range w.slots {
+		_, n := s.serving()
+		if n == nil {
+			continue
+		}
+		if v, rev, ok := w.read(id, n); ok && w.cas(id, n, v, rev) > 0 {
+			if _, _, ok := w.read(id, n); ok {
+				return true
 			}
 		}
-		time.Sleep(simPoll)
 	}
 	return false
 }
 
 func (w *world) end() {
+	w.mu.Lock()
+	w.ended = true
+	w.mu.Unlock()
 	for _, s := range w.slots {
 		s.mu.Lock()
 		s.ended = true
@@ -483,6 +538,71 @@ func (w *world) checkHistory() {
 	}
 }
 
+func (w *world) checkServing() {
+	for _, s := range w.slots {
+		if in, n := s.up(); n != nil {
+			w.checkView(in, n)
+		}
+	}
+}
+
+func (w *world) checkView(in *instance, n *Node) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.wrong {
+		return
+	}
+	if in.want == nil {
+		in.want = emptyView()
+	}
+	index := n.Ledger.Loaded()
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if index > 0 && index == in.want.index && n.visible == in.want.s.visible && len(n.history) == in.events {
+		return
+	}
+	problem := ""
+	for problem == "" && in.want.index < index {
+		if seg := w.log.written(in.want.index + 1); seg != nil {
+			in.want.replay(in.want.index+1, seg)
+		} else {
+			problem = fmt.Sprintf("segment %d was never written", in.want.index+1)
+		}
+	}
+	if problem == "" {
+		problem = stateDiffers(n.Server, in.want.s)
+	}
+	for ; problem == "" && in.events < len(n.history); in.events++ {
+		problem = entryDiffers(n.history[in.events], in.want.s.history)
+	}
+	if problem != "" {
+		in.wrong = true
+		w.r.Errorf("%s serves from segment %d what the log's first-written segments up to it do not give: %s", in.p.Name(), index, problem)
+	}
+}
+
+func entryDiffers(got entry, log []entry) string {
+	i, ok := slices.BinarySearchFunc(log, got.rev, func(e entry, rev int64) int { return cmp.Compare(e.rev, rev) })
+	if !ok {
+		return fmt.Sprintf("the log has no revision %d", got.rev)
+	}
+	if !slices.EqualFunc(got.events, log[i].events, func(x, y *mvccpb.Event) bool { return x.Type == y.Type && proto.Equal(x.Kv, y.Kv) }) {
+		return fmt.Sprintf("the events of revision %d are %v against %v", got.rev, got.events, log[i].events)
+	}
+	return ""
+}
+
+func stateDiffers(a, b *Server) string {
+	if a.visible != b.visible || a.kv.CompactRev() != b.kv.CompactRev() {
+		return fmt.Sprintf("revision %d compacted at %d against revision %d compacted at %d", a.visible, a.kv.CompactRev(), b.visible, b.kv.CompactRev())
+	}
+	ka, kb := a.kv.Snapshot(a.visible), b.kv.Snapshot(b.visible)
+	if !slices.EqualFunc(ka, kb, func(x, y *mvccpb.KeyValue) bool { return proto.Equal(x, y) }) {
+		return fmt.Sprintf("keys %v against %v", ka, kb)
+	}
+	return ""
+}
+
 type view struct {
 	s      *Server
 	index  uint64
@@ -525,41 +645,36 @@ func (v *view) differs(o *view) string {
 	if v.index != o.index || !slices.Equal(v.starts, o.starts) || v.term != o.term {
 		return fmt.Sprintf("index %d, term starts %v, term %d against index %d, term starts %v, term %d", v.index, v.starts, v.term, o.index, o.starts, o.term)
 	}
-	a, b := v.s, o.s
-	if a.visible != b.visible || a.kv.CompactRev() != b.kv.CompactRev() {
-		return fmt.Sprintf("revision %d compacted at %d against revision %d compacted at %d", a.visible, a.kv.CompactRev(), b.visible, b.kv.CompactRev())
-	}
-	ka, kb := a.kv.Snapshot(a.visible), b.kv.Snapshot(b.visible)
-	if !slices.EqualFunc(ka, kb, func(x, y *mvccpb.KeyValue) bool { return proto.Equal(x, y) }) {
-		return fmt.Sprintf("keys %v against %v", ka, kb)
-	}
-	return ""
+	return stateDiffers(v.s, o.s)
 }
 
-func (w *world) checkCheckpoints() {
+func (w *world) checkWritten() {
 	w.log.mu.Lock()
 	created := slices.Clone(w.log.checkpoints)
-	first := w.log.first
 	w.log.mu.Unlock()
+	slices.SortStableFunc(created, func(a, b checkpoint) int { return cmp.Compare(a.index, b.index) })
+	want := emptyView()
 	for _, c := range created {
 		got, err := checkpointView(c.data)
 		if err != nil {
 			w.r.Errorf("checkpoint %d does not parse: %v", c.index, err)
 			continue
 		}
-		want := emptyView()
-		for n := uint64(1); n <= c.index; n++ {
-			seg := &kitvapb.Segment{}
-			if data, ok := first[n]; !ok || proto.Unmarshal(data, seg) != nil {
-				w.r.Errorf("checkpoint %d was written while segment %d was never written whole", c.index, n)
+		for want.index < c.index {
+			seg := w.log.written(want.index + 1)
+			if seg == nil {
+				w.r.Errorf("checkpoint %d was written while segment %d was never written", c.index, want.index+1)
 				break
 			}
-			want.replay(n, seg)
+			want.replay(want.index+1, seg)
 		}
 		if d := got.differs(want); d != "" {
 			w.r.Errorf("checkpoint %d is not the state of the log's first-written segments up to it: %s", c.index, d)
 		}
 	}
+}
+
+func (w *world) checkStored() {
 	keys, _ := w.store.List(context.Background(), "t/checkpoint/")
 	slices.Sort(keys)
 	for i, newer := range keys {
@@ -569,6 +684,9 @@ func (w *world) checkCheckpoints() {
 			continue
 		}
 		for _, older := range keys[:i] {
+			if w.log.landedLate(older) {
+				continue
+			}
 			data, _, _ := w.store.Get(context.Background(), older)
 			got, err := checkpointView(data)
 			if err != nil {
@@ -613,17 +731,31 @@ type record struct {
 	store *sim.Shared
 
 	mu          sync.Mutex
-	first       map[uint64][]byte
-	checkpoints []created
+	first       map[uint64]*kitvapb.Segment
+	checkpoints []checkpoint
+	late        map[string]bool
 	trims       map[uint64]int
+	trimmed     uint64
 	holder      string
 	released    int
 	takeovers   int
 }
 
-type created struct {
+type checkpoint struct {
 	index uint64
 	data  []byte
+}
+
+func (j *record) written(index uint64) *kitvapb.Segment {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.first[index]
+}
+
+func (j *record) landedLate(checkpoint string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.late[checkpoint]
 }
 
 func (j *record) Append(ctx context.Context, log string, index uint64, data []byte) error {
@@ -631,7 +763,10 @@ func (j *record) Append(ctx context.Context, log string, index uint64, data []by
 	if err == nil && log == "t/" {
 		j.mu.Lock()
 		if _, ok := j.first[index]; !ok {
-			j.first[index] = slices.Clone(data)
+			seg := &kitvapb.Segment{}
+			if proto.Unmarshal(data, seg) == nil {
+				j.first[index] = seg
+			}
 		}
 		j.mu.Unlock()
 	}
@@ -659,7 +794,9 @@ func (j *record) landed(key string, data []byte) {
 	defer j.mu.Unlock()
 	if at, ok := strings.CutPrefix(key, "t/checkpoint/"); ok {
 		index, _ := strconv.ParseUint(at, 10, 64)
-		j.checkpoints = append(j.checkpoints, created{index: index, data: slices.Clone(data)})
+		j.checkpoints = append(j.checkpoints, checkpoint{index: index, data: slices.Clone(data)})
+		held, _ := j.store.List(context.Background(), "t/checkpoint/")
+		j.late[key] = slices.Max(held) != key
 	}
 	if key != "t/lock" {
 		return
@@ -686,6 +823,7 @@ func (j *record) Trim(ctx context.Context, log string, indexes ...uint64) error 
 			j.trims = map[uint64]int{}
 		}
 		j.trims[term]++
+		j.trimmed = max(j.trimmed, slices.Max(indexes))
 		j.mu.Unlock()
 	}
 	return err

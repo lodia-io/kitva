@@ -1,5 +1,6 @@
 `Begin` serving before its renewal
 Fails: ./internal/ledger TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe TestASuccessorPausedInBeginDoesNotServe TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe
+Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
 @@ -196,7 +196,7 @@
