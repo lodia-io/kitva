@@ -1,0 +1,15 @@
+A redirect is followed, so the answer of another address passes for the store's
+Fails: ./internal/journals/awsclient TestNoRedirectIsFollowed
+diff --git a/internal/journals/awsclient/client.go b/internal/journals/awsclient/client.go
+index c1d3aab..f631bac 100644
+--- a/internal/journals/awsclient/client.go
++++ b/internal/journals/awsclient/client.go
+@@ -21,7 +21,7 @@ func New(sdk aws.HTTPClient) Plain {
+ 	transport.TLSClientConfig.NextProtos = nil
+ 	return Plain{Next: client{&http.Client{
+ 		Transport:     transport,
+-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
++		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+ 	}}}
+ }
+ 

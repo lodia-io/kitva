@@ -42,7 +42,7 @@ func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error)
 			o.BaseEndpoint = aws.String(endpoint)
 			o.UsePathStyle = true
 		}
-		o.HTTPClient = awsclient.Plain{Next: o.HTTPClient}
+		o.HTTPClient = awsclient.New(o.HTTPClient)
 		o.RetryMaxAttempts = 1
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired

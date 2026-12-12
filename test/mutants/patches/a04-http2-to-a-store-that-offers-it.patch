@@ -1,0 +1,15 @@
+The journals speak HTTP/2 to a store that offers it, where a call that runs out of time leaves its connection to the next try
+Fails: ./internal/journals/dynamodb TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle
+Fails: ./internal/journals/s3 TestAStoreThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle
+diff --git a/internal/journals/awsclient/client.go b/internal/journals/awsclient/client.go
+index c1d3aab..66667ee 100644
+--- a/internal/journals/awsclient/client.go
++++ b/internal/journals/awsclient/client.go
+@@ -17,6 +17,7 @@ func New(sdk aws.HTTPClient) Plain {
+ 	transport := sdk.(*awshttp.BuildableClient).GetTransport()
+ 	transport.Protocols = new(http.Protocols)
+ 	transport.Protocols.SetHTTP1(true)
++	transport.Protocols.SetHTTP2(true)
+ 	// GetTransport answers a clone, and cloning a transport that may speak HTTP/2 has put h2 in its TLS offer.
+ 	transport.TLSClientConfig.NextProtos = nil
+ 	return Plain{Next: client{&http.Client{

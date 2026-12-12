@@ -3,8 +3,14 @@ package dynamodb
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -725,5 +731,35 @@ func TestBothClientsSendTheirRequestsThroughPlain(t *testing.T) {
 		if _, ok := c.Options().HTTPClient.(awsclient.Plain); !ok {
 			t.Errorf("%s sends through %T", name, c.Options().HTTPClient)
 		}
+	}
+}
+
+func TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle(t *testing.T) {
+	_, f, bucket := open(t)
+	protos := map[string]string{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protos[strings.TrimPrefix(r.Header.Get("X-Amz-Target"), "DynamoDB_20120810.")] = r.Proto
+		f.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CA_BUNDLE", ca)
+	j, err := New(t.Context(), "kitva", srv.URL, "", bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(t.Context(), "t/", 1, []byte("entry")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Trim(t.Context(), "t/", 1); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"PutItem": "HTTP/1.1", "DeleteItem": "HTTP/1.1"}; !maps.Equal(protos, want) {
+		t.Errorf("the table was spoken to in %v, want %v", protos, want)
 	}
 }

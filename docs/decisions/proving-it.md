@@ -340,6 +340,17 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | y87. `readers-beside-replaces` waiting 3 s for its readers after a journal ends its writer | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 | y88. `readers-beside-replaces` cleaning up before it passes a panic on | `TestReadersBesideReplacesWaitsForNoReaderAndRemovesNothingAfterAJournalEndsItsWriterUnderItsOwnLock` |
 
+- **The stores' clients' mutants** ([journals](journals.md)): a break of each rule whose loss no answer would show, each in `test/mutants/patches` under its number:
+
+| Mutant | The patch | The tests it fails |
+| --- | --- | --- |
+| a01. The idle connections kept when a call runs out of time before its answer | `a01-idle-connections-kept-after-a-call-cut-before-its-answer` | `TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections` |
+| a02. The idle connections kept when a call runs out of time within its body | `a02-idle-connections-kept-after-a-call-cut-within-its-body` | `TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections` |
+| a03. The idle connections closed by a call that was cancelled | `a03-idle-connections-closed-by-a-cancellation` | `TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections` |
+| a04. HTTP/2 spoken to a store that offers it | `a04-http2-to-a-store-that-offers-it` | `TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle`, `TestAStoreThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle` |
+| a05. The DynamoDB journal's trims sent through the SDK's own client | `a05-the-trims-on-the-sdks-own-client` | `TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle` |
+| a06. A redirect followed | `a06-a-redirect-followed` | `TestNoRedirectIsFollowed` |
+
 - **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 37 breaks of TLS from files, `t1` to `t11`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r15`, and of `/metrics` and `/livez`, `m1` to `m11`, each fail a test under `-race`:
 
 | Mutant | The tests it fails |

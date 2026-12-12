@@ -1,0 +1,14 @@
+A call that runs out of time before its answer closes no idle connection, so the next try may go out on one as dead
+Fails: ./internal/journals/awsclient TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections
+diff --git a/internal/journals/awsclient/client.go b/internal/journals/awsclient/client.go
+index c1d3aab..d5dff2b 100644
+--- a/internal/journals/awsclient/client.go
++++ b/internal/journals/awsclient/client.go
+@@ -35,7 +35,6 @@ func (c client) Do(r *http.Request) (*http.Response, error) {
+ 	}
+ 	resp, err := c.Client.Do(r)
+ 	if err != nil {
+-		failed()
+ 		return nil, err
+ 	}
+ 	resp.Body = body{resp.Body, failed}

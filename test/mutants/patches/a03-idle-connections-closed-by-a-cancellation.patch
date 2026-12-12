@@ -1,0 +1,15 @@
+A call that is cancelled closes the idle connections of the calls beside it
+Fails: ./internal/journals/awsclient TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections
+diff --git a/internal/journals/awsclient/client.go b/internal/journals/awsclient/client.go
+index c1d3aab..f1c4844 100644
+--- a/internal/journals/awsclient/client.go
++++ b/internal/journals/awsclient/client.go
+@@ -29,7 +29,7 @@ type client struct{ *http.Client }
+ 
+ func (c client) Do(r *http.Request) (*http.Response, error) {
+ 	failed := func() {
+-		if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
++		if errors.Is(r.Context().Err(), context.DeadlineExceeded) || errors.Is(r.Context().Err(), context.Canceled) {
+ 			c.CloseIdleConnections()
+ 		}
+ 	}

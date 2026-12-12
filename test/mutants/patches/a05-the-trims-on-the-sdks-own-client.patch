@@ -1,0 +1,15 @@
+The DynamoDB journal's trims go through the SDK's own client, which closes no idle connection
+Fails: ./internal/journals/dynamodb TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle
+diff --git a/internal/journals/dynamodb/dynamo.go b/internal/journals/dynamodb/dynamo.go
+index 3730d32..d50fb88 100644
+--- a/internal/journals/dynamodb/dynamo.go
++++ b/internal/journals/dynamodb/dynamo.go
+@@ -57,7 +57,7 @@ func New(ctx context.Context, table, endpoint, region string, bucket journal.Jou
+ 	// Trims yield to every other call: in the adaptive mode a client slows its own sending when the table throttles it.
+ 	trims := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) {
+ 		o.BaseEndpoint = base
+-		o.HTTPClient = awsclient.New(o.HTTPClient)
++		o.HTTPClient = awsclient.Plain{Next: o.HTTPClient}
+ 		o.Retryer = retry.NewAdaptiveMode(func(a *retry.AdaptiveModeOptions) { a.StandardOptions = append(a.StandardOptions, retries) })
+ 	})
+ 	return &Journal{client: client, trims: trims, table: table, large: bucket}, nil

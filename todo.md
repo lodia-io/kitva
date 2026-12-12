@@ -48,7 +48,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - `awsclient.Plain` in `internal/journals/awsclient` hides the `WriteTo` of every request body the S3 and DynamoDB journals send, since `safeWriteToReadCloser.WriteTo` of `github.com/aws/smithy-go` v1.28.11 returns `io.EOF` once the body is closed ([smithy-go#719](https://github.com/aws/smithy-go/issues/719), [smithy-go#751](https://github.com/aws/smithy-go/issues/751)).
   `net/http` drains a body after it has sent it, takes that `io.EOF` for a failed write and closes the connection: when the store's answer has begun before the drain, the rest of it is lost, and a call that needs it ends not known, with `use of closed network connection`.
-  Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): move `go.mod` to it, see `TestABodyDrainedAfterItsCloseIsNoError` pass with the wrapping in `Plain.Do` removed, delete the package, its three uses, the two tests that name it and this item, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
+  Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): move `go.mod` to it, see `TestABodyDrainedAfterItsCloseIsNoError` pass with the wrapping in `Plain.Do` removed, delete `Plain`, the four tests that name it and this item, have `New` return its client itself, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
 
 ## The S3 journal
 
