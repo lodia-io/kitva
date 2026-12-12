@@ -47,6 +47,7 @@ The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamo
 `make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 56,952 of them, in 16 s on a Mac with 16 cores and 63 s at two of them: a departure delays, fails or reorders a journal call, loses its answer, answers an error while the call is still in flight, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
 `KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 9.2 million schedules, about an hour on all 16 cores, and peaks at about 19 GB of memory, most of it 1.5 KB a schedule that Go's runtime never frees ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_PART=2/4` runs the second of four parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
