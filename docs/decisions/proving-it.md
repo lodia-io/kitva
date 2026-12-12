@@ -356,6 +356,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | a10. S3 Express's session asked for without a deadline | `a10-a-session-asked-for-without-a-deadline` | `TestASessionThatIsNeverAnsweredIsAskedForAgain` |
 | a11. S3 Express's session asked for by each call of its last minute | `a11-a-session-asked-for-by-each-call` | `TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt` |
 | a12. A delete of a body that no item names without a deadline | `a12-a-delete-of-a-body-without-a-deadline` | `TestADeleteOfABodyOutlivesItsCallAndGivesUpOnABucketThatNeverAnswers` |
+| a13. `Dial` waiting for `Info` without a deadline | `a13-info-without-a-deadline` | `TestDialWaitsForInfoHalfAMinuteAtMost` |
 
 - **Serving `kube-apiserver` and k3s** ([serving Kubernetes](serving-kubernetes.md)): 37 breaks of TLS from files, `t1` to `t11`, of `RangeStream` and the reads it shares with `Range`, `r1` to `r15`, and of `/metrics` and `/livez`, `m1` to `m11`, each fail a test under `-race`:
 

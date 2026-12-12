@@ -55,8 +55,8 @@ type Client struct {
 
 var _ journal.Journal = (*Client)(nil)
 
-// Dial connects to the provider on the Unix socket at the absolute path socket and calls Info. While the provider
-// cannot be reached, the connection is tried again at most about a second apart.
+// Dial connects to the provider on the Unix socket at the absolute path socket and calls Info, which has 30 seconds
+// to answer. While the provider cannot be reached, the connection is tried again at most about a second apart.
 func Dial(ctx context.Context, socket string) (*Client, error) {
 	b := backoff.DefaultConfig
 	b.MaxDelay = time.Second
@@ -68,6 +68,8 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 		return nil, fmt.Errorf("remote: %w", err)
 	}
 	rpc := journalpb.NewJournalClient(conn)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	info, err := rpc.Info(ctx, &journalpb.InfoRequest{})
 	if err != nil {
 		conn.Close()

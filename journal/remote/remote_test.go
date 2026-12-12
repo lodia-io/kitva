@@ -700,6 +700,31 @@ func TestDialRefusesAProviderThatNamesNoStore(t *testing.T) {
 	}
 }
 
+type bounded struct {
+	journalpb.UnimplementedJournalServer
+	left chan time.Duration
+}
+
+func (b bounded) Info(ctx context.Context, _ *journalpb.InfoRequest) (*journalpb.InfoResponse, error) {
+	deadline, _ := ctx.Deadline()
+	b.left <- time.Until(deadline)
+	return &journalpb.InfoResponse{Name: "bounded", Version: "v0", Store: "store"}, nil
+}
+
+func TestDialWaitsForInfoHalfAMinuteAtMost(t *testing.T) {
+	socket := socketPath(t)
+	b := bounded{left: make(chan time.Duration, 1)}
+	startGRPC(t, socket, func(s *grpc.Server) { journalpb.RegisterJournalServer(s, b) })
+	c, err := Dial(t.Context(), socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if left := <-b.left; left < 20*time.Second || left > 30*time.Second {
+		t.Errorf("Info was given %v, want 30 s", left)
+	}
+}
+
 func TestServeReturnsOnlyOnceEveryHandlerHasReturned(t *testing.T) {
 	m := mem.New()
 	entered, release := make(chan struct{}), make(chan struct{})

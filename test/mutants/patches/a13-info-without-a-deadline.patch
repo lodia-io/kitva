@@ -1,0 +1,15 @@
+`Dial` waits for `Info` for as long as its caller does
+Fails: ./journal/remote TestDialWaitsForInfoHalfAMinuteAtMost
+diff --git a/journal/remote/remote.go b/journal/remote/remote.go
+index f1a4834..b464765 100644
+--- a/journal/remote/remote.go
++++ b/journal/remote/remote.go
+@@ -68,7 +68,7 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
+ 		return nil, fmt.Errorf("remote: %w", err)
+ 	}
+ 	rpc := journalpb.NewJournalClient(conn)
+-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
++	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
+ 	info, err := rpc.Info(ctx, &journalpb.InfoRequest{})
+ 	if err != nil {
