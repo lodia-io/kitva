@@ -1058,7 +1058,7 @@ func TestMemoryGoesBackOnceOneMiBWentThroughIt(t *testing.T) {
 		b, _ := h.open()
 		c, _ := h.open()
 		begin(a)
-		const small, large = 1 << 10, 1 << 20
+		const small, medium, large = 1 << 10, 400 << 10, 1 << 20
 		for _, step := range []struct {
 			name  string
 			do    func()
@@ -1069,6 +1069,9 @@ func TestMemoryGoesBackOnceOneMiBWentThroughIt(t *testing.T) {
 			{"a start from it", func() { h.must(b.Load(h.ctx, &recorded{})) }, 1},
 			{"a small checkpoint once that state is gone", func() { write(a, small); checkpoint(a, small) }, 1},
 			{"a small checkpoint after a small one", func() { write(a, small); checkpoint(a, small) }, 0},
+			{"a checkpoint of 400 KiB", func() { write(a, small); checkpoint(a, medium) }, 0},
+			{"a second one", func() { write(a, small); checkpoint(a, medium) }, 0},
+			{"a third one", func() { write(a, small); checkpoint(a, medium) }, 1},
 			{"a small checkpoint after 1 MiB of log", func() { write(a, large); checkpoint(a, small) }, 1},
 			{"a start from 1 MiB of log", func() { write(a, large); a.Release(h.ctx); begin(c) }, 0},
 			{"its first checkpoint, a small one", func() { write(c, small); checkpoint(c, small) }, 1},

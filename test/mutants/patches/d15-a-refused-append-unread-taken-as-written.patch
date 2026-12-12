@@ -1,0 +1,14 @@
+A refused append unread, taken as written: `Append` takes a segment that was refused as its own when the read that settles whose it is fails
+Fails: ./internal/ledger TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+index 9ee7f82..8c007ce 100644
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -230,6 +230,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
+ 					return ErrFenced
+ 				}
+ 			}
++			err = nil
+ 		}
+ 		if err == nil {
+ 			l.loaded.Add(1)

@@ -389,6 +389,35 @@ func TestALoadStopsAtAHoleBelowTheFloor(t *testing.T) {
 	})
 }
 
+func TestALoadStopsAtASegmentAppendedAfterItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		for rev := int64(2); rev <= 4; rev++ {
+			h.must(a.Append(h.ctx, txn(rev)))
+		}
+
+		b, bw := h.open()
+		state := &recorded{}
+		later := bw.on("read", key("t/", "log", 6), hold)
+		loaded := make(chan error, 1)
+		go func() { loaded <- b.Load(h.ctx, state) }()
+		<-later.reached
+		synctest.Wait()
+		h.must(a.Append(h.ctx, txn(5)))
+		h.must(a.Append(h.ctx, txn(6)))
+		later.open()
+		h.must(<-loaded)
+		h.must(b.Load(h.ctx, state))
+		if want := []int64{2, 3, 4, 5, 6}; !slices.Equal(state.replayed, want) {
+			t.Errorf("B replayed %v, want %v", state.replayed, want)
+		}
+	})
+}
+
 func TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -472,6 +501,25 @@ func TestAnAppendWhoseAnswerWasLostAfterItLandedIsTheWritersOwn(t *testing.T) {
 		t.Logf("W's append at 2, its answer lost after it landed: %v; fenced %v; W at %d; the log %v", err, fenced, w.Loaded(), h.mem.Indexes("t/"))
 		if err != nil || fenced || w.Loaded() != 2 {
 			t.Errorf("W took its own segment at 2 for another writer's: Append %v, fenced %v, at %d", err, fenced, w.Loaded())
+		}
+	})
+}
+
+func TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		a.Abandon()
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+
+		aw.on("read", key("t/", "log", 2), fail)
+		if err := a.Append(h.ctx, txn(2)); !errors.Is(err, ErrFenced) {
+			t.Errorf("A's append at the index of B's term start returned %v, want ErrFenced", err)
 		}
 	})
 }

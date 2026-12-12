@@ -19,9 +19,9 @@ import (
 )
 
 // giveBack counts size, the bytes of a checkpoint just read or written, and returns free memory to the system once 1 MiB
-// of checkpoints and segments went through memory since it last did, however small the state is by now. The count starts
-// anew from size, since the state as of this checkpoint may be gone by the next. FreeOSMemory collects the whole heap,
-// too much for less.
+// of checkpoints and segments went through memory since it last did. The count starts anew from size, since the state as
+// of this checkpoint may be gone by the next; what a later compaction drops is not counted, and Go returns it by itself
+// within minutes. FreeOSMemory collects the whole heap, too much for less.
 func (l *Ledger) giveBack(size int) {
 	l.mu.Lock()
 	l.passed += size
