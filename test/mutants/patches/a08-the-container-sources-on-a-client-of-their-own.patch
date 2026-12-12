@@ -1,11 +1,11 @@
 The sources of ECS and EKS Pod Identity are not given the client whose requests end
 Fails: ./internal/journals/awsclient TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain
 diff --git a/internal/journals/awsclient/config.go b/internal/journals/awsclient/config.go
-index d2ea7c8..046bdb9 100644
+index 15c904e..7dee751 100644
 --- a/internal/journals/awsclient/config.go
 +++ b/internal/journals/awsclient/config.go
-@@ -19,5 +19,5 @@ func Load(ctx context.Context, region string) (aws.Config, error) {
- 	client := awshttp.NewBuildableClient().WithTimeout(credentialsTimeout)
+@@ -26,5 +26,5 @@ func Load(ctx context.Context, region string) (aws.Config, error) {
+ 	})
  	return config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithHTTPClient(client),
  		// The sources of ECS and EKS Pod Identity take no client from the config.
 -		config.WithEndpointCredentialOptions(func(o *endpointcreds.Options) { o.HTTPClient = client }))

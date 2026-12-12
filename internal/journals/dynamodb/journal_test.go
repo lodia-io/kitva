@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"go.kitva.io/kitva/internal/journals/awsclient"
@@ -787,11 +789,12 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	}
 }
 
-func TestBothClientsSendTheirRequestsThroughPlain(t *testing.T) {
+func TestBothClientsSendTheirRequestsThroughAwsclients(t *testing.T) {
+	want := awsclient.New(awshttp.NewBuildableClient())
 	j, _, _ := open(t)
 	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
-		if _, ok := c.Options().HTTPClient.(awsclient.Plain); !ok {
-			t.Errorf("%s sends through %T", name, c.Options().HTTPClient)
+		if sends, ok := c.Options().HTTPClient.(awsclient.Plain); !ok || reflect.TypeOf(sends.Next) != reflect.TypeOf(want.Next) {
+			t.Errorf("%s sends through %T", name, sends.Next)
 		}
 	}
 }

@@ -11,16 +11,12 @@ import (
 )
 
 // New returns the client a journal's calls go through, on the transport of sdk, the client the SDK resolved for the
-// service: its proxies, its CA bundle and its times to connect stay. It speaks HTTP/1.1 alone and closes its idle
-// connections when a call runs out of time, so the try after it goes out on a new connection. It follows no redirect.
+// service from a config of Load: its proxies, its CA bundle, its times to connect and HTTP/1.1 stay. It closes its
+// idle connections when a call runs out of time, so the try after it goes out on a new connection. It follows no
+// redirect.
 func New(sdk aws.HTTPClient) Plain {
-	transport := sdk.(*awshttp.BuildableClient).GetTransport()
-	transport.Protocols = new(http.Protocols)
-	transport.Protocols.SetHTTP1(true)
-	// GetTransport answers a clone, and cloning a transport that may speak HTTP/2 has put h2 in its TLS offer.
-	transport.TLSClientConfig.NextProtos = nil
 	return Plain{Next: client{&http.Client{
-		Transport:     transport,
+		Transport:     sdk.(*awshttp.BuildableClient).GetTransport(),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}}
 }

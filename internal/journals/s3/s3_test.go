@@ -14,12 +14,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 
 	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/journal"
@@ -601,10 +604,11 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	}
 }
 
-func TestTheClientSendsItsRequestsThroughPlain(t *testing.T) {
-	sends := newFake(t).journal().client.Options().HTTPClient
-	if _, ok := sends.(awsclient.Plain); !ok {
-		t.Errorf("the client sends through %T", sends)
+func TestTheClientSendsItsRequestsThroughAwsclients(t *testing.T) {
+	want := awsclient.New(awshttp.NewBuildableClient())
+	sends, ok := newFake(t).journal().client.Options().HTTPClient.(awsclient.Plain)
+	if !ok || reflect.TypeOf(sends.Next) != reflect.TypeOf(want.Next) {
+		t.Errorf("the client sends through %T", sends.Next)
 	}
 }
 
@@ -670,6 +674,9 @@ func TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt(t *te
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	for started := time.Now(); asked.Load() < 2 && time.Since(started) < 5*time.Second; {
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case err := <-ended:

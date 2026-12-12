@@ -125,7 +125,7 @@ func TestOnlyACallThatRunsOutOfTimeClosesTheIdleConnections(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			stop, want := cancel, context.Canceled
 			if !c.cancelled {
-				ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
+				ctx, cancel = context.WithTimeout(t.Context(), time.Second)
 				stop, want = l.muteAll, context.DeadlineExceeded
 			}
 			defer cancel()

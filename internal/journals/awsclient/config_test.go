@@ -2,12 +2,14 @@ package awsclient
 
 import (
 	"context"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +43,22 @@ func sts(operation string) string {
 		`</Credentials></%[1]sResult></%[1]sResponse>`, operation, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 }
 
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "AWS_") {
+			t.Setenv(k, "")
+		}
+	}
+	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+}
+
+func container() string {
+	return fmt.Sprintf(`{"AccessKeyId":"key","SecretAccessKey":"secret","Token":"token","Expiration":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+}
+
 func TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, data string) string {
@@ -51,9 +69,6 @@ func TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain(t *testing.T) {
 		return file
 	}
 	const role = "arn:aws:iam::123456789012:role/kitva"
-	container := func() string {
-		return fmt.Sprintf(`{"AccessKeyId":"key","SecretAccessKey":"secret","Token":"token","Expiration":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	}
 	webIdentity, webIdentityAsked := muteAtFirst(t, func() string { return sts("AssumeRoleWithWebIdentity") })
 	podIdentity, podIdentityAsked := muteAtFirst(t, container)
 	ecs, ecsAsked := muteAtFirst(t, container)
@@ -82,14 +97,7 @@ func TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain(t *testing.T) {
 		}, ecsAsked, aws.Config{}},
 	}
 	for i := range sources {
-		for _, kv := range os.Environ() {
-			if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "AWS_") {
-				t.Setenv(k, "")
-			}
-		}
-		t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
-		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-		t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+		clearEnv(t)
 		for k, v := range sources[i].env {
 			t.Setenv(k, v)
 		}
@@ -110,4 +118,36 @@ func TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain(t *testing.T) {
 		})
 	}
 	g.Wait()
+}
+
+func TestASourceOfCredentialsThatOffersHTTP2IsSpokenToInHTTP1(t *testing.T) {
+	clearEnv(t)
+	var protos []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protos = append(protos, r.Proto)
+		_, _ = io.WriteString(w, sts("AssumeRoleWithWebIdentity"))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{"ca.pem": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), "token": []byte("jwt")} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AWS_CA_BUNDLE", filepath.Join(dir, "ca.pem"))
+	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/kitva")
+	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", filepath.Join(dir, "token"))
+	t.Setenv("AWS_ENDPOINT_URL_STS", srv.URL)
+	cfg, err := Load(t.Context(), "eu-north-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.Credentials.Retrieve(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(protos, []string{"HTTP/1.1"}) {
+		t.Errorf("the source was spoken to in %v", protos)
+	}
 }

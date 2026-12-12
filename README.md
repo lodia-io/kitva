@@ -192,7 +192,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
 | `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
 | `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
-| `test/mutants` | the patches that break the ledger and the server one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
+| `test/mutants` | the patches that break the ledger, the server and the stores' clients one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing

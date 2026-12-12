@@ -1,5 +1,5 @@
-The DynamoDB journal's trims go through the SDK's own client, which closes no idle connection
-Fails: ./internal/journals/dynamodb TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle
+The DynamoDB journal's trims go through the SDK's own client, which closes no idle connection and cuts a trim after the 5 s of a request for credentials
+Fails: ./internal/journals/dynamodb TestBothClientsSendTheirRequestsThroughAwsclients
 diff --git a/internal/journals/dynamodb/dynamo.go b/internal/journals/dynamodb/dynamo.go
 index 3730d32..d50fb88 100644
 --- a/internal/journals/dynamodb/dynamo.go
