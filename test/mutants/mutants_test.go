@@ -90,12 +90,14 @@ const (
 	fails
 	ends
 	hangs
+	killed
 )
 
 var (
 	started  = regexp.MustCompile(`(?m)^=== RUN +(Test[^\s/]*)$`)
 	result   = regexp.MustCompile(`(?m)^--- (FAIL|PASS|SKIP): (Test[^\s/]*) \(`)
 	timedOut = regexp.MustCompile(`(?m)^(panic: test timed out after |\*\*\* Test killed)`)
+	crashed  = regexp.MustCompile(`(?m)^(panic|fatal error): `)
 )
 
 func verdicts(out string, exit int, tests []string) map[string]outcome {
@@ -103,9 +105,12 @@ func verdicts(out string, exit int, tests []string) map[string]outcome {
 	for _, test := range tests {
 		got[test] = notRun
 	}
-	unfinished := ends
-	if timedOut.MatchString(out) {
+	unfinished := killed
+	switch {
+	case timedOut.MatchString(out):
 		unfinished = hangs
+	case crashed.MatchString(out):
+		unfinished = ends
 	}
 	for _, m := range started.FindAllStringSubmatch(out, -1) {
 		if _, ok := got[m[1]]; ok {
@@ -127,7 +132,7 @@ func verdicts(out string, exit int, tests []string) map[string]outcome {
 	}
 	if exit == 0 {
 		for test, o := range got {
-			if o == ends {
+			if o == unfinished {
 				got[test] = passes
 			}
 		}
@@ -147,6 +152,8 @@ func (o outcome) String() string {
 		return "ended the run"
 	case hangs:
 		return "timed out"
+	case killed:
+		return "was cut short, and not by a panic"
 	case notRun:
 	}
 	return "did not run"
@@ -221,7 +228,7 @@ func (p *patch) run(t *testing.T, dir string, env []string) {
 				caught = append(caught, test)
 			case ends:
 				caught = append(caught, test+" (ended the run)")
-			case passes, skips, hangs, notRun:
+			case passes, skips, hangs, killed, notRun:
 				missed = append(missed, fmt.Sprintf("%s %s", test, o))
 			}
 		}
@@ -327,7 +334,7 @@ func TestMutants(t *testing.T) {
 	for i := range slots {
 		free <- filepath.Join(base, fmt.Sprintf("tree%d", i))
 	}
-	env := append(os.Environ(),
+	env := append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "KITVA_SIM_") }),
 		"KUBECONFIG="+filepath.Join(base, "no-kubeconfig"),
 		fmt.Sprintf("GOMAXPROCS=%d", max(1, runtime.NumCPU()/slots)),
 		"KITVA_SIM_DEPTH=2",
@@ -389,6 +396,12 @@ func TestTheVerdictOfAGoTestRun(t *testing.T) {
 		{"a goroutine's panic", run(
 			"=== RUN   TestA", "--- PASS: TestA (0.00s)", "=== RUN   TestB", "panic: boom", "goroutine 9 [running]:", "FAIL"), 2,
 			map[string]outcome{"TestA": passes, "TestB": ends, "TestC": notRun, "TestD": notRun}},
+		{"a fatal error of the runtime", run(
+			"=== RUN   TestA", "fatal error: concurrent map writes", "goroutine 9 [running]:", "FAIL"), 2,
+			map[string]outcome{"TestA": ends, "TestB": notRun, "TestC": notRun, "TestD": notRun}},
+		{"a test binary killed from outside", run(
+			"=== RUN   TestA", "--- PASS: TestA (0.00s)", "=== RUN   TestB", "signal: killed", "FAIL"), 1,
+			map[string]outcome{"TestA": passes, "TestB": killed, "TestC": notRun, "TestD": notRun}},
 		{"a timeout", run(
 			"=== RUN   TestA", "=== RUN   TestB", "--- PASS: TestB (0.00s)", "panic: test timed out after 5m0s", "\trunning tests:", "\t\tTestA (5m0s)", "FAIL"), 2,
 			map[string]outcome{"TestA": hangs, "TestB": passes, "TestC": notRun, "TestD": notRun}},
