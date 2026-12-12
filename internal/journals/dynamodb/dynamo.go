@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"golang.org/x/sync/errgroup"
 
+	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -50,11 +51,13 @@ func New(ctx context.Context, table, endpoint, region string, bucket journal.Jou
 	}
 	client := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) {
 		o.BaseEndpoint = base
+		o.HTTPClient = awsclient.Plain{Next: o.HTTPClient}
 		o.Retryer = retry.NewStandard(retries)
 	})
 	// Trims yield to every other call: in the adaptive mode a client slows its own sending when the table throttles it.
 	trims := awsdynamodb.NewFromConfig(cfg, func(o *awsdynamodb.Options) {
 		o.BaseEndpoint = base
+		o.HTTPClient = awsclient.Plain{Next: o.HTTPClient}
 		o.Retryer = retry.NewAdaptiveMode(func(a *retry.AdaptiveModeOptions) { a.StandardOptions = append(a.StandardOptions, retries) })
 	})
 	return &Journal{client: client, trims: trims, table: table, large: bucket}, nil

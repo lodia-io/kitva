@@ -44,6 +44,12 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Nothing sweeps `probe/`, whose levels are deeper than any directory Kitva lists.
 - The probe's cleanup, one `Delete` and one `Trim`, is sent once: a cleanup whose answer is not known leaves the probe's objects under `<prefix>probe/<id>/` as well.
 
+## The AWS SDK
+
+- `awsclient.Plain` in `internal/journals/awsclient` hides the `WriteTo` of every request body the S3 and DynamoDB journals send, since `safeWriteToReadCloser.WriteTo` of `github.com/aws/smithy-go` v1.28.11 returns `io.EOF` once the body is closed ([smithy-go#719](https://github.com/aws/smithy-go/issues/719), [smithy-go#751](https://github.com/aws/smithy-go/issues/751)).
+  `net/http` drains a body after it has sent it, takes that `io.EOF` for a failed write and closes the connection: when the store's answer has begun before the drain, the rest of it is lost and the call ends not known, with `use of closed network connection`.
+  Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): delete the package, its three uses and the two tests that name it, and this item, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
+
 ## The S3 journal
 
 - `List` goes through the SDK's paginator without `StopOnDuplicateToken`: a store that repeats its continuation token loops until the context ends.

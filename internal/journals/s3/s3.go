@@ -19,6 +19,7 @@ import (
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
+	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -41,6 +42,7 @@ func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error)
 			o.BaseEndpoint = aws.String(endpoint)
 			o.UsePathStyle = true
 		}
+		o.HTTPClient = awsclient.Plain{Next: o.HTTPClient}
 		o.RetryMaxAttempts = 1
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
