@@ -45,7 +45,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Steps: 90, Schedules: []int{1, 250, 50_000, 8_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Steps: 90, Schedules: []int{1, 250, 45_000, 6_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {

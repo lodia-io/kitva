@@ -2,6 +2,7 @@
 paths:
   - "internal/sim/**"
   - "internal/server/twowriters_test.go"
+  - ".github/workflows/nightly-simulation.yml"
 ---
 
 # The simulation
@@ -20,6 +21,6 @@ What the simulation runs, its bound and its checks are in [docs/decisions/provin
 - The shared journal's checks are one set, `sim.Shared`, which the ledger's tests and the simulation both use; a rule checked on every call is added there.
 - A new kind of departure comes with a test in `internal/sim` that makes it at a named step and checks its outcome, and the hand counts of the tests of the search change with it; a check of the harness comes with a test that fails without it, `Explore`'s own in a child process.
 - The search keeps runs and never their children, so its memory does not grow with the schedules of the last depth.
-- `KITVA_SIM_PART=2/4` runs the second of four parts of a search, and what a part leaves out is decided in one place, where `explorer.take` makes the children of the default schedule: a change there keeps `TestThePartsOfASearchRunEachOfItsSchedulesOnce`, which compares the parts with the whole by their schedules' names.
+- `KITVA_SIM_PART=2/12` runs the second of twelve parts of a search, and what a part leaves out is decided in one place, where `explorer.take` makes the children of the default schedule: a change there keeps `TestThePartsOfASearchRunEachOfItsSchedulesOnce`, which compares the parts with the whole by their schedules' names.
 - The scenario runs on the memory journal whatever `KITVA_TEST_JOURNAL` says, and its checks run after the heal on every schedule; none is skipped to fit the time.
-- A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` before it goes in, and move the floors of `TestTwoWriters` with it, round figures below what the search counts.
+- A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` before it goes in, and move the floors of `TestTwoWriters` with it, round figures below what the search counts, whose shares the smallest part of `nightly-simulation.yml` reaches too.

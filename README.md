@@ -47,7 +47,7 @@ The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamo
 `make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 56,952 of them, in 16 s on a Mac with 16 cores and 63 s at two of them: a departure delays, fails or reorders a journal call, loses its answer, answers an error while the call is still in flight, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
 `KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 9.2 million schedules, about an hour on all 16 cores, and peaks at about 19 GB of memory, most of it 1.5 KB a schedule that Go's runtime never frees ([proving it](docs/decisions/proving-it.md)).
-`KITVA_SIM_PART=2/4` runs the second of four parts of the search: each runs the default schedule, and every other one is in exactly one of them.
+`KITVA_SIM_PART=2/12` runs the second of twelve parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
@@ -68,7 +68,8 @@ A run removes the cluster, the container, the volume and the image tag it made, 
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the simulation, the storage tests and the robustness harness's own tests on every pull request.
-The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night once the repository is public.
+The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
+The workflow `nightly-simulation.yml` runs three departures in twelve parts, on demand, on a pull request that changes it and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
