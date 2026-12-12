@@ -1,0 +1,15 @@
+A restore keeps the watch history: `Restore` leaves the revisions held before it, so a process that restores again over a gap holds some of them twice
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/server/server.go b/internal/server/server.go
+index 7be15fc..a2a62b5 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -128,7 +128,7 @@ func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValu
+ 		s.kv.Restore(kv)
+ 	}
+ 	s.kv.Restored(header.Revision, header.CompactRevision)
+-	s.visible, s.history = header.Revision, nil
++	s.visible = header.Revision
+ }
+ 
+ // Replay implements ledger.State.
