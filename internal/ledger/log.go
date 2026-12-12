@@ -134,7 +134,9 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		}
 	}
 	state.Restore(header, kvs)
-	debug.FreeOSMemory()
+	if len(data) >= largeCheckpoint {
+		debug.FreeOSMemory()
+	}
 	l.loaded.Store(header.LogIndex)
 	l.seen = header.Term
 	l.mu.Lock()

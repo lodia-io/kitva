@@ -18,6 +18,8 @@ import (
 	"go.kitva.io/kitva/journal"
 )
 
+const largeCheckpoint = 1 << 20
+
 // SinceCheckpoint returns how many segments and bytes of log a start would replay now.
 func (l *Ledger) SinceCheckpoint() (segments, size int) {
 	l.mu.Lock()
@@ -61,7 +63,9 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 	l.mu.Unlock()
 	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
 	buf = bytes.Buffer{}
-	debug.FreeOSMemory()
+	if need >= largeCheckpoint {
+		debug.FreeOSMemory()
+	}
 	return nil
 }
 
