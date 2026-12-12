@@ -526,18 +526,19 @@ func TestTheSearchOffersEveryFaultOfAWriteAndEveryOtherPendingCall(t *testing.T)
 func TestThePartsOfASearchRunEachOfItsSchedulesOnce(t *testing.T) {
 	for _, c := range []struct {
 		name     string
+		depth    int
 		scenario func(*Run)
 	}{
-		{"one process", func(r *Run) {
+		{"one process", 3, func(r *Run) {
 			a := r.Process("A", func() {}).Gate(mem.New(), "")
 			for range 3 {
 				_ = get(a, "k")
 			}
 		}},
-		{"two processes", func(r *Run) { pair(r) }},
+		{"two processes", 2, func(r *Run) { pair(r) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			whole := search(t, Options{Depth: 2, All: true}, c.scenario)
+			whole := search(t, Options{Depth: c.depth, All: true}, c.scenario)
 			firsts := 0
 			for _, s := range whole.ran {
 				if s != "" && !strings.Contains(s, ",") {
@@ -551,7 +552,7 @@ func TestThePartsOfASearchRunEachOfItsSchedulesOnce(t *testing.T) {
 			for _, parts := range []int{1, 2, 3, firsts + 1} {
 				ran := []string{""}
 				for part := 1; part <= parts; part++ {
-					e := search(t, Options{Depth: 2, All: true, part: part, parts: parts}, c.scenario)
+					e := search(t, Options{Depth: c.depth, All: true, part: part, parts: parts}, c.scenario)
 					if len(e.failed) > 0 || e.ran[0] != "" || part > firsts != (len(e.ran) == 1) {
 						t.Errorf("part %d of %d ran %q and failed %v", part, parts, e.ran, e.failed)
 					}
