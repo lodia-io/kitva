@@ -1,5 +1,6 @@
 `Begin` serving after a renewal whose answer is not known
 Fails: ./internal/ledger TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
+Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
 @@ -201,7 +201,7 @@

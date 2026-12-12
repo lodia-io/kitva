@@ -1,5 +1,6 @@
 A write of the lock that drops the floor: in `Acquire`
 Fails: ./internal/ledger TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..3479090 100644
 --- a/internal/ledger/lock.go

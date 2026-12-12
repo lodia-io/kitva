@@ -62,4 +62,4 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 - `internal/ledger/log.go` — `Append`, `Begin`, `Load`, `follow`; `internal/ledger/ledger.go` — `key`, which names a segment in messages; `proto/kitva/v1/kitva.proto` — the records, `Compaction` among them.
 - `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, an append sent before a takeover that lands after the next writer collected its index, and `TestAStaleCreateMeetsAKeptTermStart`, the same when the answer was lost and the append sent again.
 - `internal/server/server.go` — the committer, `propose`, `fail`.
-- `internal/server/takeover_test.go` — `TestAWriteInFlightAtATakeoverIsNotAcknowledged`, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAKillAtEveryBucketCall`; `internal/server/server_test.go` — `TestAStartFromTheBucketAlone`.
+- `internal/server/takeover_test.go` — `TestAWriteInFlightAtATakeoverIsNotAcknowledged`, `TestAWriterThatWakesAfterATakeoverWritesNothing`; `internal/server/twowriters_test.go` — `TestTwoWriters`; `internal/server/server_test.go` — `TestAStartFromTheBucketAlone`.

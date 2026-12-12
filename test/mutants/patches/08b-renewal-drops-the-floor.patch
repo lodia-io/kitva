@@ -1,5 +1,6 @@
 A write of the lock that drops the floor: in a renewal
 Fails: ./internal/ledger TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..054ab90 100644
 --- a/internal/ledger/lock.go

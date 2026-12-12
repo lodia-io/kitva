@@ -1,5 +1,6 @@
 No term start noted by `Begin`
 Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestABranchTrimsNothingThroughThrough TestACollectionCutShortGoesOnFromItsLastWholeBatch TestALoadStopsAtAHoleBelowTheFloor TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader
+Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
 @@ -186,9 +186,6 @@

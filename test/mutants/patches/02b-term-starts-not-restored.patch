@@ -1,5 +1,6 @@
 A header without the term starts: not read by `restore`
 Fails: ./internal/ledger TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader
+Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
 @@ -151,9 +151,6 @@

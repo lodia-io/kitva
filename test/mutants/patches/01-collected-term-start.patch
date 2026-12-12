@@ -1,5 +1,6 @@
 A collected term start
 Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestABranchTrimsNothingThroughThrough TestACollectionCutShortGoesOnFromItsLastWholeBatch TestALoadStopsAtAHoleBelowTheFloor TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader TestATermStartLearnedByFollowingIsKept
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
 index f128c95..9447eef 100644
 --- a/internal/ledger/checkpoint.go

@@ -1,5 +1,6 @@
 No term start noted by `Load`
 Fails: ./internal/ledger TestATermStartLearnedByFollowingIsKept
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
 index 3ebec59..f29e9a6 100644
 --- a/internal/ledger/log.go

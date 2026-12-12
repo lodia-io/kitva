@@ -1,5 +1,6 @@
 An answer before the upload: a batch's proposals are answered before its append, and a failure of the append answers no one again
 Fails: ./internal/server TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure TestAWriteInFlightAtATakeoverIsNotAcknowledged TestAWriterThatWakesAfterATakeoverWritesNothing
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/server/server.go b/internal/server/server.go
 index 7be15fc..f0accb0 100644
 --- a/internal/server/server.go

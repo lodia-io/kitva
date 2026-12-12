@@ -28,6 +28,7 @@ const (
 type group struct {
 	pkg   string
 	tests []string
+	race  bool
 }
 
 type patch struct {
@@ -48,9 +49,10 @@ func parse(data []byte) (*patch, error) {
 		if strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "@@") {
 			return nil, fmt.Errorf("a header line starts like a diff: %q", line)
 		}
-		rest, ok := strings.CutPrefix(line, "Fails:")
+		rest, race := strings.CutPrefix(line, "Fails:")
+		rest, plain := strings.CutPrefix(rest, "Fails without -race:")
 		switch {
-		case ok:
+		case race || plain:
 			fields := strings.Fields(rest)
 			if len(fields) < 2 || !strings.HasPrefix(fields[0], "./") {
 				return nil, fmt.Errorf("a Fails line wants a package of the form ./dir and a test: %q", line)
@@ -60,7 +62,7 @@ func parse(data []byte) (*patch, error) {
 					return nil, fmt.Errorf("%q is not a test name", test)
 				}
 			}
-			p.fails = append(p.fails, group{pkg: fields[0], tests: fields[1:]})
+			p.fails = append(p.fails, group{pkg: fields[0], tests: fields[1:], race: race})
 		case strings.TrimSpace(line) == "":
 		case p.breaks != "":
 			return nil, fmt.Errorf("a header holds one line of what it breaks and Fails lines, and has a second: %q", line)
@@ -147,8 +149,14 @@ func tail(out string, n int) string {
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
 
-func goTest(dir, pkg string, tests []string, env []string) (string, int, error) {
-	cmd := exec.Command("go", "test", "-race", "-count=1", "-v", "-p", "4", "-timeout", childBudget, "-run", "^("+strings.Join(tests, "|")+")$", pkg)
+// goTest runs tests of pkg, under -race with a budget of its own, or without either: a line without -race runs the
+// simulation, whose search a mutant it misses runs to its end, which a budget of its own would count as caught.
+func goTest(dir string, g group, tests []string, env []string) (string, int, error) {
+	args := []string{"test", "-race", "-timeout", childBudget}
+	if !g.race {
+		args = []string{"test", "-timeout", "0"}
+	}
+	cmd := exec.Command("go", append(args, "-count=1", "-v", "-p", "4", "-run", "^("+strings.Join(tests, "|")+")$", g.pkg)...)
 	cmd.Dir = dir
 	cmd.Env = env
 	var out bytes.Buffer
@@ -168,7 +176,7 @@ func settle(t *testing.T, dir string, g group, env []string) (map[string]outcome
 	final := map[string]outcome{}
 	remaining := g.tests
 	for len(remaining) > 0 {
-		out, exit, err := goTest(dir, g.pkg, remaining, env)
+		out, exit, err := goTest(dir, g, remaining, env)
 		if err != nil {
 			t.Fatalf("%s: go test: %v", g.pkg, err)
 		}
@@ -314,6 +322,7 @@ func TestMutants(t *testing.T) {
 	env := append(os.Environ(),
 		"KUBECONFIG="+filepath.Join(base, "no-kubeconfig"),
 		fmt.Sprintf("GOMAXPROCS=%d", max(1, runtime.NumCPU()/slots)),
+		"KITVA_SIM_DEPTH=2",
 	)
 	for _, name := range names(t) {
 		t.Run(name, func(t *testing.T) {
@@ -393,12 +402,12 @@ func TestTheVerdictOfAGoTestRun(t *testing.T) {
 }
 
 func TestAPatchHeaderNamesWhatItBreaksAndWhatMustFail(t *testing.T) {
-	ok := "Begin without its check\nFails: ./internal/ledger TestA TestB\nFails: ./internal/server TestC\ndiff --git a/x b/x\n"
+	ok := "Begin without its check\nFails: ./internal/ledger TestA TestB\nFails: ./internal/server TestC\nFails without -race: ./internal/server TestD\ndiff --git a/x b/x\n"
 	p, err := parse([]byte(ok))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.breaks != "Begin without its check" || len(p.fails) != 2 || p.fails[0].pkg != "./internal/ledger" || !slices.Equal(p.fails[1].tests, []string{"TestC"}) {
+	if p.breaks != "Begin without its check" || len(p.fails) != 3 || p.fails[0].pkg != "./internal/ledger" || !slices.Equal(p.fails[1].tests, []string{"TestC"}) || !p.fails[1].race || p.fails[2].race || !slices.Equal(p.fails[2].tests, []string{"TestD"}) {
 		t.Errorf("parsed %+v", p)
 	}
 	for name, text := range map[string]string{
@@ -409,6 +418,7 @@ func TestAPatchHeaderNamesWhatItBreaksAndWhatMustFail(t *testing.T) {
 		"no package":           "Begin\nFails: TestA\n--- a/x\n",
 		"a hunk in the header": "Begin\nFails: ./internal/ledger TestA\n@@ -1 +1 @@\n--- a/x\n",
 		"not a test":           "Begin\nFails: ./internal/ledger Helper\n--- a/x\n",
+		"no package, no race":  "Begin\nFails without -race: TestA\n--- a/x\n",
 	} {
 		if _, err := parse([]byte(text)); err == nil {
 			t.Errorf("%s: parsed", name)

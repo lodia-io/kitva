@@ -1,5 +1,6 @@
 A renewal that writes the same bytes: `renewOnce` no longer counts `seq` up
 Fails: ./internal/server TestANodeWhoseFirstLoadLosesItsCheckpointServes TestANodeWhoseFirstLoadMeetsAGapServes TestASecondNodeBesideALivingOneNeverWrites
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..cb2323f 100644
 --- a/internal/ledger/lock.go

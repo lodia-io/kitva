@@ -1,5 +1,6 @@
 A retry of a renewal rebuilt from `l.lock` and settled by holder, term and seq
 Fails: ./internal/ledger TestARenewalLostWhileTheFloorRisesKeepsTheFloor TestTheValidityCountsFromARenewalsFirstSend TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..e90391e 100644
 --- a/internal/ledger/lock.go

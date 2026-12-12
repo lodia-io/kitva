@@ -1,6 +1,7 @@
 A held lock taken at once: `Acquire` replaces a lock it has not watched stay unrenewed for its validity
 Fails: ./internal/ledger TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestEveryWriteOfTheLockCarriesTheFloor TestTheValidityCountsFromARenewalsFirstSend TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
 Fails: ./internal/server TestANodeWhoseFirstLoadLosesItsCheckpointServes TestANodeWhoseFirstLoadMeetsAGapServes TestASecondNodeBesideALivingOneNeverWrites TestAStandbyFollowsACompaction TestAStandbyTrimsACompactionBatchedAfterItsWrites TestAWriterThatWakesAfterATakeoverWritesNothing
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..db24f98 100644
 --- a/internal/ledger/lock.go

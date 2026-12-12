@@ -101,17 +101,15 @@ type gate struct {
 	journal.Journal
 	mu     sync.Mutex
 	frozen chan struct{}
-	calls  int
-	onCall func(n int, op, key string)
+	onCall func(op, key string)
 }
 
 func (g *gate) pass(op, key string) {
 	g.mu.Lock()
-	g.calls++
-	n, hook := g.calls, g.onCall
+	hook := g.onCall
 	g.mu.Unlock()
 	if hook != nil {
-		hook(n, op, key)
+		hook(op, key)
 	}
 	g.mu.Lock()
 	frozen := g.frozen

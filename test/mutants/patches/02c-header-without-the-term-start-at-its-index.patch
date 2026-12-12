@@ -1,5 +1,6 @@
 A header without the term starts: the one at its own index
 Fails: ./internal/ledger TestATermStartAtTheCheckpointsIndexIsKept
+Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/checkpoint.go
 +++ b/internal/ledger/checkpoint.go
 @@ -31,7 +31,7 @@

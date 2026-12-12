@@ -1,5 +1,6 @@
 A retry that is not byte for byte
 Fails: ./internal/ledger TestARenewalLostWhileTheFloorRisesKeepsTheFloor TestTheValidityCountsFromARenewalsFirstSend TestTheValidityOfBeginsRenewalCountsFromItsFirstSend
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 index ceaa800..8458da4 100644
 --- a/internal/ledger/lock.go
