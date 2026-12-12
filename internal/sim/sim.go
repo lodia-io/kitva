@@ -38,6 +38,9 @@ var (
 	ErrKilled = errors.New("sim: the process was killed")
 )
 
+// maxSteps ends a run whose processes call the journal over and over at one instant, which no limit of time does.
+const maxSteps = 10_000
+
 // Run is one run of a scenario under one schedule, in a bubble of its own.
 type Run struct {
 	schedule schedule
@@ -260,6 +263,10 @@ func (r *Run) loop(done <-chan struct{}) {
 		}
 		if time.Since(r.start) > r.limit {
 			r.Errorf("the run did not end within %v", r.limit)
+			return
+		}
+		if r.steps >= maxSteps {
+			r.Errorf("the run did not end within %d steps", maxSteps)
 			return
 		}
 		if r.heal() || r.step() {

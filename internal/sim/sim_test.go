@@ -591,6 +591,17 @@ func TestARunPastItsLimitFails(t *testing.T) {
 	}
 }
 
+func TestARunThatCallsOverAndOverAtOneInstantFails(t *testing.T) {
+	res := run(t, Options{}, nil, nil, func(r *Run) {
+		a := r.Process("A", nil).Gate(mem.New(), "")
+		for !errors.Is(get(a, "k"), ErrKilled) {
+		}
+	})
+	if !slices.Contains(res.failures, "the run did not end within 10000 steps") {
+		t.Errorf("the run failed with %q", res.failures)
+	}
+}
+
 func TestARunThatDepartsFromTheRunItExtendsSaysSo(t *testing.T) {
 	var runs atomic.Int32
 	scenario := func(r *Run) {
