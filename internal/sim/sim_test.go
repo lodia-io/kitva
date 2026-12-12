@@ -566,6 +566,16 @@ func TestAGoroutineLeftBlockedFailsTheRun(t *testing.T) {
 	}
 }
 
+func TestAScenarioWhoseGoroutineEndsBeforeItReturnsFailsItsRun(t *testing.T) {
+	res := run(t, Options{}, nil, nil, func(r *Run) {
+		pair(r)
+		runtime.Goexit()
+	})
+	if !slices.Equal(res.failures, []string{"the scenario's goroutine ended before the scenario returned"}) {
+		t.Errorf("the run failed with %q", res.failures)
+	}
+}
+
 func TestARunPastItsLimitFails(t *testing.T) {
 	res := run(t, Options{Limit: time.Second}, nil, nil, func(r *Run) {
 		a := r.Process("A", nil).Gate(mem.New(), "")

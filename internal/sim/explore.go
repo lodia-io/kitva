@@ -29,7 +29,8 @@ type Options struct {
 	// Twice runs every schedule twice and fails one whose two traces differ; KITVA_SIM_TWICE=1 sets it.
 	Twice bool
 	// Steps is the fewest steps the default schedule may take, and Schedules the fewest schedules the search may run,
-	// by its depth: a gate that lets calls through, or a search that misses choices, passes broken code.
+	// by its depth, the last for every depth past it: a gate that lets calls through, or a search that misses choices,
+	// passes broken code.
 	Steps     int
 	Schedules []int
 	// unnamed counts the schedules that ran without keeping their names, which only the harness's own tests read.
@@ -78,8 +79,10 @@ func Explore(t *testing.T, opts Options, scenario func(*Run)) {
 	if steps < opts.Steps {
 		t.Errorf("the default schedule makes %d steps, fewer than %d", steps, opts.Steps)
 	}
-	if opts.Depth < len(opts.Schedules) && len(e.failed) == 0 && e.count < opts.Schedules[opts.Depth] {
-		t.Errorf("%d schedules within %d departures of the default, fewer than %d", e.count, opts.Depth, opts.Schedules[opts.Depth])
+	if n := len(opts.Schedules); n > 0 && len(e.failed) == 0 {
+		if floor := opts.Schedules[min(opts.Depth, n-1)]; e.count < floor {
+			t.Errorf("%d schedules within %d departures of the default, fewer than %d", e.count, opts.Depth, floor)
+		}
 	}
 	t.Logf("%d schedules within %d departures of the default ran in %v", e.count, opts.Depth, time.Since(began).Round(time.Millisecond))
 	if opts.Twice {
@@ -335,7 +338,14 @@ func run(t *testing.T, opts Options, s schedule, parent *result, scenario func(*
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
+				returned := false
+				defer func() {
+					if !returned {
+						r.Errorf("the scenario's goroutine ended before the scenario returned")
+					}
+				}()
 				scenario(r)
+				returned = true
 			}()
 			r.loop(done)
 		})

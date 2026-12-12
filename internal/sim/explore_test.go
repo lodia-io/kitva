@@ -24,11 +24,22 @@ var searches = map[string]struct {
 	"passes": {Options{Depth: 1, Steps: 4, Schedules: []int{1, 27}}, func(r *Run) { pair(r) }},
 	"short":  {Options{Depth: 1, Steps: 5}, func(r *Run) { pair(r) }},
 	"few":    {Options{Depth: 1, Schedules: []int{1, 28}}, func(r *Run) { pair(r) }},
+	"deeper": {Options{Depth: 2, Schedules: []int{1, 1000}}, func(r *Run) { pair(r) }},
 	"fails": {Options{Depth: 1}, func(r *Run) {
 		if errors.Is(pair(r).errs["a"], ErrLost) {
 			r.Errorf("a was lost")
 		}
 	}},
+	"changes": {Options{Depth: 1}, func() func(*Run) {
+		var runs atomic.Int32
+		return func(r *Run) {
+			key := "a"
+			if runs.Add(1) > 1 {
+				key = "b"
+			}
+			_ = get(r.Process("A", func() {}).Gate(mem.New(), ""), key)
+		}
+	}()},
 	"panics": {Options{Depth: 1}, func(r *Run) {
 		if errors.Is(pair(r).errs["a"], ErrLost) {
 			panic("the code under test")
@@ -84,6 +95,9 @@ func TestExploreFailsItsTestOnAFailingScheduleAndOnASearchThatIsTooSmall(t *test
 		{"fails", []string{"KITVA_SIM_SCHEDULE=1:fail"}, true, []string{"schedule 1:fail passed"}},
 		{"short", nil, false, []string{"the default schedule makes 4 steps, fewer than 5"}},
 		{"few", nil, false, []string{"27 schedules within 1 departures of the default, fewer than 28"}},
+		{"deeper", nil, false, []string{"schedules within 2 departures of the default, fewer than 1000"}},
+		{"changes", nil, false, []string{"the run departs from the run it extends"}},
+		{"changes", []string{"KITVA_SIM_SCHEDULE=1:fail"}, false, []string{"schedule 1:fail failed", "the run departs from the run it extends"}},
 	} {
 		out, passed := explore(t, c.search, c.env...)
 		verdict := "--- FAIL: TestTheSearchAnotherTestStarts"
