@@ -96,6 +96,13 @@ func TestExploreFailsItsTestOnAFailingScheduleAndOnASearchThatIsTooSmall(t *test
 		{"short", nil, false, []string{"the default schedule makes 4 steps, fewer than 5"}},
 		{"few", nil, false, []string{"27 schedules within 1 departures of the default, fewer than 28"}},
 		{"deeper", nil, false, []string{"schedules within 2 departures of the default, fewer than 1000"}},
+		{"passes", []string{"KITVA_SIM_PART=2/4"}, true, []string{"part 2/4: 8 schedules within 1 departures of the default ran in"}},
+		{"passes", []string{"KITVA_SIM_PART=27/27"}, false, []string{"part 27/27: 1 schedules within 1 departures of the default, fewer than 2"}},
+		{"passes", []string{"KITVA_SIM_DEPTH=0", "KITVA_SIM_PART=27/27"}, true, []string{"part 27/27: 1 schedules within 0 departures"}},
+		{"passes", []string{"KITVA_SIM_SCHEDULE=1:lose", "KITVA_SIM_PART=5/4"}, true, []string{"schedule 1:lose passed; its trace:"}},
+		{"few", []string{"KITVA_SIM_PART=1/2"}, false, []string{"part 1/2: 14 schedules within 1 departures of the default, fewer than 15"}},
+		{"fails", []string{"KITVA_SIM_PART=3/4"}, false, []string{"schedule 1:lose failed"}},
+		{"fails", []string{"KITVA_SIM_PART=1/4"}, true, []string{"part 1/4: 8 schedules"}},
 		{"changes", nil, false, []string{"the run departs from the run it extends"}},
 		{"changes", []string{"KITVA_SIM_SCHEDULE=1:fail"}, false, []string{"schedule 1:fail failed", "the run departs from the run it extends"}},
 	} {
@@ -111,6 +118,15 @@ func TestExploreFailsItsTestOnAFailingScheduleAndOnASearchThatIsTooSmall(t *test
 		}
 		if passed != c.passes {
 			t.Errorf("the search %s under %q passed: %v", c.search, c.env, passed)
+		}
+	}
+}
+
+func TestAPartThatIsNoneFailsTheSearch(t *testing.T) {
+	for _, part := range []string{"2", "/", "1/", "/4", "0/4", "5/4", "-1/4", "0/0", "1/-4", "a/4", "1/b", "1/4/2", "1/4,2/4", " 1/4", "1/99999999999999999999"} {
+		out, passed := explore(t, "passes", "KITVA_SIM_PART="+part)
+		if passed || !strings.Contains(out, `KITVA_SIM_PART="`+part+`" is not a part of a search, <part>/<parts>`) {
+			t.Errorf("the search under KITVA_SIM_PART=%q passed: %v\n%s", part, passed, out)
 		}
 	}
 }

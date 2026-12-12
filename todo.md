@@ -105,7 +105,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Every `:pr-<n>`, `:sha-<12 hex>` and earlier `:main` image stays on GHCR; nothing removes old ones.
   Each carries the provenance build-push-action adds by default, which holds the build's whole GitHub event: a pull request's title and body, a push's commit messages and their authors' names and addresses.
   GHCR also lists each platform's manifest and each attestation as a version without a tag ([build-push-action#894](https://github.com/docker/build-push-action/issues/894)).
-  Before the package is made public while the repository is private, every version is deleted, those without a tag too, or the package starts anew; turning the provenance off changes only the builds after it.
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
 - After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
   Whether the scratch should answer such a write by granting the lease again is open.
@@ -127,16 +126,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The nightly draw leaves out `LoseTheWritersAnswers` and `RefuseTheWritersCalls` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names the failpoint (`filter.draws` in `test/robustness/robustness_test.go`), since on the private runner (2 vCPU, 7 GiB) PR #5's run timed out at 5 minutes validating one of them.
   A Mac validated that history as linearizable in 55 s and 12 GB: it holds 9 failed CAS deletes with no return time, which etcd's `patchOperations` cannot place.
   Undo it once etcd's validator gives a failed delete that persisted a return time, or once the runner holds such a validation: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the two `delete` calls and the 12 in `TestTheDrawReachesEveryScenario`, and this item.
-- `nightly-robustness.yml` has no `schedule:` trigger while the repository is private: it goes public soon, where standard runners cost nothing, so the organization has no payment method, and without one a private repository's jobs stop once the month's 2,000 free minutes are spent, which the nightlies would spend.
-  Add `schedule:` with `cron: "30 1 * * *"` back to it once the repository is public, and delete this item.
-
-## The mutants
-
-- `nightly-mutants.yml` has no `schedule:` trigger while the repository is private, for the reason `nightly-robustness.yml` has none.
-  Add `schedule:` with `cron: "20 4 * * *"` to it once the repository is public, and delete this item.
 
 ## The conformance run
 
-- `nightly-conformance.yml` has no `schedule:` trigger while the repository is private, for the reason `nightly-robustness.yml` has none.
-  Add `schedule:` with `cron: "10 5 * * *"` back to it once the repository is public, and delete this item.
 - `TestConformance` leaves `KIND_EXPERIMENTAL_DOCKER_NETWORK` and `KIND_EXPERIMENTAL_PROVIDER` as it finds them: on a host that sets them kind makes the cluster elsewhere than the network or the provider Kitva runs on, and the run fails.

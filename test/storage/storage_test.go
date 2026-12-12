@@ -44,6 +44,9 @@ func TestStorage(t *testing.T) {
 
 	// The race detector's exit waits a second by default, once for every server a test starts.
 	env := []string{"KITVA_BINARY=" + kitva, "GORACE=atexit_sleep_ms=0", "KUBE_PANIC_WATCH_DECODE_ERROR=true"}
+	if shm, err := os.Stat("/dev/shm"); err == nil && shm.IsDir() {
+		env = append(env, "TMPDIR=/dev/shm")
+	}
 	var runs []Run
 	for _, p := range packages {
 		began := time.Now()

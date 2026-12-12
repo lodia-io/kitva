@@ -11,7 +11,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
   The blocks run alike in bash and zsh, name the kubeconfig in every `kubectl` and `helm` command, have `kind` write its kubeconfig to a file of the recipe's own, and wait with a bound.
 - **Each recipe has a workflow of its own** that runs every night, on demand, and on a pull request that changes the recipe's document, its files, its check, `run.sh` or the workflow; never on Kitva's code, which `ci.yml` covers.
   The k3s recipe runs on an arm64 runner and the vCluster recipe on an amd64 one, so that each architecture runs a recipe every night.
-- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request that changes the `Dockerfile`, the `Makefile`, `go.mod`, `go.sum` or the workflow.
+- **The image** is built on one amd64 runner from binaries cross-compiled for amd64 and arm64, which the Dockerfile copies by `TARGETARCH`, and pushed to `ghcr.io/lodia-io/kitva`: `:main` and `:sha-<12 hex>` from `main`, `:pr-<number>` from a pull request that changes the `Dockerfile`, the `Makefile`, `go.mod`, `go.sum` or the workflow; one from a fork builds no image, since its token cannot push.
   The pushed image is then started on an amd64 and an arm64 runner, each of which must pull its own architecture and see `/readyz` pass.
   The package is private and linked to the repository; until the first release the recipes build `kitva:dev` with `make image`.
 - **Every Kitva of a recipe serves TLS and asks for a client certificate.**
@@ -57,7 +57,6 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
 ## Consequences
 
 - **Measured in CI on 2026-12-10**: the k3s recipe took 4 minutes on arm64, the vCluster recipe 6.8 on amd64.
-  GitHub Free gives a private repository's organization $12 of runner time a month, about 2,000 minutes on Linux x64; the two recipes take about 330 a month.
 - **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
   So a stop in order was not reliably sooner than a kill there, 5.2–6.1 s against 5.5–8.3 s, and its first write came 1.7–2.5 s after the old pod was gone; on a Mac it came after 3.3 s against 8.2 s.
   At rest for 180 s the writer sent 89 or 90 requests, all renewals, the standby 716 or 718, half reads of the lock and half reads of the log's next index, and the log took no append.

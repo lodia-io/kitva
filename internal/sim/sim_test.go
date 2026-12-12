@@ -523,6 +523,50 @@ func TestTheSearchOffersEveryFaultOfAWriteAndEveryOtherPendingCall(t *testing.T)
 	}
 }
 
+func TestThePartsOfASearchRunEachOfItsSchedulesOnce(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		depth    int
+		scenario func(*Run)
+	}{
+		{"one process", 3, func(r *Run) {
+			a := r.Process("A", func() {}).Gate(mem.New(), "")
+			for range 3 {
+				_ = get(a, "k")
+			}
+		}},
+		{"two processes", 2, func(r *Run) { pair(r) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			whole := search(t, Options{Depth: c.depth, All: true}, c.scenario)
+			firsts := 0
+			for _, s := range whole.ran {
+				if s != "" && !strings.Contains(s, ",") {
+					firsts++
+				}
+			}
+			if len(whole.failed) > 0 || firsts < 12 || len(whole.ran) < 3*firsts {
+				t.Fatalf("the whole search runs %d schedules, %d of them of one departure, and fails %v", len(whole.ran), firsts, whole.failed)
+			}
+			slices.Sort(whole.ran)
+			for _, parts := range []int{1, 2, 3, firsts + 1} {
+				ran := []string{""}
+				for part := 1; part <= parts; part++ {
+					e := search(t, Options{Depth: c.depth, All: true, part: part, parts: parts}, c.scenario)
+					if len(e.failed) > 0 || e.ran[0] != "" || part > firsts != (len(e.ran) == 1) {
+						t.Errorf("part %d of %d ran %q and failed %v", part, parts, e.ran, e.failed)
+					}
+					ran = append(ran, e.ran[1:]...)
+				}
+				slices.Sort(ran)
+				if !slices.Equal(ran, whole.ran) {
+					t.Errorf("%d parts ran %d schedules\n%s\nthe whole search %d\n%s", parts, len(ran), strings.Join(ran, "\n"), len(whole.ran), strings.Join(whole.ran, "\n"))
+				}
+			}
+		})
+	}
+}
+
 func TestAFailureIsReportedWithItsScheduleAtEveryDepth(t *testing.T) {
 	for _, schedule := range []string{"", "3:lose", "1:fail,3:lose"} {
 		e := search(t, Options{Depth: 2, All: true}, func(r *Run) {

@@ -33,6 +33,10 @@ type Options struct {
 	// passes broken code.
 	Steps     int
 	Schedules []int
+	// part of parts, which KITVA_SIM_PART sets as 2/4, is the share of the search that runs, all of it if zero: the
+	// default schedule, and of the schedules of one departure, in the order the search makes them, the part'th and each
+	// parts'th after it, with every schedule that extends those.
+	part, parts int
 	// unnamed counts the schedules that ran without keeping their names, which only the harness's own tests read.
 	unnamed bool
 }
@@ -58,6 +62,17 @@ func Explore(t *testing.T, opts Options, scenario func(*Run)) {
 		}
 		opts.Depth = depth
 	}
+	named := ""
+	if text := os.Getenv("KITVA_SIM_PART"); text != "" {
+		part, parts, _ := strings.Cut(text, "/")
+		p, err := strconv.Atoi(part)
+		n, errN := strconv.Atoi(parts)
+		if err != nil || errN != nil || p < 1 || p > n {
+			t.Fatalf("KITVA_SIM_PART=%q is not a part of a search, <part>/<parts>", text)
+		}
+		opts.part, opts.parts = p, n
+		named = "part " + text + ": "
+	}
 	opts.All = opts.All || os.Getenv("KITVA_SIM_ALL") == "1"
 	opts.Twice = opts.Twice || os.Getenv("KITVA_SIM_TWICE") == "1"
 	opts.unnamed = true
@@ -80,11 +95,14 @@ func Explore(t *testing.T, opts Options, scenario func(*Run)) {
 		t.Errorf("the default schedule makes %d steps, fewer than %d", steps, opts.Steps)
 	}
 	if n := len(opts.Schedules); n > 0 && len(e.failed) == 0 {
-		if floor := opts.Schedules[min(opts.Depth, n-1)]; e.count < floor {
-			t.Errorf("%d schedules within %d departures of the default, fewer than %d", e.count, opts.Depth, floor)
+		// Every part runs the default, so its share is of the others, rounded up: parts that together miss the whole's
+		// floor do not each reach their own.
+		parts := max(1, opts.parts)
+		if floor := 1 + (opts.Schedules[min(opts.Depth, n-1)]-1+parts-1)/parts; e.count < floor {
+			t.Errorf("%s%d schedules within %d departures of the default, fewer than %d", named, e.count, opts.Depth, floor)
 		}
 	}
-	t.Logf("%d schedules within %d departures of the default ran in %v", e.count, opts.Depth, time.Since(began).Round(time.Millisecond))
+	t.Logf("%s%d schedules within %d departures of the default ran in %v", named, e.count, opts.Depth, time.Since(began).Round(time.Millisecond))
 	if opts.Twice {
 		t.Logf("each ran twice: %d pairs of traces the same, %d different", e.same, e.count-e.same)
 	}
@@ -138,6 +156,7 @@ type explorer struct {
 	mu      sync.Mutex
 	wake    *sync.Cond
 	open    [][]*family
+	firsts  int
 	running int
 	count   int
 	ran     []string
@@ -179,6 +198,12 @@ func (e *explorer) take() (schedule, *result, bool) {
 			for len(e.open[depth]) > 0 {
 				f := e.open[depth][0]
 				if s, ok := f.next(); ok {
+					if depth == 0 {
+						e.firsts++
+						if (e.firsts-e.opts.part)%max(1, e.opts.parts) != 0 {
+							continue
+						}
+					}
 					e.running++
 					return s, f.parent, true
 				}

@@ -89,7 +89,7 @@ jobs:
       - run: KUBECONFIG=/nonexistent go test -count=1 -race ./...
       - run: ./with-kitva.sh
 
-  robustness:
+  robustness-harness:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
