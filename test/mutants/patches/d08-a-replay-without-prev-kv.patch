@@ -1,5 +1,6 @@
 A replay without `prev_kv`: `Apply` leaves the `prev_kv` of each replayed event empty
 Fails: ./internal/server TestAStartFromTheBucketAlone
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/mvcc/mvcc.go b/internal/mvcc/mvcc.go
 index a5155b3..c17aed2 100644
 --- a/internal/mvcc/mvcc.go

@@ -116,7 +116,7 @@ func newWorld(r *sim.Run) *world {
 	return &world{
 		r:        r,
 		store:    store,
-		log:      &record{Journal: store, store: store, first: map[uint64]*kitvapb.Segment{}, late: map[string]bool{}},
+		log:      &record{Journal: store, store: store, r: r, first: map[uint64]*kitvapb.Segment{}, gone: map[uint64]bool{}, late: map[string]bool{}},
 		slots:    []*slot{{name: "A", done: make(chan struct{})}, {name: "B", done: make(chan struct{})}},
 		began:    time.Now(),
 		ackedAt:  map[int]int64{},
@@ -355,6 +355,9 @@ func (w *world) read(id int, n *Node) (int, int64, bool) {
 	if len(got.Kvs) > 0 {
 		value, _ = strconv.Atoi(string(got.Kvs[0].Value))
 		rev = got.Kvs[0].ModRevision
+	}
+	if got.Header.Revision != max(rev, 1) {
+		w.r.Errorf("a read answers at revision %d what the only key held at %d", got.Header.Revision, rev)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -628,7 +631,7 @@ func historyDiffers(a, b []entry) string {
 		return fmt.Sprintf("a watch history of revisions %v against %v", ra, rb)
 	}
 	for i := range a {
-		if !slices.EqualFunc(a[i].events, b[i].events, func(x, y *mvccpb.Event) bool { return x.Type == y.Type && proto.Equal(x.Kv, y.Kv) }) {
+		if !slices.EqualFunc(a[i].events, b[i].events, func(x, y *mvccpb.Event) bool { return proto.Equal(x, y) }) {
 			return fmt.Sprintf("the events of revision %d are %v against %v", a[i].rev, a[i].events, b[i].events)
 		}
 	}
@@ -772,9 +775,11 @@ func (w *world) checkShape() {
 type record struct {
 	journal.Journal
 	store *sim.Shared
+	r     *sim.Run
 
 	mu          sync.Mutex
 	first       map[uint64]*kitvapb.Segment
+	gone        map[uint64]bool
 	checkpoints []checkpoint
 	late        map[string]bool
 	trims       map[uint64]int
@@ -854,6 +859,12 @@ func (j *record) landed(key string, data []byte) {
 	if lock.Released {
 		j.released++
 	}
+	for n := uint64(1); n <= lock.Collected; n++ {
+		if seg := j.first[n]; seg != nil && !j.gone[n] && (len(seg.Records) == 0 || seg.Records[0].GetTermStart() == nil) {
+			j.r.Errorf("the lock says the log is collected through %d, and segment %d was never trimmed", lock.Collected, n)
+			break
+		}
+	}
 	j.holder = lock.Holder
 }
 
@@ -866,6 +877,9 @@ func (j *record) Trim(ctx context.Context, log string, indexes ...uint64) error 
 			j.trims = map[uint64]int{}
 		}
 		j.trims[term]++
+		for _, n := range indexes {
+			j.gone[n] = true
+		}
 		j.trimmed = max(j.trimmed, slices.Max(indexes))
 		j.mu.Unlock()
 	}
