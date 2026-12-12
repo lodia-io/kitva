@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -1031,6 +1032,53 @@ func TestEveryCallThatAsksForACollectionIsAnswered(t *testing.T) {
 			case <-answered:
 			case <-time.After(time.Minute):
 				t.Fatalf("round %d: a call that asked for a collection was never answered", round)
+			}
+		}
+	})
+}
+
+func TestMemoryGoesBackOnceOneMiBWentThroughIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		state := func(size int) []*mvccpb.KeyValue {
+			return []*mvccpb.KeyValue{{Key: []byte("k"), Value: make([]byte, size), ModRevision: 2, CreateRevision: 2, Version: 1}}
+		}
+		begin := func(l *Ledger) {
+			h.must(l.Acquire(h.ctx, func() {}))
+			h.must(l.Begin(h.ctx, &recorded{}))
+		}
+		write := func(l *Ledger, size int) {
+			h.must(l.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: state(size)[0]}}}}}}))
+		}
+		checkpoint := func(l *Ledger, size int) {
+			h.must(l.Checkpoint(h.ctx, l.Loaded(), &kitvapb.CheckpointHeader{Revision: 2}, state(size), 0, 0))
+		}
+		a, _ := h.open()
+		b, _ := h.open()
+		c, _ := h.open()
+		begin(a)
+		const small, large = 1 << 10, 1 << 20
+		for _, step := range []struct {
+			name  string
+			do    func()
+			freed uint32
+		}{
+			{"a small checkpoint", func() { write(a, small); checkpoint(a, small) }, 0},
+			{"a checkpoint of 1 MiB", func() { write(a, small); checkpoint(a, large) }, 1},
+			{"a start from it", func() { h.must(b.Load(h.ctx, &recorded{})) }, 1},
+			{"a small checkpoint once that state is gone", func() { write(a, small); checkpoint(a, small) }, 1},
+			{"a small checkpoint after a small one", func() { write(a, small); checkpoint(a, small) }, 0},
+			{"a small checkpoint after 1 MiB of log", func() { write(a, large); checkpoint(a, small) }, 1},
+			{"a start from 1 MiB of log", func() { write(a, large); a.Release(h.ctx); begin(c) }, 0},
+			{"its first checkpoint, a small one", func() { write(c, small); checkpoint(c, small) }, 1},
+		} {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			step.do()
+			runtime.ReadMemStats(&after)
+			if got := after.NumForcedGC - before.NumForcedGC; got != step.freed {
+				t.Errorf("%s gave memory back %d times, want %d", step.name, got, step.freed)
 			}
 		}
 	})

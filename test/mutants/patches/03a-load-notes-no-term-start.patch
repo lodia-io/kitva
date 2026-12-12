@@ -2,10 +2,10 @@ No term start noted by `Load`
 Fails: ./internal/ledger TestATermStartLearnedByFollowingIsKept
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
-index 3ebec59..f29e9a6 100644
+index 9ee7f82..6fd7988 100644
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -82,11 +82,6 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
+@@ -81,11 +81,6 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
  			state.Replay(segment)
  			l.seen = max(l.seen, segment.Term)
  			l.loaded.Add(1)
@@ -16,4 +16,4 @@ index 3ebec59..f29e9a6 100644
 -			}
  			l.sinceCkptN++
  			l.sinceCkptB += sizes[i]
- 		}
+ 			l.passed += sizes[i]
