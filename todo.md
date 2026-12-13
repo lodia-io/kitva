@@ -74,6 +74,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Only an answer from an absence checks the root, and closing this needs a `stat` before every answer.
 - A file that an outsider replaces with an empty directory between a delete's `Lstat` and its `Remove` is removed, since `os.Root.Remove` falls back to `rmdir`.
 - A directory removed from outside under a running journal makes the creates into it not known until the journal is opened again, and one made again by a deeper first use leaves its entry in its parent unsynced.
+- A disk that hangs holds the calls made to it, whose contexts the journal does not look at, and the holder sends one more read of its lock every `-lock-renew`.
+  Each holds a thread, 1,800 an hour at the defaults, and Go ends a process at 10,000 of them: after some five and a half hours on a mount that hangs.
 - A process stopped while it holds a directory's `flock` blocks every replace, delete and trim there until it resumes or dies.
 - No test names a filesystem, and none loses power: ext4, XFS, btrfs, APFS and the durability of a write through a power loss are not tested.
 - `kitva fork` on this journal can make its pin and the branch's `root` durable over a checkpoint of the source that a power loss then loses, on a filesystem that does not order directory syncs.
@@ -110,7 +112,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
 - After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
   Whether the scratch should answer such a write by granting the lease again is open.
-- In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
+- In CI on amd64, when the writer still wrote its lock every 2 s, a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
 
 ## The storage tests
 

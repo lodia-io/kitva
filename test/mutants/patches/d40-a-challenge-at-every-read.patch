@@ -1,6 +1,6 @@
 A challenge at every read: a node that waits challenges the holder each time it reads the lock
 Fails: ./internal/ledger TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities
-Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWrites
+Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWritesTheLog
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

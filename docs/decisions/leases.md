@@ -8,7 +8,7 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 - **A grant and a revocation are records of the log.**
   A lease's expiry deletes its keys in one revision, as a transaction of the log with its events, in the order etcd sorts them.
 - **When a lease ends is kept in memory only**, as in etcd.
-  A start gives every lease its full time again: the writer before it ended at least a lock's validity ago and nobody kept time meanwhile, so a lease may end late but never early.
+  A start gives every lease its full time again, since nobody kept time between the writer before it and this one, so a lease may end late but never early.
 - **`kitva run -memory` is a scratch**: the same binary with no journal, no lock and an empty state at every start.
   It holds what `kube-apiserver` writes in volume and can lose: with `--etcd-servers-overrides=/events#<scratch>,coordination.k8s.io/leases#<scratch>`, a cluster's Events and Leases stay out of the log.
 
@@ -24,7 +24,7 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 - A scratch that restarts loses its Leases and Events.
   An Event written under a lease the API server granted before the restart then fails with `requested lease not found`, for up to the 60 s the API server reuses a lease ([lease_manager.go](https://github.com/kubernetes/kubernetes/blob/v1.36.6/staging/src/k8s.io/apiserver/pkg/storage/etcd3/lease_manager.go)), and client-go does not send again an Event the server rejected ([event.go](https://github.com/kubernetes/kubernetes/blob/v1.36.6/staging/src/k8s.io/client-go/tools/record/event.go)), so the Events that client-go's recorders send in that minute are lost ([recipes](recipes.md)).
   What a restart does to a cluster's own leader elections is not measured.
-- A lease granted before a start may live up to a lock's validity longer than its TTL says.
+- A lease granted before a start may live longer than its TTL says by the whole TTL again and by the time in which nobody served.
 
 ## Code
 

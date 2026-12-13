@@ -52,8 +52,8 @@ const (
 //     sent earlier with an outcome that is not known. Kitva lists only directories with no deeper levels, so a
 //     journal MAY list one level or all.
 //  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
-//     writes never both succeed against the same state, and a write answered is seen by every later call from any
-//     process.
+//     writes never both succeed against the same state, and a write that was answered, or that a read has returned,
+//     is seen by every later call from any process.
 //  10. Every write MUST be durable, within the failure domain the journal states, once any call has observed it,
 //     answered or returned by a read. A store that can show a commit before it is durable is outside this contract
 //     unless the journal reads only what is durable; so are asynchronous replication with failover, lifecycle expiry

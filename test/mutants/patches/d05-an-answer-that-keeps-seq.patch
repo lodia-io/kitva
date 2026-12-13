@@ -1,6 +1,6 @@
 An answer to a challenge that keeps `seq`: it brings back the bytes and the tag of before the challenge
 Fails: ./internal/ledger TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities TestAWriterWhoseWritesOfTheLockLandUnansweredKeepsItValid TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge
-Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWrites
+Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWritesTheLog
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

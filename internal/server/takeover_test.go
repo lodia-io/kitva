@@ -88,7 +88,7 @@ func (u *unchallenged) Get(ctx context.Context, key string) ([]byte, string, err
 	return data, tag, err
 }
 
-func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
+func TestASecondNodeBesideALivingOneNeverWritesTheLog(t *testing.T) {
 	mem := testBucket(t)
 	locks := &unchallenged{Journal: mem}
 	a := startNode(t, locks, "t/", nil)
