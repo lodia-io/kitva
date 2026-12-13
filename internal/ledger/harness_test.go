@@ -98,7 +98,7 @@ func every(p *plan) { p.every = true }
 
 func meanwhile(f func()) func(*plan) { return func(p *plan) { p.meanwhile = f } }
 
-func skip(n int) func(*plan) { return func(p *plan) { p.skip = n } }
+func second(p *plan) { p.skip = 1 }
 
 func answering(err error) func(*plan) { return func(p *plan) { p.answer = err } }
 

@@ -3,7 +3,7 @@ Fails: ./internal/ledger TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceI
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -116,7 +116,7 @@
+@@ -121,7 +121,7 @@
  			}
  			behind = held.Floor > l.from
  			l.from = math.MaxUint64
@@ -11,8 +11,8 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 +			l.again = l.again || behind && held.Holder != l.id
  		}
  		own := held.Holder == l.id && !held.Released
- 		validity := time.Duration(held.TtlMs) * time.Millisecond
-@@ -133,7 +133,7 @@
+ 		if own {
+@@ -143,7 +143,7 @@
  			poll = step
  		case own && held.Challenger != "":
  			next = rewritten(held)

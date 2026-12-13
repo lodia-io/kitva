@@ -93,13 +93,14 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			}
 		}
 		follow()
-		if err := led.Acquire(ctx, follow); err != nil {
-			return stopped(err)
+		err := led.Acquire(ctx, follow)
+		if err == nil {
+			err = led.Begin(ctx, n.Server)
 		}
-		if err := led.Begin(ctx, n.Server); err != nil {
+		if err != nil {
 			if wasKilled() {
 				led.Abandon()
-			} else if !errors.Is(err, ledger.ErrFenced) {
+			} else {
 				led.Release(context.WithoutCancel(ctx))
 			}
 			return stopped(err)

@@ -1,0 +1,16 @@
+A stop releases the lock its node challenged: `Acquire` notes its challenge as a take, so a standby's stop releases a living writer's lock
+Fails: ./internal/ledger TestAStopThatMeetsAChallengeLeavesTheLockToItsHolder
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -164,9 +164,7 @@
+ 			l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
+ 		}
+ 		if next != nil {
+-			if next.Holder == l.id {
+-				note(next, tag)
+-			}
++			note(next, tag)
+ 			sent := time.Now()
+ 			newTag, cut, err := l.writeLock(ctx, writing, next, tag)
+ 			switch {

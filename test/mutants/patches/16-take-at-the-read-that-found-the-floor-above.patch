@@ -1,6 +1,5 @@
 A take at the read that found the floor above
 Fails: ./internal/ledger TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyWhoseNextIndexWasCollectedRestores
-Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

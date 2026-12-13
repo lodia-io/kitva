@@ -1,14 +1,14 @@
 A write of the lock that drops the floor: in `Release`
-Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestACallThatFailsOtherwiseThanByItsWritersStopWarns TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestACallThatFailsOtherwiseThanByItsWritersStopWarns TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns TestAReleaseIsSentAgainUntilTheLockIsKnownToBeReleased TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -353,6 +353,7 @@
- 	l.validUntil = time.Time{}
- 	last, tag := rewritten(l.lock), l.lockTag
- 	last.Released, last.Collected = true, l.collected
-+	last.Floor = 0
- 	l.mu.Unlock()
- 	if _, _, err := l.writeLock(ctx, 5*l.Deadline/2, last, tag); err != nil {
- 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+@@ -371,6 +371,7 @@
+ 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+ 		last := rewritten(lock)
+ 		last.Released, last.Collected = true, max(last.Collected, collected)
++		last.Floor = 0
+ 		_, _, err := l.writeLock(ctx, 3*l.Deadline/2, last, tag)
+ 		if err != nil {
+ 			held, heldTag, _, unread := l.readLock(ctx, l.Deadline)

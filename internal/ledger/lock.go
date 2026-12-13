@@ -100,6 +100,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var watched time.Duration
 	var last, challenged time.Time
 	var asked *kitvapb.Lock
+	note := func(lock *kitvapb.Lock, tag string) {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.lock, l.lockTag = lock, tag
+	}
 	for {
 		sent := time.Now()
 		held, tag, cut, err := l.readLock(ctx, reading)
@@ -119,6 +124,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			l.again = l.again || behind
 		}
 		own := held.Holder == l.id && !held.Released
+		if own {
+			note(held, tag)
+		} else if err == nil && tag != l.lockTag {
+			note(nil, "")
+		}
 		validity := time.Duration(held.TtlMs) * time.Millisecond
 		var next *kitvapb.Lock
 		poll := l.Renew
@@ -154,6 +164,9 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
 		}
 		if next != nil {
+			if next.Holder == l.id {
+				note(next, tag)
+			}
 			sent := time.Now()
 			newTag, cut, err := l.writeLock(ctx, writing, next, tag)
 			switch {
@@ -339,24 +352,47 @@ func (l *Ledger) Abandon() {
 	}
 }
 
-// Release stops keeping the lock and marks it released, so that the next writer need not wait. It gives the write 5 s at
-// the default Deadline and sends it once.
+// Release stops keeping the lock and writes it released, so that the next writer need not wait. A take that no read has
+// settled is closed the same way: what it would write goes out released under the tag it named, so one of the two lands at
+// most. After an answer other than success a read says whether the lock is released, this ledger's under another tag, as
+// where a write that was cut short has landed or a challenge has, or another's; and it is written again until it is known
+// to be released, for 5 s at the default Deadline, 3 s for a write and 2 s for the read that says what became of it.
 func (l *Ledger) Release(ctx context.Context) {
-	if l.stop == nil {
-		return
-	}
 	l.Abandon()
-	if l.ended(nil) != nil {
-		return
-	}
 	l.mu.Lock()
 	l.validUntil = time.Time{}
-	last, tag := rewritten(l.lock), l.lockTag
-	last.Released, last.Collected = true, l.collected
+	lock, tag, collected := l.lock, l.lockTag, l.collected
 	l.mu.Unlock()
-	if _, _, err := l.writeLock(ctx, 5*l.Deadline/2, last, tag); err != nil {
-		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+	if lock == nil {
 		return
 	}
-	l.Log.InfoContext(ctx, "the lock is released")
+	ctx, cancel := context.WithTimeout(ctx, 5*l.Deadline/2)
+	defer cancel()
+	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		last := rewritten(lock)
+		last.Released, last.Collected = true, max(last.Collected, collected)
+		_, _, err := l.writeLock(ctx, 3*l.Deadline/2, last, tag)
+		if err != nil {
+			held, heldTag, _, unread := l.readLock(ctx, l.Deadline)
+			switch {
+			case unread != nil && !errors.Is(unread, errNoLock) || unread == nil && heldTag == tag:
+			case held.Holder != l.id:
+				return
+			case held.Released:
+				err = nil
+			default:
+				lock, tag = held, heldTag
+			}
+		}
+		if err == nil {
+			l.Log.InfoContext(ctx, "the lock is released")
+			return
+		}
+		select {
+		case <-ctx.Done():
+			l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+			return
+		case <-time.After(wait):
+		}
+	}
 }

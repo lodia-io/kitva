@@ -691,6 +691,58 @@ func TestANodeThatEndsOtherwiseThanByAStopReturnsAnError(t *testing.T) {
 	}
 }
 
+func TestANodeThatEndsBeforeItServesLeavesNoLockHeld(t *testing.T) {
+	unparsable := func(t *testing.T, j journal.Journal) {
+		if err := j.Append(t.Context(), "t/", 1, []byte("not a segment")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		how     string
+		plant   func(t *testing.T, j journal.Journal)
+		op, key string
+		fails   bool
+	}{
+		{"its Begin fails", unparsable, "", "", true},
+		{"it is stopped as it takes the lock", nil, "create", "t/lock", false},
+		{"it is stopped as its term starts", nil, "append", "t/log/", false},
+		{"it is stopped as it confirms its term", nil, "replace", "t/lock", false},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			mem := testBucket(t)
+			if c.plant != nil {
+				c.plant(t, mem)
+			}
+			n := newNode(t, deaf{mem}, "t/", nil)
+			if c.op == "" {
+				n.serve(t)
+			} else {
+				reached := freezeAtFirst(n, c.op, c.key)
+				n.serve(t)
+				<-reached
+				n.stop()
+				n.gate.thaw()
+			}
+			select {
+			case err := <-n.done:
+				if (err != nil) != c.fails {
+					t.Errorf("the node ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the node does not end")
+			}
+			data, _, err := mem.Get(t.Context(), "t/lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := &kitvapb.Lock{}
+			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.ID() {
+				t.Errorf("the node left the lock %v, %v", lock, err)
+			}
+		})
+	}
+}
+
 func TestACheckpointBoundsTheLog(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 10 })

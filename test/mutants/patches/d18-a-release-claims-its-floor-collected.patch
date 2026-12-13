@@ -1,14 +1,15 @@
 A release claims its floor collected: `Release` writes `collected` as the floor, so what a collection cut short left below it is never trimmed
+Fails: ./internal/ledger TestAReleaseIsSentAgainUntilTheLockIsKnownToBeReleased TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -352,7 +352,7 @@
- 	l.mu.Lock()
- 	l.validUntil = time.Time{}
- 	last, tag := rewritten(l.lock), l.lockTag
--	last.Released, last.Collected = true, l.collected
-+	last.Released, last.Collected = true, last.Floor
- 	l.mu.Unlock()
- 	if _, _, err := l.writeLock(ctx, 5*l.Deadline/2, last, tag); err != nil {
- 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+@@ -370,7 +370,7 @@
+ 	defer cancel()
+ 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+ 		last := rewritten(lock)
+-		last.Released, last.Collected = true, max(last.Collected, collected)
++		last.Released, last.Collected = true, max(last.Floor, collected)
+ 		_, _, err := l.writeLock(ctx, 3*l.Deadline/2, last, tag)
+ 		if err != nil {
+ 			held, heldTag, _, unread := l.readLock(ctx, l.Deadline)

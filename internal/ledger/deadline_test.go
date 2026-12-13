@@ -430,24 +430,6 @@ func TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands(t *testing.T)
 	})
 }
 
-func TestAReleaseGetsFiveSecondsAndIsSentOnce(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, aw := writer(h)
-		aw.on("replace", "t/lock", hold, every)
-		before := len(aw.sent("replace", "t/lock"))
-		started := time.Now()
-		a.Release(context.Background())
-		if took := time.Since(started); took != 5*time.Second {
-			t.Errorf("a release that is never answered took %v, want 5s", took)
-		}
-		if got := aw.limits("replace", "t/lock")[before:]; !slices.Equal(got, seconds(5)) {
-			t.Errorf("the release was sent with %v, want 5s once", got)
-		}
-	})
-}
-
 func TestTheProbeSendsACallFourTimesAndWithTwiceAsLongAfterACut(t *testing.T) {
 	for _, c := range []struct {
 		mode   mode

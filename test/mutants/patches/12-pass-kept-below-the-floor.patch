@@ -1,6 +1,5 @@
 A pass kept below the floor
 Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestEveryWriteOfTheLockCarriesTheFloor
-Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

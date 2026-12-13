@@ -83,6 +83,7 @@ type Ledger struct {
 
 	mu sync.Mutex
 	// lock is the last version of the lock known to have been in the journal while this ledger held it, under lockTag.
+	// Until it holds it, they are a take that no read has settled, and the tag it named, which Release closes.
 	lock       *kitvapb.Lock
 	lockTag    string
 	validUntil time.Time

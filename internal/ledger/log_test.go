@@ -258,7 +258,7 @@ func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing
 		b.Release(h.ctx)
 		h.must(held.land())
 		sw.on("replace", "t/lock", lose).open()
-		sw.on("get", "t/lock", fail, skip(1))
+		sw.on("get", "t/lock", fail, second)
 		take.open()
 		h.must(<-taken)
 		if len(sw.sent("replace", "t/lock")) != 2 {

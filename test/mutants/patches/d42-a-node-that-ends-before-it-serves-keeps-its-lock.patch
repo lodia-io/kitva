@@ -1,0 +1,14 @@
+A node that ends before it serves keeps its lock: a `Begin` that fails, and a stop that meets one or a take, leave the lock held for its whole validity
+Fails: ./internal/server TestANodeThatEndsBeforeItServesLeavesNoLockHeld
+diff --git a/internal/server/node.go b/internal/server/node.go
+--- a/internal/server/node.go
++++ b/internal/server/node.go
+@@ -101,7 +101,7 @@
+ 			if wasKilled() {
+ 				led.Abandon()
+ 			} else {
+-				led.Release(context.WithoutCancel(ctx))
++				led.Abandon()
+ 			}
+ 			return stopped(err)
+ 		}

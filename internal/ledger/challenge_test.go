@@ -347,8 +347,8 @@ func TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt(t *testing.T)
 		a, _ := writer(h)
 		a.Abandon()
 		b, bw := h.open()
-		bw.on("replace", "t/lock", lose, skip(1)).open()
-		bw.on("replace", "t/lock", fail, skip(1), every)
+		bw.on("replace", "t/lock", lose, second).open()
+		bw.on("replace", "t/lock", fail, second, every)
 		began := h.acquire(b, &recorded{})
 		go func() {
 			if err := <-began; err == nil {
