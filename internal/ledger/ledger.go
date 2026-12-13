@@ -5,11 +5,11 @@
 // appended only if its index is absent, and a writer appends them strictly one after another, so a writer whose
 // next index is taken has been replaced. An append that lands late can still put a segment back at an index a
 // collection trimmed, so a collection first raises the lock's floor to what it trims, a term's first segment is
-// never collected, a new writer confirms its first segment with a renewal before it serves, and a reader whose
+// never collected, a new writer confirms its first segment with a write of the lock before it serves, and a reader whose
 // pass started below the floor starts over. So no answer, acknowledgement or start rests on any value at an index
 // but the first one written there, except on two branches whose names flatten alike, which share one pin. The lock
 // also keeps a second writer from trying while the first is alive, and bounds how long the first may answer reads
-// after it has stopped renewing.
+// once it no longer reads that the lock is its own.
 package ledger
 
 import (
@@ -54,12 +54,21 @@ type Config struct {
 	Journal journal.Journal
 	// Prefix ends with a slash; it names the ledger's log, and its objects start with it.
 	Prefix string
-	// TTL is how long a lock stays valid after its last renewal; Renew is how often it is renewed.
+	// TTL is how long another node watches this ledger's lock under a challenge before it takes it; Renew is how often
+	// the holder reads its lock, and a node that waits reads another's between its challenges.
 	TTL, Renew time.Duration
+	// Challenge is the longest that a node which waits leaves between two challenges of a holder that answers them, five
+	// times TTL if zero.
+	Challenge time.Duration
 	// Deadline is how long a small call of the journal may go unanswered before it is cut, 2 s if zero; how long the
 	// others may are multiples of it.
 	Deadline time.Duration
-	Log      *slog.Logger
+	// Address is where this node's admin port is reached, which its lock carries for the nodes that wait; empty if nobody
+	// told.
+	Address string
+	// Ask asks the node at an address for its sign of life, nil where this node only challenges it in the lock.
+	Ask func(ctx context.Context, address string) (Sign, error)
+	Log *slog.Logger
 }
 
 type Ledger struct {
@@ -78,7 +87,9 @@ type Ledger struct {
 	from  uint64
 	again bool
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// lock is the last version of the lock known to have been in the journal while this ledger held it, under lockTag.
+	// Until it holds it, they are a take that no read has settled, and the tag it named, which Release closes.
 	lock       *kitvapb.Lock
 	lockTag    string
 	validUntil time.Time
@@ -89,11 +100,13 @@ type Ledger struct {
 	passed int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
-	// want is the floor a collection asks the renewals for; renewed is closed and replaced at each renewal.
+	// want is the floor a collection asks the lock for, and raised says that it has asked; written is closed and
+	// replaced each time lock takes another version.
 	want    uint64
-	renewed chan struct{}
+	raised  chan struct{}
+	written chan struct{}
 	// collected is how far collections finished, from the lock this ledger took and its own collections since, and
-	// at least through on a branch; the next renewal writes it into the lock.
+	// at least through on a branch; the next write of the lock, whatever it is for, carries it.
 	collected uint64
 	// next is the collection that starts once the one running is over, which every call that asks for one joins
 	// meanwhile; running says a goroutine runs them.
@@ -126,8 +139,8 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
-	cfg.Deadline = cmp.Or(cfg.Deadline, deadline)
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, renewed: make(chan struct{}), lost: make(chan struct{})}
+	cfg.Deadline, cfg.Challenge = cmp.Or(cfg.Deadline, deadline), cmp.Or(cfg.Challenge, 5*cfg.TTL)
+	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err
 	}

@@ -10,14 +10,13 @@ import (
 	"go.kitva.io/kitva/internal/kitvapb"
 )
 
+var defaults = Config{Prefix: "t/", TTL: 6 * time.Second, Renew: 2 * time.Second}
+
 func writerAtTheDefaults(h *harness) (*Ledger, *wire) {
-	w := &wire{Journal: h.mem, t: h.t}
-	a, err := Open(h.ctx, Config{Journal: w, Prefix: "t/", TTL: 6 * time.Second, Renew: 2 * time.Second, Log: h.log})
-	h.must(err)
-	h.ledgers, h.wires = append(h.ledgers, a), append(h.wires, w)
+	a, aw := h.openWith(defaults)
 	h.must(a.Acquire(h.ctx, func() {}))
 	h.must(a.Begin(h.ctx, &recorded{}))
-	return a, w
+	return a, aw
 }
 
 func TestAWriterIsStuckAValidityAfterItsAppendsFirstDeadlineAndUntilItLands(t *testing.T) {
@@ -109,7 +108,7 @@ func TestAWriterFencedWhileItsAppendOnlyFailsStopsTryingIt(t *testing.T) {
 		defer h.close()
 		a, aw := writer(h)
 		aw.on("append", "t/*", fail, every)
-		cutOff := aw.on("replace", "t/lock", fail, every)
+		cutOff := aw.on("*", "t/lock", fail, every)
 		ended := make(chan error, 1)
 		go func() { ended <- a.Append(h.ctx, txn(2)) }()
 		<-cutOff.reached

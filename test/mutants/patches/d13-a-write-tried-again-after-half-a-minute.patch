@@ -1,4 +1,4 @@
-A write tried again after half a minute: `Append` waits 30 s between two tries once its writer has begun, while the lock is renewed
+A write tried again after half a minute: `Append` waits 30 s between two tries once its writer has begun, while the lock is kept
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
 --- a/internal/ledger/log.go

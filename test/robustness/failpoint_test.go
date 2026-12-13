@@ -75,7 +75,10 @@ func callsTheJournalAgain(t *testing.T, c *Cluster, p *Process) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, c.reached(ctx, p, c.Store.Len()), "process %d never called the journal again", p.Index)
+	mark := c.Store.Len()
+	_, err := clientOf(t, c).Put(ctx, "again", "1")
+	require.NoError(t, err, "the log did not grow, and a standby that is answered calls the journal only once it has")
+	require.NoError(t, c.reached(ctx, p, mark), "process %d never called the journal again", p.Index)
 }
 
 func TestPauseTheWriterResumesItAndItCallsTheJournalAgain(t *testing.T) {
@@ -105,7 +108,7 @@ func TestStrandAStandbyResumesTheOtherStandbyAndItCallsTheJournalAgain(t *testin
 
 func TestLoseTheWritersAnswersFailsWhenNoAppendMeetsIt(t *testing.T) {
 	c := startedCluster(t, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*flakyFor)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	err := flaky{name: "LoseTheWritersAnswers", mode: Lose}.Inject(ctx, zap.NewNop(), c)
 	require.ErrorContains(t, err, ": 0 appends and ")
@@ -125,14 +128,14 @@ func TestLoseTheWritersAnswersOnALoneWriterIsShorterThanItsLock(t *testing.T) {
 	require.Less(t, took, LockTTL)
 }
 
-func lateInARenewalPeriod(t *testing.T, c *Cluster, proc int) {
+func lateBetweenTwoReadsOfTheLock(t *testing.T, c *Cluster, proc int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	mark := c.Store.Len()
-	require.NoError(t, Wait(ctx, "a renewal of the lock", func() bool {
+	require.NoError(t, Wait(ctx, "a read of the lock", func() bool {
 		return c.Store.Count(mark, func(e Event) bool {
-			return e.Done && e.Call.Proc == proc && e.Call.Op == "replace" && e.Call.Keys[0] == Prefix+"lock" && e.Err == ""
+			return e.Done && e.Call.Proc == proc && e.Call.Op == "get" && e.Call.Keys[0] == Prefix+"lock" && e.Err == ""
 		}) > 0
 	}))
 	time.Sleep(LockRenew - 100*time.Millisecond)
@@ -180,7 +183,7 @@ func TestALoneWriterKeepsItsLockThroughAFaultThatFailsItsJournalCalls(t *testing
 					time.Sleep(5 * time.Millisecond)
 				}
 			})
-			lateInARenewalPeriod(t, c, 0)
+			lateBetweenTwoReadsOfTheLock(t, c, 0)
 			injected(t, f, c)
 			cancel()
 			loops.Wait()
@@ -190,25 +193,21 @@ func TestALoneWriterKeepsItsLockThroughAFaultThatFailsItsJournalCalls(t *testing
 	}
 }
 
-func TestAStandbyTakesTheLockOfAWriterWhoseCallsFailForTwoSeconds(t *testing.T) {
+func TestAFaultOfTheWritersCallsLastsUntilAStandbyTakesTheLock(t *testing.T) {
 	for _, f := range flakyFailpoints() {
 		t.Run(f.name, func(t *testing.T) {
 			c := startedCluster(t, 3)
 			cli := clientOf(t, c)
-			writer, term, err := c.writerAndTerm(t.Context())
+			term, err := c.term()
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			var puts sync.WaitGroup
 			putsUntil(ctx, cli, &puts)
-			lateInARenewalPeriod(t, c, writer.Index)
-			start := time.Now()
 			injected(t, f, c)
-			took := time.Since(start)
 			after, err := c.term()
 			cancel()
 			puts.Wait()
 			require.NoError(t, err)
-			require.GreaterOrEqual(t, took, 2*time.Second)
 			require.Greater(t, after, term, "no standby took the lock while the writer's calls met the fault")
 		})
 	}

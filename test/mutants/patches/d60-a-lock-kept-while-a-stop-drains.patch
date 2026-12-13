@@ -1,0 +1,15 @@
+A lock kept while a stop drains: a node that stops in order goes on answering challenges until its streams have ended, so one that is killed before its release is taken for one that lives
+Fails: ./internal/server TestAChallengeStandsWhileAStopInOrderDrainsAndItsReleaseDropsIt TestAStopThatIsKilledWhileItDrainsCostsAStandbyNoMoreThanAKill
+diff --git a/internal/server/node.go b/internal/server/node.go
+--- a/internal/server/node.go
++++ b/internal/server/node.go
+@@ -156,9 +156,6 @@
+ 		go func() {
+ 			// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands,
+ 			// so a node that is killed before its release is replaced as soon as one that was killed at once.
+-			if n.Ledger != nil {
+-				n.Ledger.Abandon()
+-			}
+ 			g.GracefulStop()
+ 			close(quiet)
+ 		}()

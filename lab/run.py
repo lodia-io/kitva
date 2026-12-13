@@ -678,7 +678,7 @@ def budget(label):
         etcd1, mix1 = requests_by_resource(), request_mix()
         stats = sh("docker", "stats", "--no-stream", "--format", "{{.Name}} {{.MemUsage}}", "sl-a-ledger", "sl-a-apiserver", *(["sl-a-scratch"] if split else []))
         rows.append({
-            "Leases and Events in the scratch": bool(split), "lock renewal interval, s": lwi, "minutes": round(minutes, 2),
+            "Leases and Events in the scratch": bool(split), "time between two reads of the lock, s": lwi, "minutes": round(minutes, 2),
             "ledger revisions per minute": round((rev1 - rev0) / minutes, 1),
             "scratch revisions per minute": round((scratch1 - scratch0) / minutes, 1) if split else None,
             "bucket requests per minute, by kind": {k: round((ops1.get(k, 0) - ops0.get(k, 0)) / minutes, 1) for k in sorted(ops1) if ops1.get(k, 0) != ops0.get(k, 0)},
@@ -693,7 +693,7 @@ def budget(label):
 
 def soak(label):
     """A tenant at rest whose client writes ten times a second, for WINDOW seconds (12 hours unless set): how long
-    its writes and the bucket's requests took, and every write, request and renewal that failed. The ledger's
+    its writes and the bucket's requests took, and every write and request that failed. The ledger's
     metrics go to results/soak-<label>.jsonl every ten minutes."""
     window = int(os.environ.get("WINDOW", str(12 * 3600)))
 

@@ -73,25 +73,25 @@ func counter(t *testing.T, c *clientv3.Client) (int, int64) {
 	return n, got.Kvs[0].ModRevision
 }
 
-type stamped struct {
+type unchallenged struct {
 	journal.Journal
-	key  string
-	sent atomic.Pointer[time.Time]
+	read atomic.Pointer[time.Time]
 }
 
-func (s *stamped) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+func (u *unchallenged) Get(ctx context.Context, key string) ([]byte, string, error) {
 	sent := time.Now()
-	newTag, err := s.Journal.Replace(ctx, key, data, tag)
-	if err == nil && key == s.key {
-		s.sent.Store(&sent)
+	data, tag, err := u.Journal.Get(ctx, key)
+	lock := &kitvapb.Lock{}
+	if err == nil && key == "t/lock" && protojson.Unmarshal(data, lock) == nil && lock.Challenger == "" {
+		u.read.Store(&sent)
 	}
-	return newTag, err
+	return data, tag, err
 }
 
-func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
+func TestASecondNodeBesideALivingOneNeverWritesTheLog(t *testing.T) {
 	mem := testBucket(t)
-	renewals := &stamped{Journal: mem, key: "t/lock"}
-	a := startNode(t, renewals, "t/", nil)
+	locks := &unchallenged{Journal: mem}
+	a := startNode(t, locks, "t/", nil)
 	a.waitServing(t)
 	b := startNode(t, mem, "t/", nil)
 	var rev int64
@@ -111,8 +111,8 @@ func TestASecondNodeBesideALivingOneNeverWrites(t *testing.T) {
 
 	a.Kill()
 	b.waitServing(t)
-	if took := time.Since(*renewals.sent.Load()); took < testTTL {
-		t.Fatalf("the second node took over %v after the first sent its last renewal, before the lock ran out", took)
+	if took := time.Since(*locks.read.Load()); took < testTTL {
+		t.Fatalf("the second node took over %v after the first sent its last read of an unchallenged lock, before that ran out", took)
 	}
 	n, at := counter(t, b.client)
 	if n != 30 || at != rev {
@@ -170,7 +170,7 @@ func TestAWriterThatWakesAfterATakeoverWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAnIdleWriterFencedByItsRenewalEnds(t *testing.T) {
+func TestAnIdleWriterFencedByItsReadOfTheLockEnds(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", nil)
 	a.waitServing(t)
@@ -489,7 +489,7 @@ func TestALivingNodeWarnsOfACallItsJournalFails(t *testing.T) {
 		{"a read of the log", "read", "t/", "the journal cannot be read"},
 		{"a read of the lock", "get", "t/lock", "the lock cannot be read"},
 		{"a write of the lock", "create", "t/lock", "the lock cannot be written"},
-		{"a renewal", "replace", "t/lock", "the lock cannot be renewed"},
+		{"the write of the lock that confirms its term", "replace", "t/lock", "the lock cannot be written"},
 		{"a write of a segment", "append", "t/", "a segment cannot be written"},
 	} {
 		t.Run(c.call, func(t *testing.T) {
@@ -556,20 +556,12 @@ func TestAFenceThatAStopMeetsEndsTheNodeWithTheFence(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"the renewal that confirms its term", "replace", "t/lock", false, func(t *testing.T, j journal.Journal, _ *testNode) {
-			data, tag, err := j.Get(t.Context(), "t/lock")
+		{"its term's first segment", "append", "t/log/", false, func(t *testing.T, j journal.Journal, _ *testNode) {
+			data, err := proto.Marshal(&kitvapb.Segment{Term: 2, Writer: "another"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			lock := &kitvapb.Lock{}
-			if err := protojson.Unmarshal(data, lock); err != nil {
-				t.Fatal(err)
-			}
-			lock.Holder, lock.Term = "another", lock.Term+1
-			if data, err = protojson.Marshal(lock); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := j.Replace(t.Context(), "t/lock", data, tag); err != nil {
+			if err := j.Append(t.Context(), "t/", 1, data); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -699,6 +691,58 @@ func TestANodeThatEndsOtherwiseThanByAStopReturnsAnError(t *testing.T) {
 	}
 }
 
+func TestANodeThatEndsBeforeItServesLeavesNoLockHeld(t *testing.T) {
+	unparsable := func(t *testing.T, j journal.Journal) {
+		if err := j.Append(t.Context(), "t/", 1, []byte("not a segment")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		how     string
+		plant   func(t *testing.T, j journal.Journal)
+		op, key string
+		fails   bool
+	}{
+		{"its Begin fails", unparsable, "", "", true},
+		{"it is stopped as it takes the lock", nil, "create", "t/lock", false},
+		{"it is stopped as its term starts", nil, "append", "t/log/", false},
+		{"it is stopped as it confirms its term", nil, "replace", "t/lock", false},
+	} {
+		t.Run(c.how, func(t *testing.T) {
+			mem := testBucket(t)
+			if c.plant != nil {
+				c.plant(t, mem)
+			}
+			n := newNode(t, deaf{mem}, "t/", nil)
+			if c.op == "" {
+				n.serve(t)
+			} else {
+				reached := freezeAtFirst(n, c.op, c.key)
+				n.serve(t)
+				<-reached
+				n.stop()
+				n.gate.thaw()
+			}
+			select {
+			case err := <-n.done:
+				if (err != nil) != c.fails {
+					t.Errorf("the node ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the node does not end")
+			}
+			data, _, err := mem.Get(t.Context(), "t/lock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := &kitvapb.Lock{}
+			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.ID() {
+				t.Errorf("the node left the lock %v, %v", lock, err)
+			}
+		})
+	}
+}
+
 func TestACheckpointBoundsTheLog(t *testing.T) {
 	mem := testBucket(t)
 	a := startNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 10 })
@@ -743,18 +787,18 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 	}
 }
 
-func TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection(t *testing.T) {
+func TestCheckpointsWrittenWhileAWriteOfTheLockIsHeldWaitForNoCollection(t *testing.T) {
 	mem := testBucket(t)
 	var holding atomic.Bool
-	renewals := make(chan struct{})
+	writes := make(chan struct{})
 	release := sync.OnceFunc(func() {
 		holding.Store(false)
-		close(renewals)
+		close(writes)
 	})
 	a := newNode(t, mem, "t/", func(c *Config) { c.CheckpointSegments = 1 })
 	a.gate.onCall = func(op, key string) {
 		if op == "replace" && key == "t/lock" && holding.Load() {
-			<-renewals
+			<-writes
 		}
 	}
 	a.serve(t)
@@ -793,9 +837,9 @@ func TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection(t *testing.T) 
 	data, _, _ := mem.Get(t.Context(), "t/lock")
 	lock := &kitvapb.Lock{}
 	_ = protojson.Unmarshal(data, lock)
-	t.Logf("%d goroutines before and %d after the checkpoints written behind a held renewal, %d in all; the forced checkpoint %d answered %v; checkpoints %v, the lock's floor %d", before, during, written, at, err, checkpoints, lock.Floor)
+	t.Logf("%d goroutines before and %d after the checkpoints written behind a held write of the lock, %d in all; the forced checkpoint %d answered %v; checkpoints %v, the lock's floor %d", before, during, written, at, err, checkpoints, lock.Floor)
 	if during > before+5 {
-		t.Errorf("%d goroutines more after 20 checkpoints written behind a held renewal", during-before)
+		t.Errorf("%d goroutines more after 20 checkpoints written behind a held write of the lock", during-before)
 	}
 	if err != nil {
 		t.Fatal(err)

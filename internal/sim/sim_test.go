@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.kitva.io/kitva/internal/journals/mem"
@@ -424,8 +425,8 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:pause"), nil, func(r *Run) {
 		o = &outcomes{j: mem.New(), errs: map[string]error{}}
-		a := r.Process("A", nil).Gate(o.j, "")
-		b := r.Process("B", nil).Gate(o.j, "")
+		paused := r.Process("A", nil)
+		a, b := paused.Gate(o.j, ""), r.Process("B", nil).Gate(o.j, "")
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		var wg sync.WaitGroup
@@ -439,6 +440,12 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 			runtime.Gosched()
 		}
 		time.Sleep(time.Second)
+		var answered atomic.Bool
+		wg.Go(func() { o.set("ask", paused.Ask(ctx, "B", func() error { answered.Store(true); return nil })) })
+		time.Sleep(time.Second)
+		if answered.Load() {
+			r.Errorf("a question of the paused A was answered")
+		}
 		o.set("x", create(b, "x"))
 		if keys := o.keys(); !slices.Equal(keys, []string{"x"}) {
 			r.Errorf("while A is paused the journal holds %v", keys)
@@ -454,7 +461,7 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 	}
 	for k, err := range o.errs {
 		if err != nil {
-			t.Errorf("the create of %s answered %v", k, err)
+			t.Errorf("after the heal %s came to %v", k, err)
 		}
 	}
 }
@@ -849,5 +856,56 @@ func TestTheSharedJournalFindsWhatNoLedgerMaySend(t *testing.T) {
 	}
 	if lock := s.LockOf("b/"); lock.Floor != 1 {
 		t.Errorf("the lock of b/ carries floor %d", lock.Floor)
+	}
+}
+
+func TestTheSharedJournalFindsWhatNoWriteOfTheLockMayDo(t *testing.T) {
+	const (
+		held       = `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1"}`
+		challenged = `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","challenger":"b"}`
+		released   = `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","released":true}`
+		taken      = `{"holder":"b","term":"3","ttlMs":"600","floor":"4","collected":"1"}`
+	)
+	for _, c := range []struct {
+		name, was, is string
+		stood         time.Duration
+		want          string
+	}{
+		{"its first holder", `{}`, taken, 0, ""},
+		{"a write by its holder", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"4","floor":"5","collected":"2"}`, 0, ""},
+		{"a challenge", held, challenged, 0, ""},
+		{"its answer", challenged, `{"holder":"a","term":"2","ttlMs":"600","seq":"4","floor":"4","collected":"1"}`, time.Hour, ""},
+		{"a take after a release", released, taken, 0, ""},
+		{"a take under a challenge of the whole validity", challenged, taken, 600 * time.Millisecond, ""},
+		{"a take under a younger challenge", challenged, taken, 599 * time.Millisecond, "t/lock was taken 599ms after its challenge, within its validity of 600ms"},
+		{"a take under none", held, taken, time.Hour, "t/lock was taken from a holder nobody had challenged"},
+		{"a lower term", released, `{"holder":"b","term":"1","ttlMs":"600","floor":"4"}`, 0, "t/lock went back from term 2 to 1"},
+		{"a lower floor", released, `{"holder":"b","term":"3","ttlMs":"600","floor":"3"}`, 0, "t/lock went back from floor 4 to 3"},
+		{"a challenge on a challenge", challenged, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","challenger":"c"}`, time.Hour, "t/lock was challenged while it carried a challenge"},
+		{"a challenge that moves the floor", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"5","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
+		{"a challenge that counts seq up", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"4","floor":"4","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				s := NewShared(nil)
+				tag, err := s.Create(ctx, "t/lock", []byte(c.was))
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Excuse("t/lock")
+				time.Sleep(c.stood)
+				if _, err := s.Replace(ctx, "t/lock", []byte(c.is), "another"); !errors.Is(err, journal.ErrRefused) || len(s.Broken()) > 0 {
+					t.Errorf("a write that was refused, %v, broke %v", err, s.Broken())
+				}
+				if _, err := s.Replace(ctx, "t/lock", []byte(c.is), tag); err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Join(s.Broken(), "\n")
+				if c.want == "" && got != "" || !strings.HasPrefix(got, c.want) || strings.Contains(got, "\n") {
+					t.Errorf("found %q, want %q", got, c.want)
+				}
+			})
+		})
 	}
 }

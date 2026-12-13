@@ -152,8 +152,8 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 }
 
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
-// segment, which bars every earlier writer from the log, renews the lock once to prove that no later writer has
-// taken it, and starts renewing it.
+// segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written
+// the lock, which proves that no later writer has taken it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
 	for {
 		if err := l.start(ctx, state); err != nil {
@@ -187,33 +187,19 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 			return err
 		}
 	}
-	var r renewal
-	for {
-		ok, err := l.renewOnce(ctx, &r)
-		if err != nil {
-			return err
-		}
-		if ok {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(l.Renew / 4):
-		}
-	}
 	rctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	l.mu.Lock()
 	l.stop, l.done = stop, make(chan struct{})
+	taken := l.lock.Seq
 	l.mu.Unlock()
-	go l.renew(rctx)
-	return nil
+	go l.keep(rctx)
+	return l.await(ctx, l.done, func() bool { return l.lock.Seq > taken })
 }
 
 var errTaken = errors.New("ledger: the index is taken")
 
-// Stuck says whether an append in flight has not landed for a whole validity past its first deadline. The renewals go
-// on meanwhile, and the append that lands ends it.
+// Stuck says whether an append in flight has not landed for a whole validity past its first deadline. The lock is
+// kept meanwhile, and the append that lands ends it.
 func (l *Ledger) Stuck() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

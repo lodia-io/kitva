@@ -1,0 +1,14 @@
+A watch counted from the send of the read that showed the challenge
+Fails: ./internal/ledger TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -110,7 +110,7 @@
+ 		if err == nil {
+ 			reading = l.Deadline
+ 			watched += min(time.Since(last), l.Renew)
+-			last = time.Now()
++			last = sent
+ 			if tag != seen {
+ 				seen, watched, writing = tag, 0, l.Deadline
+ 			}

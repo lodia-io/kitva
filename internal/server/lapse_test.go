@@ -60,7 +60,7 @@ func (n *quietNode) hold(op string) (release func()) {
 
 func (n *quietNode) lapse(t *testing.T) (renew func()) {
 	t.Helper()
-	renew = n.hold("replace")
+	renew = n.hold("get")
 	time.Sleep(2 * testTTL)
 	if n.Ledger.Valid() {
 		t.Error("the lock does not run out")
@@ -209,7 +209,7 @@ func TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing(t *test
 	synctest.Test(t, func(t *testing.T) {
 		a := startQuietNode(t, mem.New())
 		a.waitServing(t)
-		renew := a.hold("replace")
+		renew := a.hold("get")
 		defer renew()
 		valid := false
 		err := a.propose(t.Context(), 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
@@ -258,7 +258,7 @@ func TestAWriteTakenUnderALapsedLockIsRefusedOnceAnotherWriterTookTheLog(t *test
 		store := mem.New()
 		a := startQuietNode(t, store)
 		a.waitServing(t)
-		renew := a.hold("replace")
+		renew := a.hold("get")
 		defer renew()
 		b := startQuietNode(t, store)
 		b.waitServing(t)

@@ -5,10 +5,14 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,10 +38,12 @@ const (
 	simWrites      = 7
 	simCheckpoints = 2
 	simPace        = 30 * time.Millisecond
+	simRest        = 130 * time.Millisecond
 	simPoll        = 20 * time.Millisecond
 	simRestart     = 150 * time.Millisecond
 	simStall       = 500 * time.Millisecond
-	simDeadline    = 200 * time.Millisecond
+	simDeadline    = 200*time.Millisecond + 3*time.Microsecond
+	simChallenge   = 190 * time.Millisecond
 	simApart       = 100 * time.Microsecond
 	simWorkload    = 3*time.Second + simApart/2
 	simHeal        = 2 * time.Second
@@ -48,7 +54,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 90, Schedules: []int{1, 300, 65_000, 11_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 350, 90_000, 18_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -243,7 +249,7 @@ func (w *world) start(s *slot) bool {
 	in.p = w.r.Process(s.name, in.kill)
 	s.current = in
 	s.mu.Unlock()
-	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
+	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, Address: s.name, Ask: w.ask(in), Log: testLog()})
 	if err != nil {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true
@@ -266,6 +272,27 @@ func (w *world) start(s *slot) bool {
 	}
 	w.r.Logf("%s ended: %v", in.p.Name(), err)
 	return true
+}
+
+func (w *world) ask(in *instance) func(context.Context, string) (ledger.Sign, error) {
+	return func(ctx context.Context, address string) (sign ledger.Sign, err error) {
+		s := w.slots[slices.IndexFunc(w.slots, func(s *slot) bool { return s.name == address })]
+		err = in.p.Ask(ctx, address, func() error {
+			s.mu.Lock()
+			to := s.current
+			s.mu.Unlock()
+			to.mu.Lock()
+			n := to.node
+			to.mu.Unlock()
+			answer := httptest.NewRecorder()
+			Alive(func() *Node { return n }).ServeHTTP(answer, nil)
+			if answer.Code != http.StatusOK {
+				return errors.New(strings.TrimSpace(answer.Body.String()))
+			}
+			return json.Unmarshal(answer.Body.Bytes(), &sign)
+		})
+		return sign, err
+	}
 }
 
 func (w *world) watch(name string, led *ledger.Ledger, ended <-chan struct{}) {
@@ -330,6 +357,8 @@ func (w *world) client(id int, s *slot) {
 		time.Sleep(simPace)
 		switch acked {
 		case simWrites / 2:
+			time.Sleep(simRest)
+		case simWrites/2 + 1:
 			time.Sleep(simApart)
 			w.r.Logf("%s is stopped in order after %d writes", in.p.Name(), acked)
 			in.stopInOrder()

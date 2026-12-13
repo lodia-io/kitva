@@ -85,9 +85,9 @@ func TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe(t *testing.T) {
 		w2w.on("replace", "t/lock", fail)
 		paused.open()
 		err := <-begun
-		t.Logf("W2's Begin once its term start landed at 3 and its first renewal was not answered: %v", err)
+		t.Logf("W2's Begin once its term start landed at 3 and its first write of the lock was not answered: %v", err)
 		if err == nil {
-			t.Errorf("W2 serves after a renewal whose answer is not known; its next write: %v", w2.Append(h.ctx, txn(3)))
+			t.Errorf("W2 serves after a write of the lock whose answer is not known; its next write: %v", w2.Append(h.ctx, txn(3)))
 		}
 	})
 }
@@ -258,7 +258,7 @@ func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing
 		b.Release(h.ctx)
 		h.must(held.land())
 		sw.on("replace", "t/lock", lose).open()
-		sw.on("get", "t/lock", fail, skip(1))
+		sw.on("get", "t/lock", fail, second)
 		take.open()
 		h.must(<-taken)
 		if len(sw.sent("replace", "t/lock")) != 2 {
@@ -266,8 +266,46 @@ func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing
 		}
 		h.must(s.Begin(h.ctx, state))
 		if got := h.mem.LockOf("t/").Floor; got != floor {
-			t.Errorf("the lock S renewed carries floor %d, want %d", got, floor)
+			t.Errorf("the lock S wrote carries floor %d, want %d", got, floor)
 		}
+		if !state.has(3) {
+			t.Errorf("S serves without the acknowledged revision 3: %s", state)
+		}
+	})
+}
+
+func TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		take := sw.on("replace", "t/lock", hold)
+		taken := h.acquire(s, state)
+		<-take.reached
+
+		h.must(b.Acquire(h.ctx, func() {}))
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		b.Release(h.ctx)
+		h.must(held.land())
+		sw.on("replace", "t/lock", lose).open()
+		sw.on("get", "t/lock", fail, second)
+		sw.on("get", "t/lock", late, meanwhile(h.challenge)).open()
+		answer := sw.on("replace", "t/lock", late)
+		take.open()
+		h.must(<-taken)
+		select {
+		case <-answer.reached:
+		default:
+			t.Fatal("S answered no challenge on its take")
+		}
+		h.must(s.Begin(h.ctx, state))
 		if !state.has(3) {
 			t.Errorf("S serves without the acknowledged revision 3: %s", state)
 		}

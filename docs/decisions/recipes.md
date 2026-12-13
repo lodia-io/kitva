@@ -1,6 +1,6 @@
 # A recipe is a document that CI runs every night, and the image is private on GHCR until the first release
 
-Decided 2026-12-10.
+Decided 2026-12-10, changed 2026-12-13.
 Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-recipe-k3s.yml` and `nightly-recipe-vcluster.yml` hold it.
 
 ## Decision
@@ -30,7 +30,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
 - **A recipe run on every pull request would no longer be nightly**, and would hold every change to Kitva's code behind a cluster's start; the gate for each pull request is `ci.yml`.
 - **A check that only prints lets a recipe pass while its claim fails.**
   So each check fails on a lock that a new writer waited out instead of taking it released; on a client that Kitva serves without a certificate or with one another CA signed, or refuses with the recipe's own, tried on the journal's Kitva and on the scratch; on the scratch holding no keys or no leases, or not taking an Event the check makes; and on more than 6 appends to the log in three minutes at rest.
-  The vCluster check reaches each Kitva by a port-forward to one ready pod of its Service, not through the Service's endpoints, and also fails on a write acknowledged before a takeover that does not read back after it, on a standby that sent no `get` of the lock, and on a writer that changed or a Kitva that restarted during the count at rest.
+  The vCluster check reaches each Kitva by a port-forward to one ready pod of its Service, not through the Service's endpoints, and also fails on a write acknowledged before a takeover that does not read back after it, on a standby that did not take the lock within 10 s of a kill, on a writer that sent no `get` of the lock, on a standby that sent the bucket more than the log's growth explains, on more than one write of the lock at rest, and on a writer that changed or a Kitva that restarted during the count at rest.
   In Docker on a Mac, with the override of `/apiServerIPInfo` alone left out, the k3s log took 18 appends a minute; with `/events` alone left out the scratch still held keys and leases in both recipes, and each check failed only at the Event it makes.
 - **Kitva authenticates a client only by its TLS certificate**, so a Kitva in plain text answers every process that reaches its port, with every key, Secrets among them.
   On one host that is every process of every user; so the k3s recipe serves TLS too, and keeps the bucket's secret where only root reads it, since a secret in the document would give every local user the log; kine v0.17.8 passes an `https://` endpoint and k3s's three datastore files through unchanged (`pkg/drivers/remote/remote.go`, `pkg/endpoint/endpoint.go`).
@@ -57,12 +57,14 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
 ## Consequences
 
 - **Measured in CI on 2026-12-10**: the k3s recipe took 4 minutes on arm64, the vCluster recipe 6.8 on amd64.
-- **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
-  So a stop in order was not reliably sooner than a kill there, 5.2–6.1 s against 5.5–8.3 s, and its first write came 1.7–2.5 s after the old pod was gone; on a Mac it came after 3.3 s against 8.2 s.
-  At rest for 180 s the writer sent 89 or 90 requests, all renewals, the standby 716 or 718, half reads of the lock and half reads of the log's next index, and the log took no append.
-- **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 2.6 s after the restart began, with the lock released, and the cluster accepted a write 2.8 s after it; at rest the log took 2 appends in three minutes and the journal's Kitva sent 30 renewals a minute.
+- **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later, while the writer still renewed its lock by writing it.
+  So a stop in order was not reliably sooner than a kill there, 5.2–6.1 s against 5.5–8.3 s, and its first write came 1.7–2.5 s after the old pod was gone.
+- **vCluster, on an arm64 Mac** on 2026-12-13, two runs, with the standby asking the writer: the first write came 3.5 s and 3.7 s after a stop in order, and 8.2 s after a kill in both, where the standby took the lock 7.2 s and 6.6 s after the command for the kill was sent.
+  At rest for 180 s the writer sent the bucket its 92 reads of the lock, and one write of it in the first run, and the standby nothing.
+  With `-advertise` left out the check failed at rest, where the writer answered six challenges in the 180 s.
+- **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 2.6 s after the restart began, with the lock released, and the cluster accepted a write 2.8 s after it; at rest the log took 2 appends in three minutes.
   Before `gateway-api-crd` was disabled, k3s registered the Gateway API's resources 4 s after the restart, and the log took 41 appends in the first minute at rest.
-- **What the scratch saves**, k3s v1.37.3+k3s1 in Docker on a Mac, two clusters side by side for ten minutes at rest, before the recipe served TLS: the log took 158 appends a minute without the scratch and 0.4 with it, about $37 and $0.09 a month at S3 Standard's price for a `PUT`, $5.40 a million in eu-central-1 on 2026-12-06; the renewals add 30 a minute, $7.00, at the defaults.
+- **What the scratch saves**, k3s v1.37.3+k3s1 in Docker on a Mac, two clusters side by side for ten minutes at rest, before the recipe served TLS: the log took 158 appends a minute without the scratch and 0.4 with it, about $37 and $0.09 a month at S3 Standard's price for a `PUT`, $5.40 a million in eu-central-1 on 2026-12-06; the reads of the lock add 30 a minute, $0.56 at $0.43 a million `GET`, at the defaults.
 - `READY 1/2` is a Kitva Deployment's steady state; `kubectl rollout status` never reports it done, and after the progress deadline, 600 s by default, the Deployment's `Progressing` turns `False` with `ProgressDeadlineExceeded`, so it reads as a stalled rollout.
   The vCluster recipe waits for `readyReplicas` of 1.
 - A rollout stops the writer before a new pod has read the log, so it costs a start from the journal, where a takeover by the standby would not.

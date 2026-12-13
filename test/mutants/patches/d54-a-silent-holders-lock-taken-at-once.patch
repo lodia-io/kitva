@@ -1,0 +1,15 @@
+A silent holder's lock taken at once: an answer that does not come over the network counts for a challenge that stood for the whole validity
+Fails: ./internal/ledger TestALivingWriterWhoseSignFailsForAMinuteKeepsItsLockAtTwoWritesAChallenge TestAStallNeverHandsTheLockOver TestAStandbyThatWasAnsweredTakesADeadHoldersLockWithinAValidityAndTwoQuestions
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -173,7 +173,7 @@
+ 			l.hold(held, tag, sent)
+ 			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
+ 			return nil
+-		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
++		case tag == "" || held.Released || held.Challenger != "" && (watched >= watch || !voice.missed.IsZero()):
+ 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
+ 		case held.Challenger != "":
+ 			voice.silent = false

@@ -82,7 +82,7 @@ func (j *Journal) Close() error {
 
 // exec runs a write once the writes of this process that came before it have ended. SQLite keeps no queue for its
 // one write lock: a connection that finds it taken sleeps and looks again, up to 100 ms at a time, so beside a
-// stream of other writes a renewal of Kitva's lock can wait past its deadline. A writer in another process on the
+// stream of other writes a write of Kitva's lock can wait past its deadline. A writer in another process on the
 // file still waits that way.
 func (j *Journal) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	select {

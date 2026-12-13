@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -53,6 +54,20 @@ func Livez(node func() *Node) http.Handler {
 	})
 }
 
+// Alive answers the writer's sign of life, and 503 while node returns none yet or one that does not serve, whose lock has
+// run out or that is stuck behind an append. It takes no lock that a long read or an append holds.
+func Alive(node func() *Node) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := node()
+		if n == nil || n.Ledger == nil || !n.Serving() {
+			http.Error(w, "not the writer", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(n.Ledger.Sign())
+	})
+}
+
 // Kill ends the node as a crash would: nothing is released, and what it was writing is left as it is.
 func (n *Node) Kill() { n.killOnce.Do(func() { close(n.kill) }) }
 
@@ -93,13 +108,14 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			}
 		}
 		follow()
-		if err := led.Acquire(ctx, follow); err != nil {
-			return stopped(err)
+		err := led.Acquire(ctx, follow)
+		if err == nil {
+			err = led.Begin(ctx, n.Server)
 		}
-		if err := led.Begin(ctx, n.Server); err != nil {
+		if err != nil {
 			if wasKilled() {
 				led.Abandon()
-			} else if !errors.Is(err, ledger.ErrFenced) {
+			} else {
 				led.Release(context.WithoutCancel(ctx))
 			}
 			return stopped(err)
@@ -137,7 +153,15 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		return errors.New("killed")
 	case err == nil:
 		quiet := make(chan struct{})
-		go func() { g.GracefulStop(); close(quiet) }()
+		go func() {
+			// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands,
+			// so a node that is killed before its release is replaced as soon as one that was killed at once.
+			if n.Ledger != nil {
+				n.Ledger.Abandon()
+			}
+			g.GracefulStop()
+			close(quiet)
+		}()
 		select {
 		case <-quiet:
 		case <-time.After(2 * time.Second):

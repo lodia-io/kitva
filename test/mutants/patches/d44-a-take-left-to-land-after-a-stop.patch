@@ -1,0 +1,15 @@
+A take left to land after a stop: `Release` knows nothing of a take that no read has settled, and the lock it makes is nobody's
+Fails: ./internal/ledger TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -164,9 +164,6 @@
+ 			l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
+ 		}
+ 		if next != nil {
+-			if next.Holder == l.id {
+-				note(next, tag)
+-			}
+ 			sent := time.Now()
+ 			newTag, cut, err := l.writeLock(ctx, writing, next, tag)
+ 			switch {

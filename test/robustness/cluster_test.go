@@ -16,7 +16,13 @@ import (
 
 func startedCluster(t *testing.T, processes int) *Cluster {
 	t.Helper()
-	c, err := NewCluster(Options{Processes: processes, Binary: kitvaBinary(t), LogDir: t.TempDir()})
+	return startedWith(t, Options{Processes: processes, Advertise: true})
+}
+
+func startedWith(t *testing.T, opts Options) *Cluster {
+	t.Helper()
+	opts.Binary, opts.LogDir = kitvaBinary(t), t.TempDir()
+	c, err := NewCluster(opts)
 	require.NoError(t, err)
 	t.Cleanup(c.Close)
 	require.NoError(t, c.Start())
@@ -75,6 +81,34 @@ func TestOneOfThreeProcessesIsTheWriterAndTheFrontServesIt(t *testing.T) {
 	got, err := cli.Get(t.Context(), "a")
 	require.NoError(t, err)
 	require.Equal(t, "1", string(got.Kvs[0].Value))
+}
+
+func TestAStandbyCallsTheJournalAtRestOnlyWithoutAPathToTheWriter(t *testing.T) {
+	for _, advertise := range []bool{true, false} {
+		t.Run("advertise "+strconv.FormatBool(advertise), func(t *testing.T) {
+			c := startedWith(t, Options{Processes: 3, Advertise: advertise})
+			writer, err := c.Writer(t.Context())
+			require.NoError(t, err)
+			lock, err := c.Lock()
+			require.NoError(t, err)
+			require.Equal(t, advertise, lock.Address == writer.admin, "the writer is at %s, its lock says %q", writer.admin, lock.Address)
+
+			time.Sleep(3 * time.Second)
+			mark := c.Store.Len()
+			time.Sleep(2 * LockTTL)
+			calls := c.Store.Count(mark, func(e Event) bool { return e.Call.Proc != writer.Index })
+			require.Equal(t, advertise, calls == 0, "the standbys called the journal %d times", calls)
+		})
+	}
+}
+
+func TestUnderOneTrafficNoProcessAdvertisesItself(t *testing.T) {
+	by := map[bool]int{}
+	profiles := Profiles(t)
+	for _, p := range profiles {
+		by[Scenario{Profile: p}.advertises()]++
+	}
+	require.Equal(t, map[bool]int{true: len(profiles) - 1, false: 1}, by)
 }
 
 func TestAKilledWriterIsReplacedByAStandbyWhichHasItsWrites(t *testing.T) {

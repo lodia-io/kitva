@@ -1,0 +1,15 @@
+A sign of life from a node that does not serve: `Alive` answers for a node that waits, whose lock has run out, that is stuck or that stops
+Fails: ./internal/server TestAliveNamesTheWriterItsTermAndTheLogsEnd TestAliveSaysNoFromTheStartOfAStopInOrder TestAliveSaysNoWhileTheWriterIsStuckOrItsLockHasLapsed
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/server/node.go b/internal/server/node.go
+--- a/internal/server/node.go
++++ b/internal/server/node.go
+@@ -59,7 +59,7 @@
+ func Alive(node func() *Node) http.Handler {
+ 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+ 		n := node()
+-		if n == nil || n.Ledger == nil || !n.Serving() {
++		if n == nil || n.Ledger == nil {
+ 			http.Error(w, "not the writer", http.StatusServiceUnavailable)
+ 			return
+ 		}

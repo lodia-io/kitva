@@ -1,0 +1,28 @@
+A copy of a write of the lock rebuilt from what is asked for now, and settled as the one last built
+Fails: ./internal/ledger TestAChallengeOnAWriteWhoseAnswerDidNotComeIsAnswered TestAWriteOfTheLockIsSentAgainAsItWasEveryQuarterOfTheValidityUntilItIsAnswered TestAWriteOfTheLockLostWhileTheFloorRisesKeepsTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -270,7 +270,10 @@
+ 				if lock.Challenger == "" {
+ 					valid(sent)
+ 				}
+-				if lock.Seq > l.lock.Seq || lock.Seq == l.lock.Seq && lock.Challenger != "" && l.lock.Challenger == "" {
++				if next != nil && next.lock.Seq == lock.Seq {
++				lock = next.lock
++			}
++			if lock.Seq > l.lock.Seq || lock.Seq == l.lock.Seq && lock.Challenger != "" && l.lock.Challenger == "" {
+ 					held(lock, tag)
+ 				}
+ 			}
+@@ -278,6 +281,9 @@
+ 	}
+ 	write := func() {
+ 		writeAgain = time.After(l.TTL / 4)
++		rebuilt := proto.Clone(next.lock).(*kitvapb.Lock)
++		rebuilt.Floor = max(rebuilt.Floor, l.want)
++		next = &replacement{lock: rebuilt, tag: next.tag, first: next.first}
+ 		sent := next
+ 		call(func() func() {
+ 			tag, cut, err := l.writeLock(ctx, l.window(), sent.lock, sent.tag)

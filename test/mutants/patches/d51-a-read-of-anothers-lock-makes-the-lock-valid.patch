@@ -1,0 +1,15 @@
+A read of another's lock makes the lock valid: the holder counts the read that fences it as one that shows the lock its own
+Fails: ./internal/ledger TestAReadThatShowsTheLockAnothersMakesNothingValid
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -291,6 +291,9 @@
+ 				}
+ 				if lock.Holder != l.id || lock.Term != l.term.Load() || lock.Released {
+ 					l.fenced("the lock is " + lock.Holder + "'s, term " + strconv.FormatUint(lock.Term, 10))
++					l.mu.Lock()
++					valid(sent)
++					l.mu.Unlock()
+ 					return
+ 				}
+ 				l.mu.Lock()

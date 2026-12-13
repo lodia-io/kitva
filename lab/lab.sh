@@ -33,8 +33,8 @@
 #        APISERVER_FLAGS adds flags to the API servers the lab starts, as --feature-gates=EtcdRangeStream=false;
 #        K3S_IMAGE names k3s's image.
 #        PREFIX names the tenant's prefix in the journal (default t1); SPLIT=0 puts Leases and Events into the
-#        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the lock's renewal interval in
-#        seconds (default 2), and the lock is valid for three of them; HELD=1 starts a site without a controller
+#        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the seconds between two reads of the
+#        lock (default 2), and the lock is valid for three times that; HELD=1 starts a site without a controller
 #        manager and a scheduler; PEERINFO=1 sends the record the API server keeps of itself every ten seconds to
 #        the scratch as well; S3_BUCKET names a bucket on AWS in S3_REGION (default eu-central-1) in place of
 #        RustFS, reached with the machine's own credentials, and the lab owns every key in it but test/;

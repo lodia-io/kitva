@@ -114,6 +114,15 @@ After the Deployment's progress deadline, 600 s by default and left as it is her
 On Docker Desktop on an arm64 Mac, 2026-12-10, the condition turned `False` 601 s after its last update, which came during the check, and `rollout status` printed that error.
 The block above waits for `readyReplicas` of 1 instead.
 
+### How the standby watches the writer
+
+Each Kitva takes its own pod's address from the downward API and tells it to the other with `-advertise=$(POD_IP):9090`.
+The standby asks the writer there twice a second whether it lives, so it sends the bucket nothing while nothing is written, and misses a dead writer within a second.
+A NetworkPolicy that keeps the two pods from each other's port 9090 takes that away: the standby then challenges the writer in the lock, every 30 s in the end, and takes over up to 38 s after a kill ([the lock](../decisions/the-lock.md)).
+On a pod network of IPv6 addresses alone the flag is `-advertise=[$(POD_IP)]:9090`.
+
+### The probes
+
 The readiness probe asks every second, so that a new writer is in the Service within a second of taking the lock.
 The liveness probe uses `/livez`, which passes on a standby and on a start that is still opening the journal.
 
@@ -184,25 +193,32 @@ It fails unless the scratch holds keys and leases, which it reads from the scrat
 On Docker Desktop on an arm64 Mac, 2026-12-10, with `/events` left out of `values.yaml`, the scratch still held 15 keys and 3 leases, and the check failed at the Event.
 Then it measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
-- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and a standby takes the released lock at once;
-- a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once it has seen the same renewal for the lock's whole validity, 6 s at the defaults ([the lock](../decisions/the-lock.md)).
+- a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and the standby takes the released lock within half a second;
+- a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby misses the writer's next answer and challenges the lock at once, and takes it once the challenge has stood unanswered for the lock's whole validity, 6 s at the defaults, so 6 to 7 s after the kill ([the lock](../decisions/the-lock.md)).
+  The kubelet starts the killed container again in the same pod meanwhile, and that Kitva waits longer, since it finds that another waits for the lock.
 
 For the stop the check sends the delete without waiting for the pod and waits until the old writer's `kitva_writer` is no longer 1 or its pod is gone, since a writer that is deleted goes on serving until its container has the signal.
 Then it writes in a loop and times the first acknowledged write from the moment the delete was sent, and the pod's disappearance apart from it.
 It fails unless the new writer's log says that it took a lock that was released, so that a standby which waited the lock out is not taken for a hand-over.
+It kills the new writer 5 s after the hand-over at the soonest, since the standby has asked that one by then.
+After the kill it fails unless the standby took the lock, and not the container started again, within 10 s of the kill by the time in its log.
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
 Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
-It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `replace` or its log took more than 6 `append`, or if the standby sent no `get`.
-The writer renews the lock every 2 s, one `replace` each.
-A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
+It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `get`, its log took more than 6 `append` or it sent more than one `replace`, or if the standby sent anything that the log's growth does not explain.
+The writer reads the lock every 2 s, one `get` each, and has no reason to write it.
+The standby sends nothing, but for up to four calls when the writer appends: it reads the new segment and the lock.
+One answer of the writer that comes later than half a second, as on a busy node, makes one challenge; the check allows one, and 25 calls for it.
 
-On Docker Desktop on an arm64 Mac, 2026-12-10, with kind v0.33.0: after a stop in order the first write came 3.3 s after the delete was sent, and the pod was gone after 2.8 s.
-After a kill the first write came 8.2 s later.
-In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 716, 358 `get` of the lock and 358 `read` of the log's next index.
-The log took no `append`.
-At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $6.90 a month of 30 days and the standby's reads about $4.40.
-In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later; in 180 s at rest the writer sent 89 or 90 requests and the standby 716 or 718.
+On Docker Desktop on an arm64 Mac, with kind v0.33.0, on 2026-12-13, the check ran twice.
+After a stop in order the first write came 3.5 s and 3.7 s after the delete was sent, and the pod was gone after 3.2 s and 2.5 s.
+The standby took the lock 7.2 s and 6.6 s after the check had sent the command that kills the writer, which takes a part of that itself, and the first write came 8.2 s after the kill both times.
+In 180 s at rest, and the few seconds between the counts, the writer sent 92 `get` each time, and one `replace` the first time; the standby sent nothing.
+At S3 Standard's price in eu-central-1 on 2026-12-06, $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), that costs about $0.56 a month of 30 days for the writer and nothing for the standby.
+A standby that cannot ask the writer costs about $1.80 a month at rest, and the answers to it $0.46 more for the writer.
+
+The runs in CI below were made while the writer kept its lock by writing it every 2 s and a standby took it 6 s after the last of those writes.
+In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
 So on the runner a stop in order was not reliably sooner than a kill: its first write came after 5.2 to 6.1 s and the kill's after 5.5 to 8.3 s.
 The first write after a stop came 1.7 to 2.5 s after the old pod was gone, and where that time goes is not measured.
 

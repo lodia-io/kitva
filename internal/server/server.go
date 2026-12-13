@@ -242,8 +242,8 @@ func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.
 	}
 }
 
-// Run commits proposals until ctx ends or the ledger is lost. Leases start a full time to live from now: the
-// writer before this one ended at least a lock's validity ago, and nobody kept time meanwhile.
+// Run commits proposals until ctx ends or the ledger is lost. Leases start a full time to live from now, since nobody
+// kept time between the writer before this one and it.
 func (s *Server) Run(ctx context.Context) error {
 	defer close(s.stopped)
 	s.mu.Lock()

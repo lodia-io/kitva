@@ -1,0 +1,25 @@
+What was heard of one holder kept for the next: a node that waits forgets it only where its challenge is answered with success, so it never challenges a holder without an address after one it has heard
+Fails: ./internal/ledger TestAHolderThatAnsweredAChallengeWhoseAnswerIsLostOrLateIsAskedAgain TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -189,7 +189,6 @@
+ 				again = min(2*again, l.Challenge)
+ 			}
+ 			asked, challenged = held, time.Now()
+-			voice.heard, voice.silent = false, false
+ 		case l.Ask != nil && held.Address != "" && !voice.silent:
+ 			if !l.listen(ctx, held, last, &voice) {
+ 				if ctx.Err() != nil {
+@@ -214,7 +213,10 @@
+ 				l.hold(next, newTag, sent)
+ 				l.Log.InfoContext(ctx, "the lock is taken", "term", next.Term, "after", held.Holder, "released", held.Released)
+ 				return nil
+-			case err == nil || errors.Is(err, journal.ErrRefused):
++			case err == nil:
++				voice.heard, voice.silent = false, false
++				continue
++			case errors.Is(err, journal.ErrRefused):
+ 				continue
+ 			}
+ 			if !Canceled(ctx, err) {

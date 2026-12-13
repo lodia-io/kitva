@@ -1,0 +1,15 @@
+A release of another's lock: `Release` takes whatever lock it finds for its own, and writes it released
+Fails: ./internal/ledger TestAReleaseLeavesALockThatIsNotThisNodes
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -376,7 +376,7 @@
+ 			held, heldTag, _, unread := l.readLock(ctx, l.Deadline)
+ 			switch {
+ 			case unread != nil && !errors.Is(unread, errNoLock) || unread == nil && heldTag == tag:
+-			case held.Holder != l.id:
++			case held.Holder == "":
+ 				return
+ 			case held.Released:
+ 				err = nil

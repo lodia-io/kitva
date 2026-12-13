@@ -306,13 +306,11 @@ func TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt(t *testing.T) {
 		if b.Term() != 1 || len(bw.sent("replace", "t/lock")) > 0 {
 			t.Errorf("the lock was taken at term %d by %d takes more, want the first", b.Term(), len(bw.sent("replace", "t/lock")))
 		}
-		if b.Valid() {
-			t.Error("the lock is valid before it was renewed, though nothing says when its take was sent")
+		reads := bw.sent("get", "t/lock")
+		if got := validUntil(b).Sub(reads[len(reads)-1].at); got != b.TTL-b.TTL/6 {
+			t.Errorf("the lock is valid until %v after the read that found the take was sent, want %v", got, b.TTL-b.TTL/6)
 		}
 		h.must(b.Begin(h.ctx, &recorded{}))
-		if !b.Valid() {
-			t.Error("the lock is not valid once Begin renewed it")
-		}
 	})
 }
 
@@ -428,38 +426,6 @@ func TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands(t *testing.T)
 			if took := time.Since(sent); c.mode == hold && took != seconds(c.want)[0] {
 				t.Errorf("checkpoint %d ended after %v, want %v s", i, took, c.want)
 			}
-		}
-	})
-}
-
-func TestAReleaseGetsFiveSecondsAndIsSentOnce(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, aw := writer(h)
-		aw.on("replace", "t/lock", hold, every)
-		before := len(aw.sent("replace", "t/lock"))
-		started := time.Now()
-		a.Release(context.Background())
-		if took := time.Since(started); took != 5*time.Second {
-			t.Errorf("a release that is never answered took %v, want 5s", took)
-		}
-		if got := aw.limits("replace", "t/lock")[before:]; !slices.Equal(got, seconds(5)) {
-			t.Errorf("the release was sent with %v, want 5s once", got)
-		}
-	})
-}
-
-func TestTheRenewalsGetHalfTheValidityEachTime(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		_, aw := writer(h)
-		aw.on("replace", "t/lock", hold, every)
-		time.Sleep(2 * time.Second)
-		got := aw.limits("replace", "t/lock")
-		if len(got) < 5 || slices.ContainsFunc(got, func(limit time.Duration) bool { return limit != 300*time.Millisecond }) {
-			t.Errorf("the renewals were sent with %v, want 300ms each", got)
 		}
 	})
 }

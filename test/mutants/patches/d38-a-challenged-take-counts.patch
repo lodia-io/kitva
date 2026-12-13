@@ -1,0 +1,14 @@
+A challenged take counts: `Acquire` holds the lock of a take of its own that carries a challenge
+Fails: ./internal/ledger TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -131,8 +131,6 @@
+ 				reading = min(2*reading, 4*l.Deadline)
+ 			}
+ 			poll = step
+-		case own && held.Challenger != "":
+-			next = rewritten(held)
+ 		case behind:
+ 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
+ 			poll = step

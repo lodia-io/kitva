@@ -1,0 +1,14 @@
+A higher `seq` alone answers: `Acquire` takes any write of the lock by its holder for an answer to its challenge, the one that confirms the term among them
+Fails: ./internal/ledger TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -147,7 +147,7 @@
+ 			note(nil, "")
+ 		}
+ 		same := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm()
+-		replied := same && held.Seq > asked.GetSeq() && held.Awaited
++		replied := same && held.Seq > asked.GetSeq()
+ 		answered = answered || replied
+ 		watch := time.Duration(held.TtlMs) * time.Millisecond
+ 		if held.Awaited && !answered {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,8 +17,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -196,11 +199,12 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
-	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz and /checkpoint are served")
+	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz, /alive and /checkpoint are served")
+	advertise := fs.String("advertise", "", "the host:port at which other nodes reach this one's -admin: a node that waits for the lock asks the writer there whether it lives, and without it challenges the writer in the lock and takes over later")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
-	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long the lock stays valid after a renewal")
-	renew := fs.Duration("lock-renew", 2*time.Second, "how often the lock is renewed")
+	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long a challenge in the lock stands unanswered before the node that waits takes it")
+	renew := fs.Duration("lock-renew", 2*time.Second, "how often the writer reads its lock, and a node that waits and cannot ask the writer at its -advertise reads it")
 	quota := fs.Int64("quota-bytes", 0, "refuse puts once this many bytes of keys and values live; 0 for no limit")
 	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments")
 	ckptBytes := fs.Int("checkpoint-bytes", 64<<20, "or this many bytes and no fewer than the state has")
@@ -209,6 +213,17 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	caFile := fs.String("trusted-ca-file", "", "the CAs a client's certificate must be signed by, read once at the start; a client without one is refused")
 	clientCertAuth := fs.Bool("client-cert-auth", false, "refuse a client without a certificate that -trusted-ca-file, or else the system's roots, verify")
 	_ = fs.Parse(args)
+	if *renew <= 0 || *renew > *ttl/12*5 {
+		return fmt.Errorf("-lock-renew %v with -lock-ttl %v: the period must be above zero, and two of it must fit in five sixths of the validity", *renew, *ttl)
+	}
+	if *advertise != "" {
+		if *memory {
+			return errors.New("-advertise with -memory: no other node waits for one that keeps nothing")
+		}
+		if err := checkAddress(*advertise); err != nil {
+			return fmt.Errorf("-advertise: %w", err)
+		}
+	}
 
 	var u *journals.URL
 	var counted *journals.Counted
@@ -235,6 +250,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		}
 		http.Error(w, "not the writer", http.StatusServiceUnavailable)
 	})
+	mux.Handle("/alive", server.Alive(node.Load))
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		n := node.Load()
 		if n == nil {
@@ -253,6 +269,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	}()
 	defer adminServer.Close()
 
+	ask := asker()
 	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
 	if !*memory {
 		var opened *journals.Opened
@@ -262,7 +279,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 				return err
 			}
 			counted.Journal = j.Journal
-			led, err := ledger.Open(ctx, ledger.Config{Journal: counted, Prefix: u.Prefix, TTL: *ttl, Renew: *renew, Log: log})
+			led, err := ledger.Open(ctx, ledger.Config{Journal: counted, Prefix: u.Prefix, TTL: *ttl, Renew: *renew, Address: *advertise, Ask: ask, Log: log})
 			if err != nil {
 				j.Close()
 				return err
@@ -291,6 +308,48 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return n.Serve(ctx, lis)
+}
+
+// checkAddress says whether address is a host and a port that a URL can name.
+func checkAddress(address string) error {
+	u, err := url.Parse("http://" + address)
+	if err != nil {
+		return err
+	}
+	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 || u.Hostname() == "" || u.Host != address {
+		return fmt.Errorf("%q is not a host and a port", address)
+	}
+	return nil
+}
+
+// asker asks the node at an address for what its /alive answers. The address comes from the lock, so the question goes
+// there and nowhere else, past any proxy of the environment and any redirect, and little is read of what answers.
+func asker() func(context.Context, string) (ledger.Sign, error) {
+	const most = 4 << 10
+	client := &http.Client{
+		Transport:     &http.Transport{MaxResponseHeaderBytes: most, IdleConnTimeout: time.Minute},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	return func(ctx context.Context, address string) (sign ledger.Sign, err error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/alive", nil)
+		if err != nil {
+			return sign, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return sign, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, most))
+		if err != nil {
+			return sign, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return sign, fmt.Errorf("%s answered %s", address, resp.Status)
+		}
+		err = json.Unmarshal(body, &sign)
+		return sign, err
+	}
 }
 
 // serverTLS is how the etcd API is served, from etcd's flags and with their meaning, or nil for plain text.

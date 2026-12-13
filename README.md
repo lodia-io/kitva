@@ -12,7 +12,7 @@ It has no followers, a checkpoint is built in memory before it is sent, and noth
   Nothing but the journal holds state: a site lost with everything on it is replaced from the journal alone.
 - **A fork of a cluster's state, served within seconds of being asked for, with nothing copied.**
   A branch is a prefix that names its source, a checkpoint and a segment of it, and reads them in place.
-- **A second writer beside a living one never writes.**
+- **A second writer beside a living one never writes the log.**
   The log is a row of segments, each appended at the next index, which succeeds only if that index is absent, so a writer whose next index is taken has been replaced.
   A takeover is itself a write to the log, and a lock replaced under its tag keeps a second writer from trying and carries the floor that every collection raises before it trims, so that no answer, acknowledgement or start rests on any value at an index but the first one written there, two branches whose names flatten alike excepted.
 
@@ -44,10 +44,10 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 80,371 of them, in 58 s at four cores of a Mac and 100 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 117,974 of them, in 85 to 93 s at four cores of a Mac and 148 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 15 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
-`KITVA_SIM_PART=2/12` runs the second of twelve parts of the search: each runs the default schedule, and every other one is in exactly one of them.
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 26.9 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
@@ -61,7 +61,7 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `KITVA_ROBUSTNESS_PROFILE`, `KITVA_ROBUSTNESS_FAILPOINT` and `KITVA_ROBUSTNESS_PROCESSES` narrow the draw, and a failed scenario's report stays under `RESULTS_DIR`: `make robustness` sets it to `work/robustness` unless you do, and `go test` run directly leaves it unset, so the report is under the system's temporary directory.
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
-`make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about a minute and a half on a Mac with 16 cores.
+`make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about three minutes at ten cores of a Mac.
 `make storage`, `make robustness`, `make simulation`, `make mutants`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
@@ -69,7 +69,7 @@ A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the simulation, the storage tests and the robustness harness's own tests on every pull request.
 The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in twelve parts, on demand, on a pull request that changes it or the simulation and every night.
+The workflow `nightly-simulation.yml` runs three departures in twenty-two parts, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
@@ -104,8 +104,9 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
-`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck) and `POST /checkpoint`, in plain HTTP.
-The writer renews its lock every `-lock-renew`, 2 s by default, and once the last renewal is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one lands; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
+`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck), `/alive` (the writer's id, its term and the index of the log's end as JSON, 200 while `/readyz` is, 503 with `-memory`) and `POST /checkpoint`, in plain HTTP.
+The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own and unchallenged is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
+`kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
@@ -121,7 +122,12 @@ etcd's flags serve its API over TLS, with etcd's meaning:
 Without them the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start.
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
-Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.
+Starting a second `kitva run` on a prefix a first one holds leaves the second waiting.
+Give both `-advertise <host>:<port>`, the address at which other nodes reach their `-admin` port.
+The second then asks the first there, every twelfth of `-lock-ttl`, whether it lives, and sends the journal nothing while nothing is written.
+At the defaults it takes over 6 to 7 s after the first was killed, or within half a second after it released the lock on a stop in order.
+Without `-advertise`, or where that address cannot be reached, the second challenges the first in the lock, at its start, after one, two and four `-lock-ttl`s and then every five.
+At the defaults it then takes over 4 to 38 s after a kill, or within 2 s after the release.
 
 ## Recipes
 

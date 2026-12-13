@@ -1,0 +1,14 @@
+A restore forgotten at the next read: `Acquire` asks for one only if its last read of the lock showed a floor past where the node read from
+Fails: ./internal/ledger TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -129,7 +129,7 @@
+ 			}
+ 			behind = held.Floor > l.from
+ 			l.from = math.MaxUint64
+-			l.again = l.again || behind
++			l.again = behind
+ 		}
+ 		own := held.Holder == l.id && !held.Released
+ 		if own {

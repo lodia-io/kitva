@@ -1,0 +1,14 @@
+Another node's sign heard: a node that waits takes any answer at the address for the holder's, so whoever is given a dead writer's address keeps it waiting
+Fails: ./internal/ledger TestASilentHolderIsChallengedAtOnceAndAskedAgainOnceItHasAnswered
+diff --git a/internal/ledger/ask.go b/internal/ledger/ask.go
+--- a/internal/ledger/ask.go
++++ b/internal/ledger/ask.go
+@@ -50,7 +50,7 @@
+ 			sign, err = l.Ask(ctx, held.Address)
+ 			return err
+ 		})
+-		if err == nil && (sign.Holder != held.Holder || sign.Term != held.Term) {
++		if err == nil && sign.Holder == "" {
+ 			err = fmt.Errorf("ledger: %s answered at term %d", sign.Holder, sign.Term)
+ 		}
+ 		if Canceled(ctx, err) {

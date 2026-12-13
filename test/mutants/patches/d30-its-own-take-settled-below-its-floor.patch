@@ -1,22 +1,23 @@
 A take of its own settled below its floor: `Acquire` settles the take that a read finds before it looks whether the floor the take carries is past where the node read from
-Fails: ./internal/ledger TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored
+Fails: ./internal/ledger TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -91,13 +91,13 @@
+@@ -121,7 +121,7 @@
+ 			}
+ 			behind = held.Floor > l.from
  			l.from = math.MaxUint64
+-			l.again = l.again || behind
++			l.again = l.again || behind && held.Holder != l.id
  		}
- 		switch {
+ 		own := held.Holder == l.id && !held.Released
+ 		if own {
+@@ -143,7 +143,7 @@
+ 			poll = step
+ 		case own && held.Challenger != "":
+ 			next = rewritten(held)
 -		case behind:
--			l.again = true
--			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
- 		case held.Holder == l.id && !held.Released:
- 			l.hold(held, tag, time.Time{})
- 			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
- 			return nil
-+		case behind:
-+			l.again = true
-+			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
- 		case tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond):
- 			sent := time.Now()
- 			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
++		case behind && !own:
+ 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
+ 			poll = step
+ 		case own:

@@ -13,16 +13,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A prefix is at most 100 bytes, since `kitva fork` names a branch's prefix, less its last slash, in one segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.
   A pin named otherwise would lift it to what a name's 300 bytes leave.
 - `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
-- A node whose `Begin` fails after it took the lock, on a stop among others, leaves the lock to run out: `Release` returns at once when the renewals never started, so the next node waits one validity.
-- A stop that cuts a renewal short on a store that may still apply it, S3, DynamoDB or a provider's socket, can leave the lock renewed under a tag `Release` does not know: its write is refused, it logs at warning that the lock was not released, and the next node waits one validity.
-  `Release` could settle that refusal by reading the lock against the renewal it cut short, as a renewal settles its own.
-  A stop that cuts short the take of the lock, the create or replace `Acquire` sends, is the same class: the store may still apply it, `Serve` returns from `Acquire` without a release, and the next node waits one validity.
-  The directory journal looks at no context, so the storage tests do not meet it.
-- `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
-- A node whose writes of the lock land and are never answered, while its reads, its refusals and its appends are, holds the lock and has it valid a quarter of the time: each renewal is settled only after its deadline, 3 s, and no standby sees the same tag for a whole validity.
-  Only a store or a path that loses successes alone does it.
 
 ## The server
 
@@ -82,6 +74,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Only an answer from an absence checks the root, and closing this needs a `stat` before every answer.
 - A file that an outsider replaces with an empty directory between a delete's `Lstat` and its `Remove` is removed, since `os.Root.Remove` falls back to `rmdir`.
 - A directory removed from outside under a running journal makes the creates into it not known until the journal is opened again, and one made again by a deeper first use leaves its entry in its parent unsynced.
+- A disk that hangs holds the calls made to it, whose contexts the journal does not look at, and the holder sends one more read of its lock every `-lock-renew`.
+  Each holds a thread, 1,800 an hour at the defaults, and Go ends a process at 10,000 of them: after some five and a half hours on a mount that hangs.
 - A process stopped while it holds a directory's `flock` blocks every replace, delete and trim there until it resumes or dies.
 - No test names a filesystem, and none loses power: ext4, XFS, btrfs, APFS and the durability of a write through a power loss are not tested.
 - `kitva fork` on this journal can make its pin and the branch's `root` durable over a checkpoint of the source that a power loss then loses, on a filesystem that does not order directory syncs.
@@ -103,7 +97,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A file replaced at its path under a running `journal-sqlite` is served under the identity taken at start, since `database/sql` may open its next connection to the new file.
 - A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, a `Delete` of more than 32,766 keys and a `Trim` of more than 32,765 indexes answer not known.
 - The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
-- Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
+- Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a write of the lock can wait past its deadline there.
 - On the CI runner a write of the lock through it took up to about 300 ms, half the test lock's TTL, so its job runs the server suite with the lock's times scaled by 4; what of that is the sync on Linux, the runner's two cores or `modernc.org/sqlite` under the race detector is not measured apart.
 - Two `journal-sqlite` processes started at the same instant on a new file: one stops with `SQLITE_BUSY` at its open, when it switches to WAL; started one after the other, both serve.
 
@@ -118,7 +112,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - In CI the k3s recipe runs on arm64 only and the vCluster recipe on amd64 only.
 - After a scratch restarts, the API server's writes under a lease it granted fail with `etcdserver: requested lease not found` until it grants a new one, up to 60 s later; Events failed so on a Mac on 2026-12-10.
   Whether the scratch should answer such a write by granting the lease again is open.
-- In CI on amd64 a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
+- In CI on amd64, when the writer still wrote its lock every 2 s, a stop in order of the vCluster recipe's writer was not reliably sooner than a kill, 5.2–6.1 s against 5.5–8.3 s in three runs: the first write came 1.7–2.5 s after the old pod was gone, and where that time goes (the readiness probe, the Service's endpoints, the API server's reconnect) is not measured.
 
 ## The storage tests
 

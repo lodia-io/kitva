@@ -1,0 +1,17 @@
+A release sent once: `Release` gives up at the first answer other than success
+Fails: ./internal/ledger TestAReleaseIsSentAgainUntilTheLockIsKnownToBeReleased TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake
+Fails: ./internal/server TestANodeThatEndsBeforeItServesLeavesNoLockHeld
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -393,6 +393,7 @@
+ 			l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+ 			return
+ 		case <-time.After(wait):
+-		}
+-	}
+-}
++			return
++		}
++	}
++}
