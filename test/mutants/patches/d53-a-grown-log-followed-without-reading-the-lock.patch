@@ -1,0 +1,26 @@
+A grown log followed without reading the lock: a node that asks the holder makes a pass over what the log has grown by and asks on, so it sees no floor that passed it until the holder falls silent
+Fails: ./internal/ledger TestAStandbyThatIsAnsweredReadsTheLockAfterAPassOverALogThatHasGrownUntilAReadSucceeds TestAStandbyThatIsAnsweredRestoresOnceAFloorPassedIt
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -183,13 +183,13 @@
+ 			next.Challenger = l.id
+ 			asked, challenged = held, time.Now()
+ 		case l.Ask != nil && held.Address != "" && !voice.silent:
+-			if !l.listen(ctx, held, &voice) {
+-				if ctx.Err() != nil {
+-					return ctx.Err()
+-				}
+-				continue
+-			}
+-			poll = 0
++			for l.listen(ctx, held, &voice) {
++				waiting()
++			}
++			if ctx.Err() != nil {
++				return ctx.Err()
++			}
++			continue
+ 		}
+ 		if err == nil && tag != "" && !own && !held.Released && held.Holder != waitingFor {
+ 			waitingFor = held.Holder

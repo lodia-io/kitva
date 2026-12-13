@@ -4,12 +4,12 @@ Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWritesTheLog
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -166,7 +166,7 @@
- 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
+@@ -178,7 +178,7 @@
  		case held.Challenger != "":
+ 			voice.silent = false
  			poll = min(step, watch-watched)
--		case !replied || time.Since(challenged) >= l.Challenge:
-+		case !replied || time.Since(challenged) >= 0:
+-		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
++		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= 0:
  			next = proto.Clone(held).(*kitvapb.Lock)
  			next.Challenger = l.id
  			asked, challenged = held, time.Now()

@@ -44,10 +44,10 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 115,670 of them, in 77 s at four cores of a Mac and 142 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 118,694 of them, in 85 to 102 s at four cores of a Mac and 151 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 25.5 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
-`KITVA_SIM_PART=2/19` runs the second of nineteen parts of the search: each runs the default schedule, and every other one is in exactly one of them.
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 27.2 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
@@ -69,7 +69,7 @@ A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the simulation, the storage tests and the robustness harness's own tests on every pull request.
 The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in nineteen parts, on demand, on a pull request that changes it or the simulation and every night.
+The workflow `nightly-simulation.yml` runs three departures in twenty-two parts, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
@@ -122,7 +122,9 @@ etcd's flags serve its API over TLS, with etcd's meaning:
 Without them the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start.
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
-Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it asks in the lock whether the first lives, at its start and then every five `-lock-ttl`s, and takes over once that stood unanswered for `-lock-ttl`, or within one `-lock-renew` after the first stopped in order.
+Starting a second `kitva run` on a prefix a first one holds leaves the second waiting.
+Give both `-advertise <host>:<port>`, the address at which other nodes reach their `-admin` port: the second then asks the first there twice a second whether it lives, sends the journal nothing while nothing is written, and takes over 6 to 7 s after the first was killed, or within half a second after it released the lock on a stop in order.
+Without it, or where that address cannot be reached, the second asks in the lock, at its start and then every five `-lock-ttl`s, and takes over 4 to 38 s after a kill, or within one `-lock-renew` after the release.
 
 ## Recipes
 

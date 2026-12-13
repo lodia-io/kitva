@@ -1,5 +1,6 @@
 A challenged read makes the lock valid: the holder counts a read that shows a challenge as one that shows none
 Fails: ./internal/ledger TestAFloorAskedForOverAChallengeNotReadYetMakesNothingValid TestALateAnswerToASettledWriteLeavesTheNextVersionOnItsWay TestAReadThatShowsAChallengeMakesNothingValid TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestAWaitIsAsLongAsTheLockSays TestAWriteThatAChallengeKeptFromLandingMakesNothingValid
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

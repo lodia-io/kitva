@@ -488,20 +488,25 @@ func (s *stall) Read(ctx context.Context, log string, index uint64) ([]byte, err
 func TestAStallNeverHandsTheLockOver(t *testing.T) {
 	for _, lasts := range []time.Duration{5 * time.Second, 8 * time.Second} {
 		for _, lands := range []bool{true, false} {
-			for _, beside := range []bool{false, true} {
-				t.Run(fmt.Sprintf("of %v, its calls land late: %v, beside a standby: %v", lasts, lands, beside), func(t *testing.T) {
+			for _, beside := range []string{"nobody", "a standby", "a standby that asks"} {
+				t.Run(fmt.Sprintf("of %v, its calls land late: %v, beside %s", lasts, lands, beside), func(t *testing.T) {
 					for phase := time.Duration(0); phase < 10*time.Second; phase += 100 * time.Millisecond {
 						synctest.Test(t, func(t *testing.T) {
 							h := newHarness(t)
 							defer h.close()
 							from := time.Now().Add(25*time.Second + phase)
-							a, aw := h.openWith(defaults)
+							n := h.network()
+							a, aw := h.at("a:9090", n)
 							aw.Journal = &stall{Journal: h.mem, from: from, lasts: lasts, lands: lands}
 							h.must(a.Acquire(h.ctx, func() {}))
 							h.must(a.Begin(h.ctx, &recorded{}))
-							if beside {
+							if beside != "nobody" {
 								time.Sleep(300 * time.Millisecond)
-								s, sw := h.openWith(defaults)
+								cfg := defaults
+								if beside == "a standby that asks" {
+									cfg.Ask = n.ask
+								}
+								s, sw := h.openWith(cfg)
 								sw.Journal = aw.Journal
 								_ = h.acquire(s, &recorded{})
 							}
@@ -664,10 +669,13 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 		again          func(crashes int) time.Duration
 		lives          []time.Duration
 		from, to, step time.Duration
+		asks           bool
 	}{
-		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond},
-		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }, lives, 0, 2 * time.Second, 400 * time.Millisecond},
-		{"started again after 1s beside a standby that starts between two crashes", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond},
+		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond, false},
+		{"started again after 100ms beside a standby that asks it", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond, true},
+		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }, lives, 0, 2 * time.Second, 400 * time.Millisecond, false},
+		{"started again after 1s beside a standby that starts between two crashes", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, false},
+		{"started again after 1s beside a standby that starts between two crashes and asks it", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, true},
 	} {
 		for _, life := range c.lives {
 			t.Run(fmt.Sprintf("%s, each time %v after it serves", c.name, life), func(t *testing.T) {
@@ -675,8 +683,13 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 					synctest.Test(t, func(t *testing.T) {
 						h := newHarness(t)
 						defer h.close()
-						start := func() (l *Ledger, serves chan struct{}, crash func()) {
-							l, w := h.openWith(defaults)
+						n := h.network()
+						start := func(address string) (l *Ledger, serves chan struct{}, crash func()) {
+							cfg := defaults
+							if c.asks {
+								cfg.Address, cfg.Ask = address, n.ask
+							}
+							l, w := h.openWith(cfg)
 							w.Journal = &slow{Journal: h.mem, reads: trip, writes: trip}
 							ctx, cancel := context.WithCancel(h.ctx)
 							serves, ended := make(chan struct{}), make(chan struct{})
@@ -684,22 +697,24 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 								defer close(ended)
 								state := &recorded{}
 								if l.Acquire(ctx, func() { _ = l.Load(ctx, state) }) == nil && l.Begin(ctx, state) == nil {
+									n.reaches(address, l)
 									close(serves)
 								}
 							}()
 							return l, serves, func() {
+								n.reaches(address, nil)
 								cancel()
 								<-ended
 								l.Abandon()
 							}
 						}
-						_, serves, crash := start()
+						_, serves, crash := start("w:9090")
 						<-serves
 						var standby *Ledger
 						took := make(chan struct{})
 						go func() {
 							time.Sleep(phase)
-							l, serves, _ := start()
+							l, serves, _ := start("s:9090")
 							select {
 							case <-serves:
 								standby = l
@@ -711,7 +726,7 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 							time.Sleep(life)
 							crash()
 							time.Sleep(c.again(crashes))
-							_, serves, crash = start()
+							_, serves, crash = start("w:9090")
 							select {
 							case <-took:
 							case <-serves:
@@ -726,7 +741,7 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 							time.Sleep(life)
 							crash()
 							time.Sleep(c.again(crashes + 1))
-							_, _, crash = start()
+							_, _, crash = start("w:9090")
 							if !standby.Valid() {
 								t.Fatalf("the standby that took the lock serves no more: the lock is %v", h.mem.LockOf("t/"))
 							}

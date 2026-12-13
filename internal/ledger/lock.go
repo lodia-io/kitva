@@ -90,6 +90,11 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // holder has written the lock since and the lock is awaited, and is sent again until then: the write that confirms the
 // term may land before it, and is no answer.
 //
+// Once a challenge is answered it asks the holder over the network, if it can. For as long as that answers it challenges
+// nobody, and reads the lock only after a pass over a log that has grown, so that no pass below a floor goes unnoticed. A
+// holder that falls silent is challenged at once, and for a TTL the lock is read every twelfth of that, since the holder
+// may be about to release it. One that never answered is left to the journal until the next challenge is answered.
+//
 // A node that no holder has answered yet watches a challenge on an awaited lock for a Renew and a poll longer. A writer
 // that crashed and was started again challenges its own old lock before a node that waits has seen that challenge, and
 // would take the lock back every time.
@@ -109,6 +114,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var last, challenged time.Time
 	var asked *kitvapb.Lock
 	answered := false
+	var voice voice
 	note := func(lock *kitvapb.Lock, tag string) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -146,6 +152,9 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		}
 		var next *kitvapb.Lock
 		poll := l.Renew
+		if time.Since(voice.missed) < l.TTL {
+			poll = min(poll, l.TTL/12)
+		}
 		switch {
 		case err != nil:
 			if !Canceled(ctx, err) {
@@ -167,11 +176,20 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
 		case held.Challenger != "":
+			voice.silent = false
 			poll = min(step, watch-watched)
-		case !replied || time.Since(challenged) >= l.Challenge:
+		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
 			next = proto.Clone(held).(*kitvapb.Lock)
 			next.Challenger = l.id
 			asked, challenged = held, time.Now()
+		case l.Ask != nil && held.Address != "" && !voice.silent:
+			if !l.listen(ctx, held, &voice) {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				continue
+			}
+			poll = 0
 		}
 		if err == nil && tag != "" && !own && !held.Released && held.Holder != waitingFor {
 			waitingFor = held.Holder
@@ -188,7 +206,10 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.hold(next, newTag, sent)
 				l.Log.InfoContext(ctx, "the lock is taken", "term", next.Term, "after", held.Holder, "released", held.Released)
 				return nil
-			case err == nil || errors.Is(err, journal.ErrRefused):
+			case err == nil:
+				voice.heard, voice.silent = false, false
+				continue
+			case errors.Is(err, journal.ErrRefused):
 				continue
 			}
 			if !Canceled(ctx, err) {

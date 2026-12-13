@@ -1,10 +1,11 @@
 A lock taken from a holder nobody challenged: `Acquire` takes a lock whose version stayed the same for its validity, challenged or not
 Fails: ./internal/ledger TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger TestAStallNeverHandsTheLockOver TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt TestAWriterWhoseWritesOfTheLockLandUnansweredKeepsItValid
 Fails: ./internal/server TestANodeWhoseFirstLoadLosesItsCheckpointServes TestANodeWhoseFirstLoadMeetsAGapServes TestASecondNodeBesideALivingOneNeverWritesTheLog
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -162,7 +162,7 @@
+@@ -173,7 +173,7 @@
  			l.hold(held, tag, sent)
  			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
  			return nil
@@ -12,4 +13,4 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 +		case tag == "" || held.Released || watched >= watch:
  			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
  		case held.Challenger != "":
- 			poll = min(step, watch-watched)
+ 			voice.silent = false

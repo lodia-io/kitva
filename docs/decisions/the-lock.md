@@ -39,13 +39,24 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   Otherwise a writer that crashes and is started again at once would take its lock back every time: it challenges its own old lock, and a standby sees that challenge up to one `-lock-renew` later.
   A lone node finds no mark and waits no longer, unless another waited beside it in that term.
   The mark only makes a watch longer, so no rule of safety rests on it.
+- **An instance that waits asks the holder itself, where it can.**
+  `kitva run -advertise host:port` says where an instance's admin port is reached, and the lock it takes carries that as `address`.
+  `/alive` there answers the writer's id, its term and the index of the log's end while it serves, its lock is valid and it is not stuck, and 503 otherwise.
+  Once the holder has answered its first challenge, the instance asks there every twelfth of the validity, half a second at the defaults, and gives the answer as long.
+  While the id and the term it knows answer, and the log ends where its own state does, it sends the journal nothing.
+  When the log has grown it reads the new segments and then the lock, until a read of the lock succeeds: the floor may have passed what it has just read.
+  When no answer comes, or another id or term gives one, it reads the lock and challenges at once.
+  It asks again once the holder has answered a challenge, its own or another instance's.
+  For one validity after the first answer that did not come it reads the lock every twelfth of it, so it takes a lock released in order within half a second.
+  Where the lock has no address, or nobody has answered there yet, it challenges every five validities as above, and tries the address once after each challenge that is answered.
+  No answer takes a lock or keeps it: every take waits out a challenge in the journal.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.
   At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at its next pass, and takes the lock only at a later read.
   A read that fails clears nothing.
 - **`Begin` checks, appends, then confirms.**
   Before it appends the term's first segment, it compares the index its own pass started from with the floor of the lock it holds, and restores and reads again under that lock if the floor is above.
-  That check alone covers a take right after one that was refused or not known, where no pass ran between the two reads of the lock.
+  That check alone covers a take right after one that was refused or not known, or right after a question that got no answer, where no pass ran between the two reads of the lock.
   Once the segment landed, it starts keeping the lock with a write of it, and returns only when that write is known to have landed, so a term start at an index that a later holder collected stops the writer before it serves.
 - **Holding it.**
   The holder reads its lock every `-lock-renew`, 2 s by default, whatever became of the reads before, and a read that failed is sent again after a quarter of that.
@@ -73,7 +84,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - **The fence on every write is the append of the next segment at the next index, which succeeds only if the index is absent** ([the log](the-log-and-the-revision.md)), and the lock fences what the log cannot: a collection trims only up to a floor the lock carries, a new term serves only once the lock confirms it, and every reader trusts the lock's floor.
   `Begin` appends the term's first segment before the instance serves, so that an earlier writer's next append fails; if that index is taken, the new writer reads the segment, applies it, and tries the next, and one of a higher term means it has been replaced itself and stops.
 - **A stop in order** stops keeping the lock and writes it once more with `released`.
-  An instance that starts then takes it at once, and one that waits at its next read of it, up to one `-lock-renew` later.
+  An instance that starts then takes it at once, one that asks the writer within half a second, and one that cannot ask up to one `-lock-renew` later.
   A `Begin` that fails after the take, and a stop that meets one, release the lock the same way.
   A release that is refused or whose answer is not known is followed by a read, which shows the lock released, another's, or still this instance's under another tag, where a write that the stop cut short has landed or a challenge has.
   It is sent again until the lock is known to be released or another's, for 5 s, and drops a challenge it meets.
@@ -116,6 +127,14 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   Kitva compares each side's own monotonic durations, so the holder's window ends before the taker's wait does, by the margin, whatever the wall clocks say.
 - **A lock kept by writing it costs a write every period**, for as long as the cluster exists and whether anybody waits for it or not: at S3 Standard's prices of 2026-12-06 in eu-central-1, $5.40 a million writes and $0.43 a million reads, the defaults' 30 a minute are $7.00 a month in writes and $0.56 in reads.
   What the periodic write told a waiting instance, a challenge tells it when it asks.
+- **An instance that waits and asks over the network costs the journal nothing**, and misses a dead writer within a second instead of at its next challenge:
+
+  | at rest, 30 days at the same prices | requests an hour | cost | takes over after a kill |
+  |---|---|---|---|
+  | the writer | 1,800 reads | $0.56 | |
+  | an instance that asks it | none | $0 | 6 to 6.5 s later, 6.5 to 7 s where the host hangs |
+  | an instance that cannot | 4,300 reads, 118 challenges and their answers | $2.25 | 4 to 38 s later |
+
 - **The holder's window ends before the watch does.**
   A read that showed no challenge was sent before any challenge that followed it landed, so before another instance could see that challenge; the holder counts five sixths of the validity from the one moment, the other all of it from the later one.
   So a read that shows a challenge makes nothing valid, and neither do the moment an answer arrives nor the send of a later copy of a write.
@@ -131,6 +150,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 
 - **Wall-clock times in the lock**, for the reason above.
 - **A guard on the clock in `Append`**: it is not enough without the readers' restart, and fails where the machine's clock stops.
+- **An answer over the network that keeps or takes the lock**: the journal would no longer be the only judge, and two instances that reach it and not each other would each be right.
 - **A grace period before a delete**: a writer cut off from the journal keeps sending fresh appends for as long as it is cut off, so no period is long enough.
 - **A read of the lock after every append**: one more request on every write, where the floor costs none.
 
@@ -138,7 +158,12 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 
 - **A takeover after a kill waits until a challenge has stood for the validity.**
   A Kitva that starts after the kill challenges at once, and takes the lock after 6 s at the defaults, 8.5 s where the lock is awaited.
-  One that waited takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
+  One that asked the writer takes it 6 to 7 s after the kill.
+  One that could not ask takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
+- **An instance that is answered learns that it lost the journal only once the log grows** or the writer falls silent, since it sends the journal nothing before.
+- **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer, 1,200 writes an hour where one question in ten is lost.
+- **`/alive` asks nobody who they are**, like the rest of the admin port, and its answer is not signed.
+  Whoever can answer at the address of a dead writer keeps an instance waiting, and can take no lock and change no data.
 - **The lock's validity rests on rule 9 of [the journals' contract](journals.md)**: once a read returned a new lock, no later read returns the old one, also while the answer of the write that made it is still to come.
   A journal that breaks it shows a holder its lock unchallenged after another instance has taken it, and the holder answers reads from a state that is no longer the last.
   AWS documents it for reads that follow an answered write only, on S3 ([consistency](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html#ConsistencyModel)) and on DynamoDB ([read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html)).
@@ -167,4 +192,5 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWritesTheLog`, which requires a whole validity between the last read that showed the first node its lock unchallenged and the second node's takeover, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestANodeThatEndsBeforeItServesLeavesNoLockHeld`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
 - `internal/server/lapse_test.go` — `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing`, `TestABatchThatAppendsIsAnsweredWholeWhateverTheLockSays`, `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`, `TestAStuckWriterTakesNoNewWriteUntilItsAppendLands`; `internal/ledger/stuck_test.go` — when a writer is stuck, for a small append and a large one, and that a stall of 5 s is too short for it.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.
-- `internal/server/node.go` — `Alive`, with `internal/server/alive_test.go`; `internal/ledger/ask.go` — `Sign`, what it answers; `cmd/kitva/main.go` — `-advertise`.
+- `internal/server/node.go` — `Alive`, with `internal/server/alive_test.go`; `internal/ledger/ask.go` — `Sign`, what it answers, and `listen`, how an instance that waits asks; `cmd/kitva/main.go` — `-advertise` and `asker`, the question over HTTP, with `cmd/kitva/ask_test.go`.
+- `internal/ledger/ask_test.go` — what an instance that asks sends the journal, when it challenges, and how long it takes after a kill and a stop.

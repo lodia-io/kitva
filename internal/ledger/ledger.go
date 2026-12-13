@@ -65,7 +65,9 @@ type Config struct {
 	// Address is where this node's admin port is reached, which its lock carries for the nodes that wait; empty if nobody
 	// told.
 	Address string
-	Log     *slog.Logger
+	// Ask asks the node at an address for its sign of life, nil where this node asks the holder through the journal alone.
+	Ask func(ctx context.Context, address string) (Sign, error)
+	Log *slog.Logger
 }
 
 type Ledger struct {

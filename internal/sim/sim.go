@@ -10,8 +10,9 @@
 // still has; the call is held in flight with its caller waiting, to land later; the call is dropped, so it never takes
 // effect and its caller waits until its own context ends; the store stalls, so that for a time every call pending or
 // arriving stays in flight, and then each lands in the order above; its process is killed or paused; a held call lands;
-// a paused process resumes. When nothing is pending, time moves to the next timer. Once the scenario heals, a stall
-// ends, every held call lands, every paused process resumes, and the steps after it make no departure.
+// a paused process resumes. A question from one process to another is a step too, whose one departure is that it fails.
+// When nothing is pending, time moves to the next timer. Once the scenario heals, a stall ends, every held call lands,
+// every paused process resumes, and the steps after it make no departure.
 package sim
 
 import (
@@ -55,6 +56,7 @@ type Run struct {
 	observe  func()
 	start    time.Time
 	slots    map[string]int
+	latest   map[string]*Process
 	pending  []*call
 	held     []*call
 	caught   []*call
@@ -71,7 +73,7 @@ type Run struct {
 }
 
 func newRun(s schedule, limit, stall time.Duration) *Run {
-	return &Run{schedule: slices.Clone(s), limit: limit, stall: stall, slots: map[string]int{}}
+	return &Run{schedule: slices.Clone(s), limit: limit, stall: stall, slots: map[string]int{}, latest: map[string]*Process{}}
 }
 
 // Default says whether the run follows the default schedule, with no departure.
@@ -147,7 +149,9 @@ func (r *Run) Process(slot string, kill func()) *Process {
 	defer r.mu.Unlock()
 	r.slots[slot]++
 	n := r.slots[slot]
-	return &Process{run: r, slot: slot, instance: n, name: slot + strconv.Itoa(n), kill: kill}
+	p := &Process{run: r, slot: slot, instance: n, name: slot + strconv.Itoa(n), kill: kill}
+	r.latest[slot] = p
+	return p
 }
 
 // Name is the slot's name and the instance's number, as the trace and a schedule name it.
@@ -169,6 +173,8 @@ type call struct {
 	name  string
 	ctx   context.Context
 	do    func(context.Context) returned
+	// to is the slot whose process a question goes to, empty for a call of the journal.
+	to    string
 	reply chan returned
 	gone  bool
 }
@@ -183,11 +189,23 @@ func order(a, b *call) int {
 	)
 }
 
-// send waits at the gate until the scheduler decides the call, or until ctx ends: a call still pending then is never
-// sent, and a call in flight, held or caught by a stall, lands when the scheduler lands it.
+// Ask has p put a question past the journal to the process that slot runs by the time the scheduler lets it through, and
+// returns what answer, which the scheduler calls in that process's place, says. It is a step of the schedule, with one
+// departure, that it fails. A stall of the store does not catch it, a killed process answers with an error, and a paused one
+// not at all, so p waits until ctx ends.
+func (p *Process) Ask(ctx context.Context, slot string, answer func() error) error {
+	return p.wait(ctx, &call{op: "ask", key: slot, to: slot, do: func(context.Context) returned { return returned{err: answer()} }}).err
+}
+
 func (p *Process) send(ctx context.Context, op, key string, write bool, do func(context.Context) returned) returned {
+	return p.wait(ctx, &call{op: op, key: key, write: write, do: do})
+}
+
+// wait holds c at the gate until the scheduler decides it, or until ctx ends: a call still pending then is never sent, and a
+// call in flight, held or caught by a stall, lands when the scheduler lands it.
+func (p *Process) wait(ctx context.Context, c *call) returned {
 	r := p.run
-	c := &call{p: p, op: op, key: key, write: write, name: p.name + ":" + op + ":" + key, ctx: context.WithoutCancel(ctx), do: do, reply: make(chan returned, 1)}
+	c.p, c.name, c.ctx, c.reply = p, p.name+":"+c.op+":"+c.key, context.WithoutCancel(ctx), make(chan returned, 1)
 	r.mu.Lock()
 	if p.killed {
 		r.mu.Unlock()
@@ -198,7 +216,7 @@ func (p *Process) send(ctx context.Context, op, key string, write bool, do func(
 	switch {
 	case p.paused:
 		p.queue = append(p.queue, c)
-	case time.Now().Before(r.stalled):
+	case c.to == "" && time.Now().Before(r.stalled):
 		r.caught = append(r.caught, c)
 	default:
 		r.pending = append(r.pending, c)
@@ -372,12 +390,16 @@ func (r *Run) land(c *call) string {
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
 // fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
 // answered with an error is a read that failed, so only a write offers lose and strand. Only the first step after time moved
-// offers a stall, to keep the search small: one that begins between two steps of an instant is not searched.
+// offers a stall, to keep the search small: one that begins between two steps of an instant is not searched. A question
+// to another process offers its failure alone and goes before no other call, for the same reason.
 func (r *Run) choices(first *call, moved bool) []choice {
+	if first.to != "" {
+		return []choice{{kind: fail}}
+	}
 	var out []choice
 	seen := map[string]bool{first.name: true}
 	for _, c := range r.pending[1:] {
-		if !seen[c.name] {
+		if c.to == "" && !seen[c.name] {
 			seen[c.name] = true
 			out = append(out, choice{kind: instead, target: c.name})
 		}
@@ -431,7 +453,9 @@ func (r *Run) step() bool {
 	if !r.healed {
 		s.Choices = r.choices(first, !now.Equal(r.stepped))
 	}
-	r.stepped = now
+	if first.to == "" {
+		r.stepped = now
+	}
 	if d := r.schedule.at(s.N); d != nil {
 		if d.choice.kind == nth {
 			if i, err := strconv.Atoi(d.choice.target); err == nil && i >= 1 && i <= len(s.Choices) {
@@ -451,11 +475,18 @@ func (r *Run) step() bool {
 			c = r.pending[slices.IndexFunc(r.pending, func(x *call) bool { return x.name == s.Did.target })]
 		}
 		r.pending = slices.DeleteFunc(r.pending, func(x *call) bool { return x == c })
+		to := r.latest[c.to]
+		silent, dead := to != nil && to.paused, to != nil && to.killed
 		r.mu.Unlock()
-		switch s.Did.kind {
-		case fail:
+		switch {
+		case s.Did.kind == fail:
 			c.reply <- returned{err: ErrFailed}
-		case lose:
+		case silent:
+			s.Result = "no answer"
+		case dead:
+			s.Result = outcome(ErrKilled)
+			c.reply <- returned{err: ErrKilled}
+		case s.Did.kind == lose:
 			s.Result = outcome(c.do(c.ctx).err)
 			c.reply <- returned{err: ErrLost}
 		default:
@@ -476,7 +507,12 @@ func (r *Run) step() bool {
 		// one set since an earlier stall among them.
 		r.stalled = now.Add(r.stall + 1<<r.stalls)
 		r.stalls++
-		r.caught, r.pending = r.pending, nil
+		r.pending = slices.DeleteFunc(r.pending, func(x *call) bool {
+			if x.to == "" {
+				r.caught = append(r.caught, x)
+			}
+			return x.to == ""
+		})
 		r.mu.Unlock()
 	case strand:
 		r.pending = r.pending[1:]
