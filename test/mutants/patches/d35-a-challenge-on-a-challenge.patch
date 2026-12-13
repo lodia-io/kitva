@@ -7,7 +7,7 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 @@ -164,7 +164,7 @@
  			return nil
  		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
- 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
+ 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
 -		case held.Challenger != "":
 +		case held.Challenger == l.id:
  			poll = min(step, watch-watched)

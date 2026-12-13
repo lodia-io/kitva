@@ -16,8 +16,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -196,7 +198,8 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
-	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz and /checkpoint are served")
+	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz, /alive and /checkpoint are served")
+	advertise := fs.String("advertise", "", "the host:port at which other nodes reach this one's -admin: a node that waits for the lock asks the writer there whether it lives, and without it asks through the journal and takes over later")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long a node that asks whether the writer lives waits for its answer before it takes the lock")
@@ -211,6 +214,14 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	_ = fs.Parse(args)
 	if *renew <= 0 || *renew > *ttl/12*5 {
 		return fmt.Errorf("-lock-renew %v with -lock-ttl %v: the period must be above zero, and two of it must fit in five sixths of the validity", *renew, *ttl)
+	}
+	if *advertise != "" {
+		if *memory {
+			return errors.New("-advertise with -memory: no other node waits for one that keeps nothing")
+		}
+		if err := checkAddress(*advertise); err != nil {
+			return fmt.Errorf("-advertise: %w", err)
+		}
 	}
 
 	var u *journals.URL
@@ -238,6 +249,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		}
 		http.Error(w, "not the writer", http.StatusServiceUnavailable)
 	})
+	mux.Handle("/alive", server.Alive(node.Load))
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		n := node.Load()
 		if n == nil {
@@ -265,7 +277,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 				return err
 			}
 			counted.Journal = j.Journal
-			led, err := ledger.Open(ctx, ledger.Config{Journal: counted, Prefix: u.Prefix, TTL: *ttl, Renew: *renew, Log: log})
+			led, err := ledger.Open(ctx, ledger.Config{Journal: counted, Prefix: u.Prefix, TTL: *ttl, Renew: *renew, Address: *advertise, Log: log})
 			if err != nil {
 				j.Close()
 				return err
@@ -294,6 +306,18 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return n.Serve(ctx, lis)
+}
+
+// checkAddress says whether address is a host and a port that a URL can name.
+func checkAddress(address string) error {
+	u, err := url.Parse("http://" + address)
+	if err != nil {
+		return err
+	}
+	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 || u.Hostname() == "" || u.Host != address {
+		return fmt.Errorf("%q is not a host and a port", address)
+	}
+	return nil
 }
 
 // serverTLS is how the etcd API is served, from etcd's flags and with their meaning, or nil for plain text.

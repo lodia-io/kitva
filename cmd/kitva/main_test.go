@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -519,6 +520,57 @@ func TestRunRefusesTimesOfTheLockThatDoNotFit(t *testing.T) {
 		if refused := strings.Contains(err.Error(), "-lock-renew "+c.renew+" with -lock-ttl "+c.ttl); refused == c.fits {
 			t.Errorf("run with a validity of %s and a period of %s answered %q", c.ttl, c.renew, err)
 		}
+	}
+}
+
+func TestRunRefusesToAdvertiseWhatNoNodeCanAsk(t *testing.T) {
+	for _, c := range []struct {
+		address string
+		valid   bool
+	}{
+		{"10.0.0.1:9090", true},
+		{"[fd00::1]:9090", true},
+		{"kitva-0.kitva:9090", true},
+		{":9090", false},
+		{"10.0.0.1", false},
+		{"10.0.0.1:", false},
+		{"10.0.0.1:0", false},
+		{"10.0.0.1:65536", false},
+		{"10.0.0.1:http", false},
+		{"fd00::1:9090", false},
+		{"http://10.0.0.1:9090", false},
+		{"10.0.0.1:9090/alive", false},
+		{"kitva/0:9090", false},
+	} {
+		err := run(t.Context(), quiet, []string{"-advertise", c.address})
+		if err == nil {
+			t.Fatal("run with no journal answered nil")
+		}
+		if refused := strings.Contains(err.Error(), "-advertise"); refused == c.valid {
+			t.Errorf("run with -advertise %s answered %q", c.address, err)
+		}
+	}
+	if err := run(t.Context(), quiet, []string{"-memory", "-advertise", "10.0.0.1:9090"}); err == nil || !strings.Contains(err.Error(), "-advertise with -memory") {
+		t.Errorf("run with -memory and -advertise answered %v", err)
+	}
+}
+
+func TestTheLockCarriesTheAdvertisedAddressAndAliveNamesItsHolder(t *testing.T) {
+	socket, j := socketPath(t), mem.New()
+	provide(t, socket, j)
+	r := start(t, "-journal", "unix://"+socket+"?prefix=t/", "-advertise", "kitva-0.kitva:9090")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	data, _, err := j.Get(t.Context(), "t/lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock struct{ Holder, Address string }
+	if err := json.Unmarshal(data, &lock); err != nil || lock.Address != "kitva-0.kitva:9090" {
+		t.Errorf("the lock is %s: %v", data, err)
+	}
+	var sign ledger.Sign
+	if err := json.Unmarshal([]byte(r.body("/alive")), &sign); err != nil || sign != (ledger.Sign{Holder: lock.Holder, Term: 1, End: 1}) {
+		t.Errorf("/alive answered %v, %v, where the lock is %s", sign, err, data)
 	}
 }
 

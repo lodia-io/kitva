@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -50,6 +51,20 @@ func Livez(node func() *Node) http.Handler {
 			}
 		}
 		_, _ = io.WriteString(w, "ok")
+	})
+}
+
+// Alive answers the writer's sign of life, and 503 while node returns none yet or one that does not serve, whose lock has
+// run out or that is stuck behind an append. It takes no lock that a long read or an append holds.
+func Alive(node func() *Node) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := node()
+		if n == nil || n.Ledger == nil || !n.Serving() {
+			http.Error(w, "not the writer", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(n.Ledger.Sign())
 	})
 }
 

@@ -5,7 +5,7 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
 @@ -166,7 +166,7 @@
- 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
+ 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
  		case held.Challenger != "":
  			poll = min(step, watch-watched)
 -		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:

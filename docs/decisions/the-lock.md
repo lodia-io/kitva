@@ -5,7 +5,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 
 ## Decision
 
-- **`lock` is one JSON object**: `holder`, a random id made at each start, `term`, `ttlMs`, `released`, `seq`, `floor`, `collected`, `challenger`, the id of an instance that asks whether the holder lives, and `awaited`, set once the holder has answered one in this term.
+- **`lock` is one JSON object**: `holder`, a random id made at each start, `term`, `ttlMs`, `released`, `seq`, `floor`, `collected`, `challenger`, the id of an instance that asks whether the holder lives, `address`, where the holder's admin port is reached, as its `-advertise` says, and `awaited`, set once the holder has answered a challenge in this term.
   A write of its holder counts `seq` up and carries no challenger; a challenge changes the challenger alone.
   On an object store a tag is a digest of the content: without `seq` an answer could bring back the tag of before the challenge, and a write sent before it could land after the answer.
 - **The floor is at or above every index of the log that a collection has trimmed.**
@@ -166,3 +166,4 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWritesTheLog`, which requires a whole validity between the last read that showed the first node its lock unchallenged and the second node's takeover, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestANodeThatEndsBeforeItServesLeavesNoLockHeld`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
 - `internal/server/lapse_test.go` — `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing`, `TestABatchThatAppendsIsAnsweredWholeWhateverTheLockSays`, `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`, `TestAStuckWriterTakesNoNewWriteUntilItsAppendLands`; `internal/ledger/stuck_test.go` — when a writer is stuck, for a small append and a large one, and that a stall of 5 s is too short for it.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.
+- `internal/server/node.go` — `Alive`, with `internal/server/alive_test.go`; `internal/ledger/ask.go` — `Sign`, what it answers; `cmd/kitva/main.go` — `-advertise`.

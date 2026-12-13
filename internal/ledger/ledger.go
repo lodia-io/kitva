@@ -62,7 +62,10 @@ type Config struct {
 	// Deadline is how long a small call of the journal may go unanswered before it is cut, 2 s if zero; how long the
 	// others may are multiples of it.
 	Deadline time.Duration
-	Log      *slog.Logger
+	// Address is where this node's admin port is reached, which its lock carries for the nodes that wait; empty if nobody
+	// told.
+	Address string
+	Log     *slog.Logger
 }
 
 type Ledger struct {

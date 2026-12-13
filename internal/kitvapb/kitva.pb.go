@@ -554,6 +554,8 @@ type Lock struct {
 	Collected uint64 `protobuf:"varint,7,opt,name=collected,proto3" json:"collected,omitempty"`
 	// challenger is the id of a node that asks whether the holder lives, empty in what the holder writes.
 	Challenger string `protobuf:"bytes,8,opt,name=challenger,proto3" json:"challenger,omitempty"`
+	// address is where the holder's admin port is reached, as its -advertise says, empty when it was not told.
+	Address string `protobuf:"bytes,9,opt,name=address,proto3" json:"address,omitempty"`
 	// awaited says that a node waits for this lock: the holder has answered a challenge in this term.
 	Awaited       bool `protobuf:"varint,10,opt,name=awaited,proto3" json:"awaited,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -642,6 +644,13 @@ func (x *Lock) GetCollected() uint64 {
 func (x *Lock) GetChallenger() string {
 	if x != nil {
 		return x.Challenger
+	}
+	return ""
+}
+
+func (x *Lock) GetAddress() string {
+	if x != nil {
+		return x.Address
 	}
 	return ""
 }
@@ -755,7 +764,7 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
 	"\vterm_starts\x18\x06 \x03(\x04R\n" +
 	"termStarts\x12)\n" +
-	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xe5\x01\n" +
+	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xff\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -767,6 +776,7 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\n" +
 	"challenger\x18\b \x01(\tR\n" +
 	"challenger\x12\x18\n" +
+	"\aaddress\x18\t \x01(\tR\aaddress\x12\x18\n" +
 	"\aawaited\x18\n" +
 	" \x01(\bR\aawaited\"X\n" +
 	"\x04Root\x12\x16\n" +

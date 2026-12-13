@@ -73,6 +73,8 @@ message Lock {
   uint64 collected = 7;
   // challenger is the id of a node that asks whether the holder lives, empty in what the holder writes.
   string challenger = 8;
+  // address is where the holder's admin port is reached, as its -advertise says, empty when it was not told.
+  string address = 9;
   // awaited says that a node waits for this lock: the holder has answered a challenge in this term.
   bool awaited = 10;
 }

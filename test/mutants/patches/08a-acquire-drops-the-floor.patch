@@ -8,8 +8,8 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
  			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
  			return nil
  		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
--			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
-+			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected}
+-			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
++			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected, Address: l.Address}
  		case held.Challenger != "":
  			poll = min(step, watch-watched)
  		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
