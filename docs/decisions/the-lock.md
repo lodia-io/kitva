@@ -46,7 +46,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   Once the holder has answered its first challenge, the instance asks there every twelfth of the validity, half a second at the defaults, and gives the answer as long.
   While the id and the term it knows answer, and the log ends where its own state does, it sends the journal nothing.
   When the log has grown it reads the new segments and then the lock, until a read of the lock succeeds: the floor may have passed what it has just read.
-  It does so a `-lock-renew` after its last read of the lock at the soonest, so under steady writes it costs no more than one that cannot ask.
+  It does so a `-lock-renew` after its last read of the lock at the soonest, so beside a busy writer it goes to the journal no more often than one that cannot ask.
   When the answers stop, or another id or term gives one, it reads the lock and challenges at once.
   It asks again once the holder has answered a challenge, its own or another instance's.
   A question that was answered also starts the waits between challenges over at one validity.
