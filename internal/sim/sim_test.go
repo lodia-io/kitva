@@ -425,8 +425,8 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:pause"), nil, func(r *Run) {
 		o = &outcomes{j: mem.New(), errs: map[string]error{}}
-		a := r.Process("A", nil).Gate(o.j, "")
-		b := r.Process("B", nil).Gate(o.j, "")
+		paused := r.Process("A", nil)
+		a, b := paused.Gate(o.j, ""), r.Process("B", nil).Gate(o.j, "")
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		var wg sync.WaitGroup
@@ -440,6 +440,12 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 			runtime.Gosched()
 		}
 		time.Sleep(time.Second)
+		var answered atomic.Bool
+		wg.Go(func() { o.set("ask", paused.Ask(ctx, "B", func() error { answered.Store(true); return nil })) })
+		time.Sleep(time.Second)
+		if answered.Load() {
+			r.Errorf("a question of the paused A was answered")
+		}
 		o.set("x", create(b, "x"))
 		if keys := o.keys(); !slices.Equal(keys, []string{"x"}) {
 			r.Errorf("while A is paused the journal holds %v", keys)
@@ -455,7 +461,7 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 	}
 	for k, err := range o.errs {
 		if err != nil {
-			t.Errorf("the create of %s answered %v", k, err)
+			t.Errorf("after the heal %s came to %v", k, err)
 		}
 	}
 }

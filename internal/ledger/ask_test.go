@@ -540,24 +540,44 @@ func TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress(t *tes
 	}
 }
 
-func TestAChallengeWhoseAnswerIsLostHasTheHolderAskedAgainOnceItAnsweredIt(t *testing.T) {
-	for missed := time.Duration(0); missed < 2*time.Second; missed += 100 * time.Millisecond {
-		synctest.Test(t, func(t *testing.T) {
-			h := newHarness(t)
-			defer h.close()
-			n, writes := h.network(), h.recordLock()
-			_, _ = h.writerAt("a:9090", n)
-			time.Sleep(missed)
-			s := h.answeredStandby(n)
-			time.Sleep(time.Minute + 100*time.Millisecond)
-			s.wire.on("replace", "t/lock", lose).open()
-			from := time.Now()
-			n.answer(noAnswer)
-			time.Sleep(500 * time.Millisecond)
-			n.answer(nil)
-			time.Sleep(time.Hour)
-			if got := len(slices.DeleteFunc(writes.challenges(), func(w lockWrite) bool { return w.at.Before(from) })); got != 1 {
-				t.Errorf("one question missed took %d challenges", got)
+func TestAHolderThatAnsweredAChallengeWhoseAnswerIsLostOrLateIsAskedAgain(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		mode  mode
+		comes func(*harness) bool
+	}{
+		{"lost", lose, func(*harness) bool { return true }},
+		{"later than the holder's", late, func(h *harness) bool { return h.mem.LockOf("t/").Challenger == "" }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for missed := time.Duration(0); missed < 2*time.Second; missed += 100 * time.Millisecond {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					n, writes := h.network(), h.recordLock()
+					_, _ = h.writerAt("a:9090", n)
+					time.Sleep(missed)
+					s := h.answeredStandby(n)
+					time.Sleep(time.Minute + 100*time.Millisecond)
+					challenge := s.wire.on("replace", "t/lock", c.mode)
+					from := time.Now()
+					n.answer(noAnswer)
+					select {
+					case <-challenge.reached:
+					case <-time.After(time.Minute):
+						t.Fatal("a holder that fell silent is not challenged")
+					}
+					n.answer(nil)
+					synctest.Wait()
+					for waited := time.Duration(0); !c.comes(h) && waited < s.Deadline; waited += 10 * time.Millisecond {
+						time.Sleep(10 * time.Millisecond)
+					}
+					challenge.open()
+					time.Sleep(time.Hour)
+					if got := len(slices.DeleteFunc(writes.challenges(), func(w lockWrite) bool { return w.at.Before(from) })); got != 1 {
+						t.Errorf("one question missed took %d challenges", got)
+					}
+				})
 			}
 		})
 	}
@@ -706,8 +726,16 @@ func TestADeathSoonAfterAMissIsSeenAtTheNextOfTheChallengesThatComeSoonAfterIt(t
 }
 
 func TestAStandbyThatWasAnsweredTakesAReleasedLockWithinASecond(t *testing.T) {
-	for _, quiet := range []time.Duration{0, 2 * time.Second} {
-		t.Run(fmt.Sprintf("released %v after the stop began", quiet), func(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		quiet  time.Duration
+		missed bool
+	}{
+		{"released as the stop begins", 0, false},
+		{"released 2s after the stop began", 2 * time.Second, false},
+		{"released 2s after the stop began by a writer that missed a question a minute before", 2 * time.Second, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			longest := time.Duration(0)
 			for stopped := time.Duration(0); stopped < 2500*time.Millisecond; stopped += 70 * time.Millisecond {
 				synctest.Test(t, func(t *testing.T) {
@@ -716,9 +744,14 @@ func TestAStandbyThatWasAnsweredTakesAReleasedLockWithinASecond(t *testing.T) {
 					n := h.network()
 					a, _ := h.writerAt("a:9090", n)
 					s := h.answeredStandby(n)
+					if c.missed {
+						n.answer(noAnswer)
+						time.Sleep(s.TTL / 12)
+						n.answer(nil)
+					}
 					time.Sleep(time.Minute + stopped)
 					n.answer(noAnswer)
-					time.Sleep(quiet)
+					time.Sleep(c.quiet)
 					released := time.Now()
 					a.Release(h.ctx)
 					h.must(s.takes())

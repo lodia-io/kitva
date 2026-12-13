@@ -684,7 +684,7 @@ func TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt(t *te
 	case <-time.After(200 * time.Millisecond):
 	}
 	if n := asked.Load(); n != 2 {
-		t.Errorf("a session was asked for %d times, want once at the start and once in its last minute", n)
+		t.Fatalf("a session was asked for %d times, want once at the start and once in its last minute", n)
 	}
 	close(answer)
 	if err := <-ended; err != nil {

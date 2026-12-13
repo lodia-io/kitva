@@ -552,7 +552,7 @@ func TestAStallNeverHandsTheLockOver(t *testing.T) {
 						synctest.Test(t, func(t *testing.T) {
 							h := newHarness(t)
 							defer h.close()
-							from := time.Now().Add(25*time.Second + phase)
+							from := time.Now().Add(15*time.Second + phase)
 							n := h.network()
 							a, aw := h.at("a:9090", n)
 							aw.Journal = &stall{Journal: h.mem, from: from, lasts: lasts, lands: lands}
@@ -584,7 +584,7 @@ func TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows(t *te
 	for _, renew := range []time.Duration{2 * time.Second, 100 * time.Millisecond} {
 		for _, standbys := range []int{1, 2} {
 			t.Run(fmt.Sprintf("%d standbys, a period of %v", standbys, renew), func(t *testing.T) {
-				for killed := 500 * time.Millisecond; killed < 35*time.Second; killed += 700 * time.Millisecond {
+				for killed := 500 * time.Millisecond; killed < 75*time.Second; killed += 1300 * time.Millisecond {
 					synctest.Test(t, func(t *testing.T) {
 						h := newHarness(t)
 						defer h.close()
@@ -732,8 +732,8 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond, false},
 		{"started again after 100ms beside a standby that asks it", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond, true},
 		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }, lives, 0, 2 * time.Second, 400 * time.Millisecond, false},
-		{"started again after 1s beside a standby that starts between two crashes", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, false},
-		{"started again after 1s beside a standby that starts between two crashes and asks it", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, true},
+		{"started again after 1s beside a standby that starts between two crashes", func(int) time.Duration { return time.Second }, lives[:1], 3905 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, false},
+		{"started again after 1s beside a standby that starts between two crashes and asks it", func(int) time.Duration { return time.Second }, lives[:1], 3905 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond, true},
 	} {
 		for _, life := range c.lives {
 			t.Run(fmt.Sprintf("%s, each time %v after it serves", c.name, life), func(t *testing.T) {

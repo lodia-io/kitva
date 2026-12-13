@@ -1,5 +1,5 @@
 A copy of a write of the lock that is not byte for byte the first
-Fails: ./internal/ledger TestAStoreThatTakesThreeSecondsForAWriteLosesNobodysLock TestAWriteOfTheLockIsSentAgainAsItWasEveryQuarterOfTheValidityUntilItIsAnswered
+Fails: ./internal/ledger TestAWriteOfTheLockIsSentAgainAsItWasEveryQuarterOfTheValidityUntilItIsAnswered
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

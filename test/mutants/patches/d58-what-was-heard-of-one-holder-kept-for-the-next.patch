@@ -1,5 +1,5 @@
 What was heard of one holder kept for the next: a node that waits forgets it only where its challenge is answered with success, so it never challenges a holder without an address after one it has heard
-Fails: ./internal/ledger TestAChallengeWhoseAnswerIsLostHasTheHolderAskedAgainOnceItAnsweredIt TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress
+Fails: ./internal/ledger TestAHolderThatAnsweredAChallengeWhoseAnswerIsLostOrLateIsAskedAgain TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

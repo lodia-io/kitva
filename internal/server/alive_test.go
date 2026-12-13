@@ -86,6 +86,28 @@ func TestAliveSaysNoWhileTheWriterIsStuckOrItsLockHasLapsed(t *testing.T) {
 	})
 }
 
+func TestAliveSaysNoUntilTheNodeThatTookTheLockHasBegun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := mem.New()
+		a := &quietNode{testNode: newNode(t, store, "t/", nil)}
+		land := a.hold("append")
+		ctx, stop := context.WithCancel(t.Context())
+		go func() { a.done <- a.Serve(ctx, &quietListener{closed: make(chan struct{})}) }()
+		synctest.Wait()
+		if lock, _ := lockOf(t, store); lock.Holder != a.Ledger.ID() || !a.Ledger.Valid() {
+			t.Errorf("before its term's first segment landed the lock is %v", lock)
+		}
+		saysNo(t, a.Node, "before its term's first segment landed")
+		land()
+		a.waitServing(t)
+		saysYes(t, a.Node, "once it did")
+		stop()
+		if err := <-a.done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestAliveSaysNoFromTheStartOfAStopInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := newNode(t, mem.New(), "t/", nil)
