@@ -40,11 +40,12 @@ var errEmptyTag = errors.New("ledger: the journal answered with an empty tag")
 // Acquire returns once this ledger holds the lock. It takes a lock that is absent or released at once, and one
 // that is held only after it has watched it stay unrenewed for as long as the lock says it is valid. It takes a
 // term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
-// terms, and the floor and how far collections finished from the lock it replaces. While it waits it calls waiting,
-// which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
-// started reading since the last read that succeeded makes the next Load restore, and takes nothing; a read that
-// answers an empty tag is one that failed. A read and a take that were cut are sent again with twice as long, four
-// times the first limit at most.
+// terms, and the floor and how far collections finished from the lock it replaces. A read that finds this ledger's own
+// lock finds a take whose answer did not come, and settles it: the ledger holds that lock, which is valid only once Begin
+// has renewed it. While it waits it calls waiting, which may bring the state closer to the log's end. A read of the lock
+// whose floor is past where a call of Load started reading since the last read that succeeded makes the next Load
+// restore, and takes nothing; a read that answers an empty tag is one that failed. A read and a take that were cut are
+// sent again with twice as long, four times the first limit at most.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var seen, waitingFor string
 	var since time.Time
@@ -78,7 +79,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			}
 			if tag != seen {
 				seen, since, writing = tag, time.Now(), l.Deadline
-				if !held.Released && held.Holder != waitingFor {
+				if !held.Released && held.Holder != waitingFor && held.Holder != l.id {
 					waitingFor = held.Holder
 					l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
 				}
@@ -89,10 +90,15 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			behind = held.Floor > l.from
 			l.from = math.MaxUint64
 		}
-		if behind {
+		switch {
+		case behind:
 			l.again = true
 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
-		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
+		case held.Holder == l.id && !held.Released:
+			l.hold(held, tag, time.Time{})
+			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
+			return nil
+		case tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond):
 			sent := time.Now()
 			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
 			var newTag string
@@ -104,14 +110,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				err = errEmptyTag
 			}
 			if err == nil {
-				l.mu.Lock()
-				l.lock, l.lockTag, l.validUntil = mine, newTag, sent.Add(l.TTL-l.margin())
-				l.collected = mine.Collected
-				if l.root != nil {
-					l.collected = max(l.collected, l.root.Through)
-				}
-				l.mu.Unlock()
-				l.term.Store(mine.Term)
+				l.hold(mine, newTag, sent.Add(l.TTL-l.margin()))
 				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
 				return nil
 			}
@@ -130,6 +129,17 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case <-time.After(l.TTL / 12):
 		}
 	}
+}
+
+func (l *Ledger) hold(lock *kitvapb.Lock, tag string, until time.Time) {
+	l.mu.Lock()
+	l.lock, l.lockTag, l.validUntil = lock, tag, until
+	l.collected = lock.Collected
+	if l.root != nil {
+		l.collected = max(l.collected, l.root.Through)
+	}
+	l.mu.Unlock()
+	l.term.Store(lock.Term)
 }
 
 func (l *Ledger) margin() time.Duration { return l.TTL / 6 }

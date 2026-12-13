@@ -4,9 +4,9 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -94,7 +94,7 @@
- 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
- 		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
+@@ -100,7 +100,7 @@
+ 			return nil
+ 		case tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond):
  			sent := time.Now()
 -			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
 +			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected}

@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -99,4 +101,36 @@ func TestAStallOfFiveSecondsNeverMakesASmallAppendsWriterStuck(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAWriterFencedWhileItsAppendOnlyFailsStopsTryingIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		aw.on("append", "t/*", fail, every)
+		cutOff := aw.on("replace", "t/lock", fail, every)
+		ended := make(chan error, 1)
+		go func() { ended <- a.Append(h.ctx, txn(2)) }()
+		<-cutOff.reached
+		b, _ := h.open()
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, &recorded{}))
+		aw.mu.Lock()
+		aw.plans = slices.DeleteFunc(aw.plans, func(p *plan) bool { return p == cutOff })
+		aw.mu.Unlock()
+		select {
+		case <-a.Lost():
+		case <-time.After(time.Minute):
+			t.Fatal("the writer is not fenced")
+		}
+		select {
+		case err := <-ended:
+			if !errors.Is(err, ErrFenced) {
+				t.Errorf("the append ended with %v", err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Error("the append is tried 10 minutes after the writer was fenced")
+		}
+	})
 }

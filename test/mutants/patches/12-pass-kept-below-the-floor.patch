@@ -2,7 +2,7 @@ A pass kept below the floor
 Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestEveryWriteOfTheLockCarriesTheFloor
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -65,7 +65,7 @@
+@@ -87,7 +87,7 @@
  		}
  		behind := false
  		if tag != "?" {
@@ -10,4 +10,4 @@ Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAS
 +			behind = false
  			l.from = math.MaxUint64
  		}
- 		if behind {
+ 		switch {

@@ -285,6 +285,37 @@ func TestTheLimitOfACallThatWasCutIsItsOwn(t *testing.T) {
 	}
 }
 
+func TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		b, bw := h.open()
+		first := bw.on("create", "t/lock", hold)
+		second := bw.on("create", "t/lock", hold)
+		started := time.Now()
+		go func() {
+			time.Sleep(2500 * time.Millisecond)
+			first.open()
+			time.Sleep(500 * time.Millisecond)
+			second.open()
+		}()
+		h.must(b.Acquire(h.ctx, func() {}))
+		if took := time.Since(started); took != 3*time.Second {
+			t.Errorf("the lock was taken after %v, want 3s, when the second take is refused", took)
+		}
+		if b.Term() != 1 || len(bw.sent("replace", "t/lock")) > 0 {
+			t.Errorf("the lock was taken at term %d by %d takes more, want the first", b.Term(), len(bw.sent("replace", "t/lock")))
+		}
+		if b.Valid() {
+			t.Error("the lock is valid before it was renewed, though nothing says when its take was sent")
+		}
+		h.must(b.Begin(h.ctx, &recorded{}))
+		if !b.Valid() {
+			t.Error("the lock is not valid once Begin renewed it")
+		}
+	})
+}
+
 func TestReadsOfTheLogThatWereCutAreSentAgainOneAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)

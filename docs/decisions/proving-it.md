@@ -128,6 +128,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | d25. A collection's cut call keeps its limit: `uncut` sends it again with as long as before | `d25-a-collections-cut-call-keeps-its-limit` | `TestACallThatIsCutIsSentAgainWithTwiceAsLong` |
 | d26. An empty batch answered whatever the lock says: `commit` answers what appended nothing without asking whether the lock is still valid | `d26-an-empty-batch-answered-whatever-the-lock-says` | `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`, `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing` |
 | d27. A writer that is never stuck: `Stuck` says no however long an append has not landed | `d27-a-writer-that-is-never-stuck` | `TestAWriterIsStuckAValidityAfterItsAppendsFirstDeadlineAndUntilItLands`, `TestAStuckWriterTakesNoNewWriteUntilItsAppendLands` |
+| d28. Its own take taken for another's: `Acquire` waits out the validity of a lock that a take of its own left, and then takes it anew, so a store that takes longer than a take's deadline to write never lets it have the lock | `d28-its-own-take-taken-for-anothers` | `TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt` |
 
 - **The design's mutants name a test only when it failed the mutant in each of eight runs alone**: `TestAWriteInFlightAtATakeoverIsNotAcknowledged` failed `d01` in two and `d06` in four, and `TestLinearizableAcrossTakeovers` failed `d04` in three, hung in two and passed in three.
   `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence` failed `d04` in each of eight runs alone and passed it once in six runs of all 44, two at a time, so `d04` does not name it either, and `TestAWriterThatWakesAfterATakeoverWritesNothing` passed `d06` once in six runs of all 46, with a search on every core beside them.
@@ -137,7 +138,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 
 - **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one and for each other way to break it, each fail a test under `-race`.
   The 33 patches are in `test/mutants/patches` under their numbers, `01-collected-term-start` to `24b-begins-validity-from-its-retry`, and each test of the table below fails with its patch in each of eight runs alone, `TestTwoWriters` in each of two runs of all 60.
-  15 apply as pass 1.1 wrote them; 18 (`01`, `03a`, `04`, `05`, `06`, `07`, `08a`, `08b`, `08c`, `09`, `10`, `16`, `19`, `20`, `21`, `22`, `22b`, `23`) were written again for the code as it has changed since, each the same break where its rule lives now.
+  14 apply as pass 1.1 wrote them; 19 (`01`, `03a`, `04`, `05`, `06`, `07`, `08a`, `08b`, `08c`, `09`, `10`, `12`, `16`, `19`, `20`, `21`, `22`, `22b`, `23`) were written again for the code as it has changed since, each the same break where its rule lives now.
   `01`'s break changed shape, since a collection no longer lists the log to delete its keys: it now trims the term starts with the other indexes of a batch.
 
 | Mutant | The tests it fails |
@@ -176,7 +177,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **Eleven mutants about two writers, six of the deadlines, `d20` to `d25`, `d26` and `d27` pass the simulation's bound** and fail only the tests of the tables above, so their patches do not name it.
+- **Eleven mutants about two writers, six of the deadlines, `d20` to `d25`, `d26`, `d27` and `d28` pass the simulation's bound** and fail only the tests of the tables above, so their patches do not name it.
   Four of the eleven fail it at three departures:
 
 | Mutant | Three departures |

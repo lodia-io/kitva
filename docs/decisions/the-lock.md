@@ -19,6 +19,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Released: replace it under the tag read.
   Held: read it every twelfth of its validity; once the same tag has been seen for the whole `ttlMs`, replace it under that tag.
   A renewal in between changes the tag, and the wait starts again.
+  The instance's own: the read has found a take of this instance whose answer did not come, and settles it as a read settles an append.
+  The instance holds that lock, and counts it as valid only once `Begin` has renewed it, since when the take that landed was sent is not known.
   An instance that waits follows the log meanwhile, so that it is at the log's end when the lock runs out.
   The taker's term is above both the lock's and the highest its reading of the log has seen, so a branch's first writer starts above its source's terms.
 - **A reader starts over once the floor passes it.**
@@ -60,7 +62,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - **No call waits for its answer for good.**
   Each call the ledger makes has a deadline, 2 s and a second for each MiB it sends, and one that it cuts is not known, as above, and is sent again with twice as long, since the link may be too slow for the first.
   An append, the read that settles one, a standby's read of the lock and a take stop growing at four times the first, so that a small one lands soon after the journal answers again; every other call stops at a minute, but for those of [a checkpoint and a collection](checkpoints-and-branches.md).
-  Reads of the log are in flight 16 at a time, and one that was cut is sent again only once every earlier one of its window is in: those cut together, since they share a slow link, would all be cut again, while alone the largest segment, 24 MiB, passes in a minute at 3.4 Mbit/s.
+  Reads of the log are in flight 16 at a time, and one that was cut is sent again only once every earlier one of its window is in: those cut together, since they share a slow link, would all be cut again, while alone 24 MiB pass in a minute at 3.4 Mbit/s.
+  A start never ends over a link that cannot bring one segment in a minute.
   A renewal has half the lock's validity; a release has 5 s and is sent once; each call of `kitva fork` has half a minute and is sent once; the probe keeps its four sends.
   A longer deadline belongs to the one call that was cut, and whether it was is read from the call's own context, never from the error, which every journal words its own way; a call that fails otherwise keeps its deadline.
   The directory journal looks at no context, so a disk that hangs still holds its call.
@@ -83,7 +86,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
   Without a deadline one such request held a start, a writer or its collections for good.
 - **A read is checked after its batch was evaluated** and not only when it comes in: a lapsed lock lets writes in, so a transaction that only reads comes in with them, and its answer would be of a state that the next writer has replaced.
-- **A writer is not stuck before a whole validity has passed**: a stall of 5 s that begins as a small append is sent never makes it one, since the third send of the append goes out about 6 s after the first.
+- **A writer is not stuck before a whole validity has passed**: a stall of 5 s that begins as a small append is sent never makes it one at the defaults, since the third send of the append goes out about 6 s after the first.
 
 ## Rejected
 
