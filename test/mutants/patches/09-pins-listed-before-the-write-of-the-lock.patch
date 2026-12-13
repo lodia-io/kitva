@@ -1,4 +1,4 @@
-The pins listed before the renewal
+The pins listed before the write of the lock
 Fails: ./internal/ledger TestAForkRightAfterThePinsAreListedFails
 diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
 --- a/internal/ledger/checkpoint.go

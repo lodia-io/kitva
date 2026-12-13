@@ -200,7 +200,7 @@ func TestAStaleCollectorDeletesNothing(t *testing.T) {
 		h.must(w1.Begin(h.ctx, &recorded{}))
 		h.must(w1.Append(h.ctx, txn(2)))
 		h.must(w1.Append(h.ctx, txn(3)))
-		renewals := w1w.on("replace", "t/lock", hold, every)
+		lock := w1w.on("*", "t/lock", hold, every)
 
 		w2, _ := h.open()
 		h.must(w2.Acquire(h.ctx, func() {}))
@@ -220,7 +220,7 @@ func TestAStaleCollectorDeletesNothing(t *testing.T) {
 			collected <- w1.Collect(h.ctx)
 		}()
 		synctest.Wait()
-		renewals.open()
+		lock.open()
 		err := <-collected
 		t.Logf("W1's collection, its floor 5 past its loaded 3: %v; log %v, checkpoints %v", err, h.mem.Indexes("t/"), h.list("t/checkpoint/"))
 		if !errors.Is(err, ErrFenced) {
@@ -232,7 +232,7 @@ func TestAStaleCollectorDeletesNothing(t *testing.T) {
 	})
 }
 
-func TestACollectionWaitsForARenewalAskedAfterItsFloor(t *testing.T) {
+func TestACollectionWaitsForAWriteOfTheLockAskedAfterItsFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -244,7 +244,8 @@ func TestACollectionWaitsForARenewalAskedAfterItsFloor(t *testing.T) {
 		}
 		h.checkpoint(w, 3, 3)
 		segments := h.mem.Indexes("t/")
-		held := ww.on("replace", "t/lock", hold)
+		held, next := ww.on("replace", "t/lock", hold), ww.on("replace", "t/lock", hold)
+		h.challenge()
 		<-held.reached
 
 		collected := make(chan error, 1)
@@ -259,10 +260,11 @@ func TestACollectionWaitsForARenewalAskedAfterItsFloor(t *testing.T) {
 		held.open()
 		synctest.Wait()
 		if got := h.mem.Indexes("t/"); !slices.Equal(got, segments) {
-			t.Errorf("the collection deleted after a renewal sent before its floor was asked for: log %v, was %v", got, segments)
+			t.Errorf("the collection deleted after a write of the lock sent before its floor was asked for: log %v, was %v", got, segments)
 		}
+		next.open()
 		h.must(<-collected)
-		t.Logf("after the next renewal: log %v, the lock's floor %d", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor)
+		t.Logf("after the next write: log %v, the lock's floor %d", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor)
 	})
 }
 
@@ -292,9 +294,11 @@ func TestACollectionCutShortGoesOnFromItsLastWholeBatch(t *testing.T) {
 		if err == nil {
 			t.Fatalf("the first collection did not fail at its second batch")
 		}
-		time.Sleep(2 * w.Renew)
+		h.challenge()
+		time.Sleep(w.Renew)
+		synctest.Wait()
 		if got := h.mem.LockOf("t/").Collected; got != 100 {
-			t.Errorf("after a renewal the lock carries collected %d, want the first batch's end, 100", got)
+			t.Errorf("after the next write of it the lock carries collected %d, want the first batch's end, 100", got)
 		}
 
 		trimmed = nil
@@ -377,7 +381,7 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 	})
 }
 
-func TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne(t *testing.T) {
+func TestCollectionsAskedWhileOneWaitsForTheLockRunAsOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -426,7 +430,7 @@ func TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne(t *testing.T) {
 			t.Errorf("the collection asked after checkpoint %d answered %v with the lock's floor %d, below the checkpoint before it", forced, err, floor)
 		}
 		if ran != 2 {
-			t.Errorf("8 collections asked while one waited for its renewal ran as %d, want the one waiting and one more", ran)
+			t.Errorf("8 collections asked while one waited for the lock ran as %d, want the one waiting and one more", ran)
 		}
 		if got, want := h.list("t/checkpoint/"), []string{key("t/", "checkpoint", 12), key("t/", "checkpoint", 13)}; !slices.Equal(got, want) {
 			t.Errorf("the checkpoints left are %v, want %v", got, want)
@@ -519,7 +523,7 @@ func TestACollectionStopsWithItsWriter(t *testing.T) {
 		{"the delete of old checkpoints", "delete", "t/checkpoint/*", false},
 		{"a trim", "trim", "*", false},
 		{"the delete of a branch's pin", "delete", "t/pins/x", true},
-		{"the renewal that carries a branch's through", "replace", "x/lock", true},
+		{"the write of the lock that carries a branch's through", "replace", "x/lock", true},
 	} {
 		for _, e := range ends {
 			t.Run(e.how+" in "+c.call, func(t *testing.T) {
@@ -586,7 +590,7 @@ func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(
 	} {
 		for _, c := range []struct{ call, op, key string }{
 			{"a trim", "trim", "*"},
-			{"the renewal it waits for", "replace", "t/lock"},
+			{"the write of the lock it waits for", "replace", "t/lock"},
 		} {
 			for _, e := range []struct {
 				how  string
@@ -631,7 +635,7 @@ func TestACallThatFailsOtherwiseThanByItsWritersStopWarns(t *testing.T) {
 		warns         string
 	}{
 		{"a trim", "trim", "*", errCut, `level=WARN msg="the collection failed" err="the journal cannot be reached"`},
-		{"the renewal the collection waits for", "replace", "t/lock", errStopped, `level=WARN msg="the lock cannot be renewed" err="the journal cannot be reached"`},
+		{"the write of the lock the collection waits for", "replace", "t/lock", errStopped, `level=WARN msg="the lock cannot be written" err="the journal cannot be reached"`},
 	} {
 		for _, e := range []struct {
 			how string

@@ -1,0 +1,14 @@
+`collect` going on after any write of the lock that lands once it asked for the floor
+Fails: ./internal/ledger TestACollectionWaitsForAWriteOfTheLockAskedAfterItsFloor TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestAWriteOfTheLockIsSentAgainAsItWasEveryQuarterOfTheValidityUntilItIsAnswered TestAWriteOfTheLockLostWhileTheFloorRisesKeepsTheFloor TestAWriteThatAChallengeKeptFromLandingMakesNothingValid
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -272,6 +272,7 @@
+ 		}
+ 		select {
+ 		case <-written:
++			return nil
+ 		case <-stopped:
+ 		case <-ctx.Done():
+ 			return ctx.Err()

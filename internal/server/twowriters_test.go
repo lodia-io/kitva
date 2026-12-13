@@ -37,7 +37,8 @@ const (
 	simPoll        = 20 * time.Millisecond
 	simRestart     = 150 * time.Millisecond
 	simStall       = 500 * time.Millisecond
-	simDeadline    = 200 * time.Millisecond
+	simDeadline    = 200*time.Millisecond + 3*time.Microsecond
+	simChallenge   = 90 * time.Millisecond
 	simApart       = 100 * time.Microsecond
 	simWorkload    = 3*time.Second + simApart/2
 	simHeal        = 2 * time.Second
@@ -48,7 +49,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 90, Schedules: []int{1, 300, 65_000, 11_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 350, 100_000, 20_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -243,7 +244,7 @@ func (w *world) start(s *slot) bool {
 	in.p = w.r.Process(s.name, in.kill)
 	s.current = in
 	s.mu.Unlock()
-	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
+	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, Log: testLog()})
 	if err != nil {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true

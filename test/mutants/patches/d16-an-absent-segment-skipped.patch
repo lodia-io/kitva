@@ -1,6 +1,5 @@
 An absent segment skipped: `follow` goes on past an index that was absent when its window was read, unless it is the window's first, and replays a later segment in its place
 Fails: ./internal/ledger TestALoadStopsAtASegmentAppendedAfterItsRead
-Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
 index 9ee7f82..481355b 100644
 --- a/internal/ledger/log.go

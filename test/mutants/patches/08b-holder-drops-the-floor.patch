@@ -1,0 +1,15 @@
+A write of the lock that drops the floor: the holder's own
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestACollectionCutShortGoesOnFromItsLastWholeBatch TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -308,7 +308,7 @@
+ 		l.mu.Lock()
+ 		if next == nil && (l.lock.Seq == taken || l.lock.Challenger != "" || l.lock.Floor < l.want) {
+ 			lock := rewritten(l.lock)
+-			lock.Floor, lock.Collected = max(lock.Floor, l.want), l.collected
++			lock.Floor, lock.Collected = l.want, l.collected
+ 			next = &replacement{lock: lock, tag: l.lockTag, first: time.Now()}
+ 			write()
+ 		}

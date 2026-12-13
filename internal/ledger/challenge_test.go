@@ -1,0 +1,622 @@
+package ledger
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"go.kitva.io/kitva/internal/journals/mem"
+	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
+)
+
+type lockWrite struct {
+	at   time.Time
+	lock *kitvapb.Lock
+}
+
+type lockWrites struct {
+	mu  sync.Mutex
+	all []lockWrite
+}
+
+func (h *harness) recordLock() *lockWrites {
+	w := &lockWrites{}
+	h.mem.OnLanded(func(c mem.Call) {
+		if (c.Op == "create" || c.Op == "replace") && c.Keys[0] == "t/lock" {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.all = append(w.all, lockWrite{time.Now(), h.mem.LockOf("t/")})
+		}
+	})
+	return w
+}
+
+func (w *lockWrites) find(match func(*kitvapb.Lock) bool) []lockWrite {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(w.all), func(x lockWrite) bool { return !match(x.lock) })
+}
+
+func (w *lockWrites) challenges() []lockWrite {
+	return w.find(func(l *kitvapb.Lock) bool { return l.Challenger != "" })
+}
+
+func (h *harness) standby(cfg Config) (*Ledger, *wire, chan error) {
+	h.t.Helper()
+	s, sw := h.openWith(cfg)
+	return s, sw, h.acquire(s, &recorded{})
+}
+
+func TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		renew, reads time.Duration
+		every, took  time.Duration
+	}{
+		{"at the defaults", 2 * time.Second, 0, 500 * time.Millisecond, 6 * time.Second},
+		{"with a period of 100ms", 100 * time.Millisecond, 0, 100 * time.Millisecond, 6 * time.Second},
+		{"with reads that take 70ms", 2 * time.Second, 70 * time.Millisecond, 570 * time.Millisecond, 6070 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writerAtTheDefaults(h)
+				a.Abandon()
+				s, sw := h.openWith(Config{Prefix: "t/", TTL: 6 * time.Second, Renew: c.renew})
+				sw.Journal = &slow{Journal: h.mem, reads: c.reads}
+				sw.forget()
+				taken := h.acquire(s, &recorded{})
+				time.Sleep(c.reads)
+				synctest.Wait()
+				if lock := h.mem.LockOf("t/"); lock.Challenger != s.ID() || lock.Holder != a.ID() {
+					t.Fatalf("once the standby read the lock it is %v, want it challenged", lock)
+				}
+				time.Sleep(c.reads)
+				shown := time.Now()
+				h.must(<-taken)
+				if got := time.Since(shown); got != c.took {
+					t.Errorf("the lock was taken %v after a read showed the challenge, want %v", got, c.took)
+				}
+				reads := after(sw.sent("get", "t/lock"), shown.Add(-c.reads))[1:]
+				for i, at := range reads[:len(reads)-1] {
+					if at != time.Duration(i)*c.every {
+						t.Fatalf("the watch read the lock at %v, want every %v", reads, c.every)
+					}
+				}
+				if got := h.mem.LockOf("t/"); got.Holder != s.ID() || got.Term != 2 || got.Challenger != "" || got.Released {
+					t.Errorf("the lock taken is %v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestAGapBetweenTwoReadsOfTheWatchCountsForOnePeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writerAtTheDefaults(h)
+		a.Abandon()
+		_, sw, taken := h.standby(defaults)
+		began := time.Now()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		sw.on("get", "t/lock", hold)
+		sw.on("get", "t/lock", hold)
+		h.must(<-taken)
+		if got := time.Since(began); got != 11500*time.Millisecond {
+			t.Errorf("the lock was taken %v after its challenge, want 11.5s: 7.5s between two answers count for 2s", got)
+		}
+	})
+}
+
+func TestAVersionThatChangesStartsTheWatchAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		a.Abandon()
+		h.challenge()
+		_, sw, taken := h.standby(Config{Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond})
+		time.Sleep(525 * time.Millisecond)
+		h.rewriteLock(func(lock *kitvapb.Lock) { lock.Challenger, lock.Seq = "", lock.Seq+1 })
+		h.challenge()
+		changed := time.Now()
+		h.must(<-taken)
+		if got := time.Since(changed); got != 625*time.Millisecond {
+			t.Errorf("the lock was taken %v after its holder answered and was challenged again, want 625ms: 600ms from the read 25ms later", got)
+		}
+		if got := len(sw.sent("replace", "t/lock")); got != 1 {
+			t.Errorf("the standby wrote the lock %d times, want its take alone, under the other node's challenge", got)
+		}
+	})
+}
+
+func TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		s, sw := h.open()
+		slow := sw.on("get", "t/lock", hold)
+		taken := h.acquire(s, &recorded{})
+		<-slow.reached
+		time.Sleep(3 * a.Renew)
+		synctest.Wait()
+		aw.on("*", "t/lock", fail, every)
+		h.challenge()
+		slow.open()
+		h.must(<-taken)
+		if a.Valid() {
+			t.Error("the standby holds the lock while the writer counts its own as valid")
+		}
+	})
+}
+
+func TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities(t *testing.T) {
+	for _, c := range []struct {
+		name             string
+		challenge, every time.Duration
+	}{
+		{"five validities by default", 0, 30 * time.Second},
+		{"as often as Challenge says", 8 * time.Second, 8 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, aw := writerAtTheDefaults(h)
+				time.Sleep(300 * time.Millisecond)
+				writes := h.recordLock()
+				aw.forget()
+				cfg := defaults
+				cfg.Challenge = c.challenge
+				s, sw, _ := h.standby(cfg)
+				began := time.Now()
+				time.Sleep(time.Hour - time.Second)
+				challenges := writes.challenges()
+				if got, want := len(challenges), int(time.Hour/c.every); got != want {
+					t.Errorf("an hour saw %d challenges, want %d", got, want)
+				}
+				for i, w := range challenges {
+					if got, want := w.at.Sub(began), time.Duration(i)*c.every; got != want || w.lock.Challenger != s.ID() {
+						t.Errorf("challenge %d by %s came after %v, want %v", i, w.lock.Challenger, got, want)
+						break
+					}
+				}
+				all := len(writes.find(func(*kitvapb.Lock) bool { return true }))
+				if all != 2*len(challenges) || len(aw.sent("replace", "t/lock")) != len(challenges) {
+					t.Errorf("%d challenges took %d writes of the lock, %d of them sent by its holder", len(challenges), all, len(aw.sent("replace", "t/lock")))
+				}
+				if isLost(a) || !a.Valid() {
+					t.Errorf("the holder is fenced: %v, its lock valid: %v", isLost(a), a.Valid())
+				}
+				answered := began.Add(2 * time.Second)
+				idle := func(calls []sent) []time.Duration {
+					return after(slices.DeleteFunc(calls, func(s sent) bool {
+						return s.at.Before(answered) || !s.at.Before(began.Add(c.every))
+					}), answered)
+				}
+				var want []time.Duration
+				for at := time.Duration(0); at < c.every-2*time.Second; at += 2 * time.Second {
+					want = append(want, at)
+				}
+				if locks, next := idle(sw.sent("get", "t/lock")), idle(sw.sent("read", key("t/", "log", 2))); !slices.Equal(locks, want) || !slices.Equal(next, want) {
+					t.Errorf("between its challenges the standby read the lock at %v and the log's next index at %v, want both at %v", locks, next, want)
+				}
+			})
+		})
+	}
+}
+
+func TestAStandbyChallengesAHolderOrATermNewToItAtOnce(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*kitvapb.Lock)
+	}{
+		{"another holder", func(l *kitvapb.Lock) { l.Holder, l.Seq = "b", l.Seq+1 }},
+		{"the same holder's next term", func(l *kitvapb.Lock) { l.Term, l.Seq = l.Term+1, l.Seq+1 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writer(h)
+				s, _, _ := h.standby(Config{Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond})
+				time.Sleep(450 * time.Millisecond)
+				if lock := h.mem.LockOf("t/"); lock.Challenger != "" {
+					t.Fatalf("the first challenge is not answered: %v", lock)
+				}
+				a.Abandon()
+				h.rewriteLock(c.change)
+				time.Sleep(s.Renew)
+				synctest.Wait()
+				if lock := h.mem.LockOf("t/"); lock.Challenger != s.ID() {
+					t.Errorf("a period after the change the lock is %v, want it challenged", lock)
+				}
+				h.mem.Excuse("t/lock")
+			})
+		})
+	}
+}
+
+func TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince(t *testing.T) {
+	const poll, period = 50 * time.Millisecond, 3 * time.Second
+	for _, c := range []struct {
+		name string
+		plan func(h *harness, sw *wire)
+		want []time.Duration
+	}{
+		{"it lands", func(*harness, *wire) {}, []time.Duration{0, period}},
+		{"it lands and its answer is lost", func(_ *harness, sw *wire) { sw.on("replace", "t/lock", lose).open() }, []time.Duration{0, period}},
+		{"it fails", func(_ *harness, sw *wire) {
+			sw.on("replace", "t/lock", fail)
+			sw.on("replace", "t/lock", fail)
+		}, []time.Duration{0, poll, 2 * poll, 2*poll + period}},
+		{"it is cut", func(_ *harness, sw *wire) { sw.on("replace", "t/lock", hold) }, []time.Duration{0, 2 * time.Second, 2*time.Second + period}},
+		{"the holder writes the lock before it lands", func(h *harness, sw *wire) {
+			sw.on("replace", "t/lock", fail, answering(journal.ErrRefused), meanwhile(func() {
+				h.rewriteLock(func(lock *kitvapb.Lock) { lock.Seq++ })
+			}))
+		}, []time.Duration{0, period}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				_, _ = writer(h)
+				time.Sleep(25 * time.Millisecond)
+				s, sw := h.open()
+				c.plan(h, sw)
+				sw.forget()
+				began := time.Now()
+				_ = h.acquire(s, &recorded{})
+				time.Sleep(c.want[len(c.want)-1] + 2*s.Renew)
+				if got := after(sw.sent("replace", "t/lock"), began); !slices.Equal(got, c.want) {
+					t.Errorf("it was sent at %v, want %v", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+func TestATakeThatFailedWaitsAPollAndOneThatWasRefusedReadsAtOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts []func(*plan)
+		took time.Duration
+	}{
+		{"failed", nil, 100 * time.Millisecond},
+		{"refused", []func(*plan){answering(journal.ErrRefused)}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				s, sw := h.open()
+				sw.on("create", "t/lock", fail, c.opts...)
+				sw.on("create", "t/lock", fail, c.opts...)
+				began := time.Now()
+				h.must(s.Acquire(h.ctx, func() {}))
+				if got := time.Since(began); got != c.took {
+					t.Errorf("the third take went out %v after the first, want %v", got, c.took)
+				}
+			})
+		})
+	}
+}
+
+func TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		b, bw := h.open()
+		bw.on("create", "t/lock", lose, meanwhile(func() {
+			bw.on("replace", "t/lock", fail)
+		})).open()
+		taken := h.acquire(b, &recorded{})
+		synctest.Wait()
+		h.challenge()
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case err := <-taken:
+			t.Fatalf("the take counts while the lock is %v: %v", h.mem.LockOf("t/"), err)
+		default:
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		h.must(<-taken)
+		if lock := h.mem.LockOf("t/"); lock.Challenger != "" || lock.Holder != b.ID() || lock.Seq != 1 || !b.Valid() {
+			t.Errorf("the lock is %v, and valid: %v", lock, b.Valid())
+		}
+		h.must(b.Begin(h.ctx, &recorded{}))
+	})
+}
+
+func TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		a.Abandon()
+		b, bw := h.open()
+		bw.on("replace", "t/lock", lose, skip(1)).open()
+		bw.on("replace", "t/lock", fail, skip(1), every)
+		began := h.acquire(b, &recorded{})
+		go func() {
+			if err := <-began; err == nil {
+				_ = b.Begin(h.ctx, &recorded{})
+			}
+		}()
+		time.Sleep(b.TTL - time.Millisecond)
+		c, _ := h.open()
+		taken := h.acquire(c, &recorded{})
+		for {
+			select {
+			case err := <-taken:
+				h.must(err)
+				if c.Term() != 3 {
+					t.Errorf("the third node took the lock at term %d, want 3, after the second's take", c.Term())
+				}
+				if b.Valid() {
+					t.Error("the second node counts its lock valid while the third holds it")
+				}
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
+}
+
+func TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		_, before, err := h.mem.Get(h.ctx, "t/lock")
+		h.must(err)
+		h.challenge()
+		time.Sleep(2 * a.Renew)
+		_, answered, err := h.mem.Get(h.ctx, "t/lock")
+		h.must(err)
+		if answered == before || h.mem.LockOf("t/").Challenger != "" {
+			t.Errorf("after the answer the lock is %v, with the tag it had before the challenge: %v", h.mem.LockOf("t/"), answered == before)
+		}
+	})
+}
+
+type stall struct {
+	journal.Journal
+	from  time.Time
+	lands bool
+}
+
+func caught[T any](ctx context.Context, s *stall, call func() (T, error)) (none T, err error) {
+	end := s.from.Add(5 * time.Second)
+	if now := time.Now(); now.Before(s.from) || !now.Before(end) {
+		return call()
+	}
+	landed := make(chan func() (T, error), 1)
+	if s.lands {
+		go func() {
+			time.Sleep(time.Until(end))
+			v, err := call()
+			landed <- func() (T, error) { return v, err }
+		}()
+	}
+	select {
+	case answer := <-landed:
+		return answer()
+	case <-ctx.Done():
+		return none, ctx.Err()
+	}
+}
+
+func (s *stall) Get(ctx context.Context, key string) ([]byte, string, error) {
+	type got struct {
+		data []byte
+		tag  string
+	}
+	g, err := caught(ctx, s, func() (got, error) {
+		data, tag, err := s.Journal.Get(context.WithoutCancel(ctx), key)
+		return got{data, tag}, err
+	})
+	return g.data, g.tag, err
+}
+
+func (s *stall) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	return caught(ctx, s, func() (string, error) { return s.Journal.Replace(context.WithoutCancel(ctx), key, data, tag) })
+}
+
+func (s *stall) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	return caught(ctx, s, func() ([]byte, error) { return s.Journal.Read(context.WithoutCancel(ctx), log, index) })
+}
+
+func TestAStallOfFiveSecondsNeverHandsTheLockOver(t *testing.T) {
+	for _, lands := range []bool{true, false} {
+		for _, beside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("its calls land late: %v, beside a standby: %v", lands, beside), func(t *testing.T) {
+				for phase := time.Duration(0); phase < 10*time.Second; phase += 100 * time.Millisecond {
+					synctest.Test(t, func(t *testing.T) {
+						h := newHarness(t)
+						defer h.close()
+						from := time.Now().Add(25*time.Second + phase)
+						a, aw := h.openWith(defaults)
+						aw.Journal = &stall{Journal: h.mem, from: from, lands: lands}
+						h.must(a.Acquire(h.ctx, func() {}))
+						h.must(a.Begin(h.ctx, &recorded{}))
+						if beside {
+							time.Sleep(300 * time.Millisecond)
+							s, sw := h.openWith(defaults)
+							sw.Journal = aw.Journal
+							_ = h.acquire(s, &recorded{})
+						}
+						time.Sleep(time.Minute)
+						if lock := h.mem.LockOf("t/"); isLost(a) || !a.Valid() || lock.Holder != a.ID() || lock.Term != 1 {
+							t.Errorf("after a stall %v into the run the lock is %v; its holder fenced: %v, valid: %v", from.Sub(time.Now().Add(-time.Minute)), lock, isLost(a), a.Valid())
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows(t *testing.T) {
+	for _, renew := range []time.Duration{2 * time.Second, 100 * time.Millisecond} {
+		for _, standbys := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%d standbys, a period of %v", standbys, renew), func(t *testing.T) {
+				for killed := 500 * time.Millisecond; killed < 35*time.Second; killed += 700 * time.Millisecond {
+					synctest.Test(t, func(t *testing.T) {
+						h := newHarness(t)
+						defer h.close()
+						writes := h.recordLock()
+						cfg := Config{Prefix: "t/", TTL: 6 * time.Second, Renew: renew}
+						a, _ := h.openWith(cfg)
+						h.must(a.Acquire(h.ctx, func() {}))
+						h.must(a.Begin(h.ctx, &recorded{}))
+						time.Sleep(50 * time.Millisecond)
+						taken := make(chan error, standbys)
+						for range standbys {
+							s, _ := h.openWith(cfg)
+							go func() { taken <- <-h.acquire(s, &recorded{}) }()
+							time.Sleep(130 * time.Millisecond)
+						}
+						time.Sleep(killed)
+						a.Abandon()
+						at := time.Now()
+						h.must(<-taken)
+						stood := slices.DeleteFunc(writes.challenges(), func(w lockWrite) bool { return w.at.Add(6 * time.Second).Before(at) })
+						if len(stood) == 0 {
+							t.Fatalf("the lock of a holder killed after %v was taken under no challenge", killed)
+						}
+						first := stood[len(stood)-1].at
+						if took := time.Since(first); took > 6*time.Second || time.Since(at) > 38*time.Second {
+							t.Errorf("the lock of a holder killed after %v was taken %v after the challenge that followed and %v after the kill", killed, took, time.Since(at))
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestAStoreThatTakesThreeSecondsForAWriteLosesNobodysLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.openWith(defaults)
+		aw.Journal = &slow{Journal: h.mem, writes: 3 * time.Second}
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		writes := h.recordLock()
+		cfg := defaults
+		for _, challenge := range []time.Duration{7 * time.Second, 11 * time.Second} {
+			cfg.Challenge = challenge
+			s, sw := h.openWith(cfg)
+			sw.Journal = aw.Journal
+			_ = h.acquire(s, &recorded{})
+		}
+		time.Sleep(time.Hour)
+		if got := len(writes.challenges()); got < 100 {
+			t.Errorf("an hour saw %d challenges", got)
+		}
+		if lock := h.mem.LockOf("t/"); isLost(a) || lock.Holder != a.ID() || lock.Term != 1 {
+			t.Errorf("the lock is %v", lock)
+		}
+	})
+}
+
+func TestAWriterWhoseWritesOfTheLockLandUnansweredKeepsItValid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writerAtTheDefaults(h)
+		aw.on("replace", "t/lock", lose, every)
+		cfg := defaults
+		cfg.Challenge = 7 * time.Second
+		_, _, _ = h.standby(cfg)
+		for range 10 * 60 * 10 {
+			time.Sleep(100 * time.Millisecond)
+			if !a.Valid() {
+				t.Fatalf("the lock is not valid while it is %v", h.mem.LockOf("t/"))
+			}
+		}
+		if seq := h.mem.LockOf("t/").Seq; isLost(a) || seq < 50 {
+			t.Errorf("the writer answered %d challenges in ten minutes; it is fenced: %v", seq, isLost(a))
+		}
+	})
+}
+
+func TestALockIsValidFromTheSendOfTheCallThatMadeItThisNodes(t *testing.T) {
+	const slowness = 300 * time.Millisecond
+	for _, c := range []struct {
+		name string
+		op   string
+		slow func(*slow)
+		plan func(*wire)
+	}{
+		{"its take", "create", func(s *slow) { s.writes = slowness }, func(*wire) {}},
+		{"the read that finds its take", "get", func(s *slow) { s.reads = slowness }, func(w *wire) { w.on("create", "t/lock", lose).open() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, aw := h.open()
+				through := &slow{Journal: h.mem}
+				c.slow(through)
+				aw.Journal = through
+				c.plan(aw)
+				h.must(a.Acquire(h.ctx, func() {}))
+				calls := aw.sent(c.op, "t/lock")
+				if got := validUntil(a).Sub(calls[len(calls)-1].at); got != a.window() {
+					t.Errorf("the lock is valid until %v after the call was sent, want %v", got, a.window())
+				}
+			})
+		})
+	}
+}
+
+func TestAReleasedLockIsTakenAnewByTheNodeThatReleasedIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		a.Release(h.ctx)
+		h.must(a.Acquire(h.ctx, func() {}))
+		if lock := h.mem.LockOf("t/"); lock.Released || lock.Term != 2 {
+			t.Errorf("the lock is %v, want it held at term 2", lock)
+		}
+	})
+}
+
+func TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		for rev := int64(2); rev <= 6; rev++ {
+			h.must(a.Append(h.ctx, txn(rev)))
+		}
+		h.checkpoint(a, 4, 4)
+		h.checkpoint(a, 5, 5)
+		a.Release(h.ctx)
+		sw.forget()
+		h.must(<-h.acquire(s, state))
+		reads := sw.sent("get", "t/lock")
+		if len(reads) != 2 || reads[1].at.Sub(reads[0].at) != s.TTL/12 {
+			t.Errorf("it read the lock %v, want a second time %v after the first", after(reads, reads[0].at), s.TTL/12)
+		}
+	})
+}

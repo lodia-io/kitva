@@ -1,0 +1,16 @@
+A challenged read makes the lock valid: the holder counts a read that shows a challenge as one that shows none
+Fails: ./internal/ledger TestAReadThatShowsAChallengeMakesNothingValid TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestAWaitIsAsLongAsTheLockSays TestAWriteThatAChallengeKeptFromLandingMakesNothingValid
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -267,9 +267,7 @@
+ 				}
+ 				l.mu.Lock()
+ 				defer l.mu.Unlock()
+-				if lock.Challenger == "" {
+-					valid(sent)
+-				}
++				valid(sent)
+ 				if lock.Seq > l.lock.Seq || lock.Seq == l.lock.Seq && lock.Challenger != "" && l.lock.Challenger == "" {
+ 					held(lock, tag)
+ 				}

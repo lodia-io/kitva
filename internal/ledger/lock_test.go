@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -8,7 +10,7 @@ import (
 	"go.kitva.io/kitva/internal/kitvapb"
 )
 
-func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
+func TestAWriteOfTheLockLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -20,6 +22,7 @@ func TestARenewalLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 		}
 		h.checkpoint(w, 3, 3)
 		lost := ww.on("replace", "t/lock", lose)
+		h.challenge()
 		<-lost.reached
 
 		collected := make(chan error, 1)
@@ -88,53 +91,55 @@ func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
 	})
 }
 
-func TestTheValidityCountsFromARenewalsFirstSend(t *testing.T) {
+func TestBeginReturnsOnceItsWriteOfTheLockLandedWhoseValidityCountsFromItsFirstSend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		w, ww := h.open()
 		h.must(w.Acquire(h.ctx, func() {}))
-		h.must(w.Begin(h.ctx, &recorded{}))
-		time.Sleep(250 * time.Millisecond)
-		lost := ww.on("replace", "t/lock", lose)
-		ww.on("replace", "t/lock", fail, skip(1), every)
-		<-lost.reached
-		landed := time.Now()
-		s, _ := h.open()
-		h.must(s.Acquire(h.ctx, func() {}))
-		took := time.Now()
-		w.mu.Lock()
-		until := w.validUntil
-		w.mu.Unlock()
-		t.Logf("the renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
-		if w.Valid() {
-			t.Errorf("the holder still counts its lock valid after the standby took it")
+		first := ww.on("replace", "t/lock", hold)
+		ww.on("get", "t/lock", fail, every)
+		begun := make(chan error, 1)
+		go func() { begun <- w.Begin(h.ctx, &recorded{}) }()
+		<-first.reached
+		sent := time.Now()
+		time.Sleep(w.TTL/4 - time.Millisecond)
+		synctest.Wait()
+		select {
+		case err := <-begun:
+			t.Fatalf("Begin returned before its write of the lock was answered: %v", err)
+		default:
+		}
+		h.must(<-begun)
+		if took := time.Since(sent); took != w.TTL/4 {
+			t.Errorf("Begin returned %v after its first write of the lock, want %v, when the second was answered", took, w.TTL/4)
+		}
+		if got := validUntil(w).Sub(sent); got != w.TTL-w.TTL/6 {
+			t.Errorf("the lock is valid until %v after Begin's first write of it was sent, want %v", got, w.TTL-w.TTL/6)
 		}
 	})
 }
 
-func TestTheValidityOfBeginsRenewalCountsFromItsFirstSend(t *testing.T) {
+func TestBeginEndsWithItsContextWhileNoWriteOfTheLockIsAnswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		w, ww := h.open()
 		h.must(w.Acquire(h.ctx, func() {}))
-		lost := ww.on("replace", "t/lock", lose)
-		ww.on("replace", "t/lock", fail, skip(1), every)
+		failed := ww.on("replace", "t/lock", fail, every)
+		ctx, cancel := context.WithCancel(h.ctx)
 		begun := make(chan error, 1)
-		go func() { begun <- w.Begin(h.ctx, &recorded{}) }()
-		<-lost.reached
-		landed := time.Now()
-		s, _ := h.open()
-		h.must(s.Acquire(h.ctx, func() {}))
-		took := time.Now()
-		h.must(<-begun)
-		w.mu.Lock()
-		until := w.validUntil
-		w.mu.Unlock()
-		t.Logf("Begin's renewal landed at +0; the standby took the lock at +%v; the holder counts its lock valid until +%v", took.Sub(landed), until.Sub(landed))
-		if w.Valid() {
-			t.Errorf("the holder still counts its lock valid after the standby took it")
+		go func() { begun <- w.Begin(ctx, &recorded{}) }()
+		<-failed.reached
+		cancel()
+		select {
+		case err := <-begun:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Begin returned %v", err)
+			}
+		case <-time.After(time.Minute):
+			h.cancel()
+			t.Fatal("Begin goes on a minute after its context ended")
 		}
 	})
 }
@@ -165,47 +170,44 @@ func TestAnEmptyTagFromATakeIsNotKnown(t *testing.T) {
 	})
 }
 
-func TestAnEmptyTagFromARenewalIsNotKnown(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		w, ww := h.open()
-		h.must(w.Acquire(h.ctx, func() {}))
-		h.must(w.Begin(h.ctx, &recorded{}))
-		blanked := ww.on("replace", "t/lock", blank)
-		<-blanked.reached
-		time.Sleep(3 * w.Renew)
-		select {
-		case <-w.Lost():
-			t.Errorf("the writer fenced itself after a renewal answered with an empty tag")
-		default:
-		}
-		if !w.Valid() {
-			t.Errorf("the writer's lock lapsed after a renewal answered with an empty tag")
-		}
-	})
-}
-
-func TestAnEmptyTagFromTheReadThatSettlesARenewalIsNotKnown(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		w, ww := h.open()
-		h.must(w.Acquire(h.ctx, func() {}))
-		h.must(w.Begin(h.ctx, &recorded{}))
-		ww.on("replace", "t/lock", lose).open()
-		blanked := ww.on("get", "t/lock", blank)
-		<-blanked.reached
-		time.Sleep(3 * w.Renew)
-		select {
-		case <-w.Lost():
-			t.Errorf("the writer fenced itself after the read that settles a renewal answered with an empty tag")
-		default:
-		}
-		if !w.Valid() {
-			t.Errorf("the writer's lock lapsed after the read that settles a renewal answered with an empty tag")
-		}
-	})
+func TestAnEmptyTagFromAWriteOfTheLockOrTheReadThatSettlesItIsNotKnown(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		plan func(ww *wire) *plan
+	}{
+		{"the write", func(ww *wire) *plan { return ww.on("replace", "t/lock", blank) }},
+		{"the read", func(ww *wire) *plan {
+			ww.on("replace", "t/lock", lose).open()
+			return ww.on("get", "t/lock", blank)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				w, ww := writer(h)
+				blanked := c.plan(ww)
+				raised := make(chan error, 1)
+				go func() {
+					if err := w.raise(h.ctx, w.done, 3); err != nil {
+						raised <- err
+						return
+					}
+					raised <- w.raise(h.ctx, w.done, 4)
+				}()
+				<-blanked.reached
+				select {
+				case err := <-raised:
+					h.must(err)
+				case <-time.After(time.Second):
+					t.Errorf("the lock is %v a second after an answer with an empty tag, want floor 4", h.mem.LockOf("t/"))
+				}
+				if isLost(w) || !w.Valid() {
+					t.Errorf("the writer is fenced: %v, its lock valid: %v", isLost(w), w.Valid())
+				}
+			})
+		})
+	}
 }
 
 func TestAnEmptyTagFromAStandbysReadOfTheLockTakesNothing(t *testing.T) {
@@ -233,76 +235,16 @@ func TestAnEmptyTagFromAStandbysReadOfTheLockTakesNothing(t *testing.T) {
 	})
 }
 
-func TestAWaitCountsFromTheAnswerOfTheReadThatFoundTheTag(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, aw := writer(h)
-		s, sw := h.open()
-		slow := sw.on("get", "t/lock", hold)
-		taken := h.acquire(s, &recorded{})
-		<-slow.reached
-		time.Sleep(250 * time.Millisecond)
-		aw.mu.Lock()
-		aw.calls = nil
-		aw.mu.Unlock()
-		for len(aw.sent("replace", "t/lock")) == 0 {
-			time.Sleep(time.Millisecond)
-		}
-		synctest.Wait()
-		aw.on("replace", "t/lock", fail, every)
-		slow.open()
-		for {
-			select {
-			case err := <-taken:
-				h.must(err)
-				if a.Valid() {
-					t.Errorf("the standby holds the lock while the writer counts its own as valid")
-				}
-				return
-			case <-time.After(time.Millisecond):
-			}
-		}
-	})
-}
-
 func TestAWaitIsAsLongAsTheLockSays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		a, aw := writer(h)
-		w := &wire{Journal: h.mem, t: t}
-		s, err := Open(h.ctx, Config{Journal: w, Prefix: "t/", TTL: 60 * time.Millisecond, Renew: 10 * time.Millisecond, Log: h.log})
-		h.must(err)
-		h.ledgers, h.wires = append(h.ledgers, s), append(h.wires, w)
+		s, _ := h.openWith(Config{Prefix: "t/", TTL: 60 * time.Millisecond, Renew: 10 * time.Millisecond})
 		aw.on("replace", "t/lock", fail, every)
 		h.must(<-h.acquire(s, &recorded{}))
 		if a.Valid() {
 			t.Errorf("the standby holds the lock while the writer counts its own as valid")
-		}
-	})
-}
-
-func TestTheHoldersWindowEndsASixthBeforeTheValidity(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, aw := writer(h)
-		aw.mu.Lock()
-		aw.calls = nil
-		aw.mu.Unlock()
-		for len(aw.sent("replace", "t/lock")) == 0 {
-			time.Sleep(time.Millisecond)
-		}
-		synctest.Wait()
-		aw.on("replace", "t/lock", fail, every)
-		time.Sleep(time.Until(aw.sent("replace", "t/lock")[0].at.Add(a.TTL - a.TTL/6 - time.Millisecond)))
-		if !a.Valid() {
-			t.Error("the lock is not valid 1 ms before the end of its window")
-		}
-		time.Sleep(time.Millisecond)
-		if a.Valid() {
-			t.Error("the lock is valid after a sixth of the validity was left")
 		}
 	})
 }

@@ -1,0 +1,14 @@
+A write that cannot land makes the lock valid: the holder counts from its first send also where a read shows a challenge in the place it was to take
+Fails: ./internal/ledger TestAWriteThatAChallengeKeptFromLandingMakesNothingValid
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -235,7 +235,7 @@
+ 		}
+ 	}
+ 	held := func(lock *kitvapb.Lock, tag string) {
+-		if next != nil && next.lock.Seq == lock.Seq {
++		if next != nil {
+ 			valid(next.first)
+ 		}
+ 		l.lock, l.lockTag, next = lock, tag, nil

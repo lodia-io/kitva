@@ -1,0 +1,14 @@
+A stall counted as a watch: the time between two answered reads of the lock counts whole, however long it was
+Fails: ./internal/ledger TestAGapBetweenTwoReadsOfTheWatchCountsForOnePeriod
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -109,7 +109,7 @@
+ 		behind := false
+ 		if err == nil {
+ 			reading = l.Deadline
+-			watched += min(time.Since(last), l.Renew)
++			watched += time.Since(last)
+ 			last = time.Now()
+ 			if tag != seen {
+ 				seen, watched, writing = tag, 0, l.Deadline

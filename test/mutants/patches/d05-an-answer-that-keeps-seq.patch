@@ -1,0 +1,16 @@
+An answer to a challenge that keeps `seq`: it brings back the bytes and the tag of before the challenge
+Fails: ./internal/ledger TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities TestAWriterWhoseWritesOfTheLockLandUnansweredKeepsItValid TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge
+Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWrites
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -308,6 +308,9 @@
+ 		l.mu.Lock()
+ 		if next == nil && (l.lock.Seq == taken || l.lock.Challenger != "" || l.lock.Floor < l.want) {
+ 			lock := rewritten(l.lock)
++			if l.lock.Challenger != "" {
++				lock.Seq = l.lock.Seq
++			}
+ 			lock.Floor, lock.Collected = max(lock.Floor, l.want), l.collected
+ 			next = &replacement{lock: lock, tag: l.lockTag, first: time.Now()}
+ 			write()

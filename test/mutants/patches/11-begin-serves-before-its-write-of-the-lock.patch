@@ -1,0 +1,15 @@
+`Begin` serving before its write of the lock
+Fails: ./internal/ledger TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe TestAHolderAtRestWritesNothing TestAReadThatShowsTheLockAnothersFencesItsHolder TestAReleaseGetsFiveSecondsAndIsSentOnce TestAReleasedLockIsTakenAnewByTheNodeThatReleasedIt TestASuccessorPausedInBeginDoesNotServe TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe TestAWriteOfTheLockIsSentAgainAsItWasEveryQuarterOfTheValidityUntilItIsAnswered TestAWriteOfTheLockThatFailedIsSentAgainAQuarterOfAPeriodLater TestAWriteThatLandsMakesTheLockValidFromItsFirstSend TestBeginEndsWithItsContextWhileNoWriteOfTheLockIsAnswered TestBeginReturnsOnceItsWriteOfTheLockLandedWhoseValidityCountsFromItsFirstSend TestTheLimitOfACallThatWasCutIsItsOwn
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -193,7 +193,7 @@
+ 	taken := l.lock.Seq
+ 	l.mu.Unlock()
+ 	go l.keep(rctx)
+-	return l.await(ctx, l.done, func() bool { return l.lock.Seq > taken })
++	return l.await(ctx, l.done, func() bool { return l.lock.Seq >= taken })
+ }
+ 
+ var errTaken = errors.New("ledger: the index is taken")

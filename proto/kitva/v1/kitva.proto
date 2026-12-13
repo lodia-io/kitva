@@ -58,8 +58,8 @@ message CheckpointHeader {
   int64 compact_revision = 7;
 }
 
-// Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
-// renewal that wrote the same bytes would look like no renewal.
+// Lock is the lock object. Every write of it by its holder counts seq up: an object store's tag is a digest of the
+// content, so an answer to a challenge that brought back the bytes of before it would let a write sent then land.
 message Lock {
   string holder = 1;
   uint64 term = 2;
@@ -71,6 +71,8 @@ message Lock {
   // collected says how far collections finished: every index at or below it has been trimmed, but the terms'
   // first segments and a late append that landed after its index was trimmed.
   uint64 collected = 7;
+  // challenger is the id of a node that asks whether the holder lives, empty in what the holder writes.
+  string challenger = 8;
 }
 
 // Root is the object a branch's prefix starts with.

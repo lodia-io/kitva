@@ -1,19 +1,15 @@
 A take at the read that found the floor above
-Fails: ./internal/ledger TestAStandbyWhoseNextIndexWasCollectedRestores
+Fails: ./internal/ledger TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyWhoseNextIndexWasCollectedRestores
+Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -90,10 +90,11 @@
- 			behind = held.Floor > l.from
- 			l.from = math.MaxUint64
- 		}
--		switch {
+@@ -133,7 +133,7 @@
+ 			poll = step
+ 		case own && held.Challenger != "":
+ 			next = rewritten(held)
 -		case behind:
-+		if behind {
- 			l.again = true
++		case behind && tag == "":
  			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
-+		}
-+		switch {
- 		case held.Holder == l.id && !held.Released:
- 			l.hold(held, tag, time.Time{})
- 			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
+ 			poll = step
+ 		case own:

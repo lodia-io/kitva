@@ -74,6 +74,7 @@ const (
 	lose
 	fail
 	blank
+	late
 )
 
 type plan struct {
@@ -127,6 +128,8 @@ func (p *plan) land() error {
 
 type sent struct {
 	op, key string
+	data    string
+	tag     string
 	at      time.Time
 	limit   time.Duration
 }
@@ -144,6 +147,19 @@ func (w *wire) sent(op, key string) []sent {
 	defer w.mu.Unlock()
 	p := &plan{op: op, key: key}
 	return slices.DeleteFunc(slices.Clone(w.calls), func(s sent) bool { return !p.matches(s.op, s.key) })
+}
+
+func (w *wire) forget() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.calls = nil
+}
+
+func (w *wire) heal() {
+	w.openAll()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.plans = nil
 }
 
 func (w *wire) limits(op, key string) []time.Duration {
@@ -191,13 +207,19 @@ func (w *wire) openAll() {
 	}
 }
 
-func (w *wire) through(ctx context.Context, op, key string, call func() error, late func()) error {
+func (w *wire) through(ctx context.Context, op, key string, call func() error, landing func()) error {
+	return w.writes(ctx, sent{op: op, key: key}, call, landing)
+}
+
+func (w *wire) writes(ctx context.Context, s sent, call func() error, landing func()) error {
+	op, key := s.op, s.key
 	ends, ok := ctx.Deadline()
 	if !ok {
 		w.t.Errorf("%s:%s was sent with no deadline", op, key)
 	}
+	s.at, s.limit = time.Now(), time.Until(ends)
 	w.mu.Lock()
-	w.calls = append(w.calls, sent{op: op, key: key, at: time.Now(), limit: time.Until(ends)})
+	w.calls = append(w.calls, s)
 	w.mu.Unlock()
 	p := w.pick(op, key)
 	if p == nil {
@@ -215,7 +237,7 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 		case <-ctx.Done():
 			go func() {
 				<-p.release
-				late()
+				landing()
 			}()
 			if p.answer != nil {
 				return p.answer
@@ -224,7 +246,7 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 		}
 	case strand:
 		p.mu.Lock()
-		p.landing = late
+		p.landing = landing
 		p.mu.Unlock()
 		return errLost
 	case lose:
@@ -241,6 +263,14 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 			return err
 		}
 		return errBlank
+	case late:
+		err := call()
+		select {
+		case <-p.release:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	default:
 		if p.answer != nil {
 			return p.answer
@@ -274,7 +304,7 @@ func (w *wire) Create(ctx context.Context, key string, data []byte) (tag string,
 }
 
 func (w *wire) Replace(ctx context.Context, key string, data []byte, old string) (tag string, err error) {
-	err = w.through(ctx, "replace", key, func() error {
+	err = w.writes(ctx, sent{op: "replace", key: key, data: string(data), tag: old}, func() error {
 		var e error
 		tag, e = w.Journal.Replace(ctx, key, data, old)
 		return e
@@ -325,6 +355,48 @@ func (w *wire) Trim(ctx context.Context, log string, indexes ...uint64) error {
 	}, func() { _ = w.Journal.Trim(context.Background(), log, indexes...) })
 }
 
+type slow struct {
+	journal.Journal
+	reads, writes time.Duration
+}
+
+func (s *slow) wait(ctx context.Context, after time.Duration) error {
+	select {
+	case <-time.After(after):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *slow) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if err := s.wait(ctx, s.reads); err != nil {
+		return nil, "", err
+	}
+	return s.Journal.Get(ctx, key)
+}
+
+func (s *slow) Create(ctx context.Context, key string, data []byte) (string, error) {
+	if err := s.wait(ctx, s.writes); err != nil {
+		return "", err
+	}
+	return s.Journal.Create(ctx, key, data)
+}
+
+func (s *slow) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
+	if err := s.wait(ctx, s.writes); err != nil {
+		return "", err
+	}
+	return s.Journal.Replace(ctx, key, data, tag)
+}
+
+func (s *slow) Append(ctx context.Context, log string, index uint64, data []byte) error {
+	if err := s.wait(ctx, s.writes); err != nil {
+		return err
+	}
+	return s.Journal.Append(ctx, log, index, data)
+}
+
 type harness struct {
 	t       *testing.T
 	mem     *sim.Shared
@@ -354,8 +426,14 @@ func (h *harness) open() (*Ledger, *wire) {
 
 func (h *harness) openAt(prefix string) (*Ledger, *wire) {
 	h.t.Helper()
+	return h.openWith(Config{Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond})
+}
+
+func (h *harness) openWith(cfg Config) (*Ledger, *wire) {
+	h.t.Helper()
 	w := &wire{Journal: h.mem, t: h.t}
-	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: h.log})
+	cfg.Journal, cfg.Log = w, h.log
+	l, err := Open(h.ctx, cfg)
 	if err != nil {
 		h.t.Fatal(err)
 	}

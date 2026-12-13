@@ -13,7 +13,7 @@ Built; every package under `internal/` and `cmd/kitva` is Go.
 
 - **Speed does not choose.**
   The same design was written twice, in Go and in Rust, and both ran the same lab: a real `kube-apiserver` v1.37.0 and a real kubelet on each.
-  Takeovers, starts and branches took the same time to a tenth of a second, a write through the API server took the same within the runs' spread, and a 10 ms timer was never more than 18 ms late in either, against a lock renewed every 2 s, so the garbage collector is no threat to the lock.
+  Takeovers, starts and branches took the same time to a tenth of a second, a write through the API server took the same within the runs' spread, and a 10 ms timer was never more than 18 ms late in either, against the 2 s between two calls that keep the lock, so the garbage collector is no threat to the lock.
 - **Memory is a small reason.**
   Rust held about 22 MiB less at rest for an instance and its scratch, a tenth of the API server beside it, and saved nothing under load.
 - **What surrounds the code decides.**

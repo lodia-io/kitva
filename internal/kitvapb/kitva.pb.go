@@ -538,8 +538,8 @@ func (x *CheckpointHeader) GetCompactRevision() int64 {
 	return 0
 }
 
-// Lock is the lock object. A renewal counts seq up: an object store's tag is a digest of the content, so a
-// renewal that wrote the same bytes would look like no renewal.
+// Lock is the lock object. Every write of it by its holder counts seq up: an object store's tag is a digest of the
+// content, so an answer to a challenge that brought back the bytes of before it would let a write sent then land.
 type Lock struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Holder   string                 `protobuf:"bytes,1,opt,name=holder,proto3" json:"holder,omitempty"`
@@ -551,7 +551,9 @@ type Lock struct {
 	Floor uint64 `protobuf:"varint,6,opt,name=floor,proto3" json:"floor,omitempty"`
 	// collected says how far collections finished: every index at or below it has been trimmed, but the terms'
 	// first segments and a late append that landed after its index was trimmed.
-	Collected     uint64 `protobuf:"varint,7,opt,name=collected,proto3" json:"collected,omitempty"`
+	Collected uint64 `protobuf:"varint,7,opt,name=collected,proto3" json:"collected,omitempty"`
+	// challenger is the id of a node that asks whether the holder lives, empty in what the holder writes.
+	Challenger    string `protobuf:"bytes,8,opt,name=challenger,proto3" json:"challenger,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -633,6 +635,13 @@ func (x *Lock) GetCollected() uint64 {
 		return x.Collected
 	}
 	return 0
+}
+
+func (x *Lock) GetChallenger() string {
+	if x != nil {
+		return x.Challenger
+	}
+	return ""
 }
 
 // Root is the object a branch's prefix starts with.
@@ -737,7 +746,7 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
 	"\vterm_starts\x18\x06 \x03(\x04R\n" +
 	"termStarts\x12)\n" +
-	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xab\x01\n" +
+	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xcb\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -745,7 +754,10 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\breleased\x18\x04 \x01(\bR\breleased\x12\x10\n" +
 	"\x03seq\x18\x05 \x01(\x04R\x03seq\x12\x14\n" +
 	"\x05floor\x18\x06 \x01(\x04R\x05floor\x12\x1c\n" +
-	"\tcollected\x18\a \x01(\x04R\tcollected\"X\n" +
+	"\tcollected\x18\a \x01(\x04R\tcollected\x12\x1e\n" +
+	"\n" +
+	"challenger\x18\b \x01(\tR\n" +
+	"challenger\"X\n" +
 	"\x04Root\x12\x16\n" +
 	"\x06parent\x18\x01 \x01(\tR\x06parent\x12\x1e\n" +
 	"\n" +

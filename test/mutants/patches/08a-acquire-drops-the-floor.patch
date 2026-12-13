@@ -1,15 +1,15 @@
 A write of the lock that drops the floor: in `Acquire`
-Fails: ./internal/ledger TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestACollectionCutShortGoesOnFromItsLastWholeBatch TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -100,7 +100,7 @@
+@@ -141,7 +141,7 @@
+ 			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
  			return nil
- 		case tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond):
- 			sent := time.Now()
--			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
-+			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected}
- 			var newTag string
- 			cut, err := within(ctx, writing, func(ctx context.Context) (err error) {
- 				newTag, err = l.writeLock(ctx, mine, tag)
+ 		case tag == "" || held.Released || held.Challenger != "" && watched >= validity:
+-			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
++			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Collected: held.Collected}
+ 		case held.Challenger != "":
+ 			poll = min(step, validity-watched)
+ 		case held.Holder != asked.GetHolder() || held.Term != asked.GetTerm() || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:

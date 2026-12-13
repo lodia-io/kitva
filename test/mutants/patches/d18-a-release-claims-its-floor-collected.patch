@@ -3,11 +3,12 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -250,6 +250,7 @@
- 	tag := l.lockTag
+@@ -352,7 +352,7 @@
+ 	l.mu.Lock()
+ 	l.validUntil = time.Time{}
+ 	last, tag := rewritten(l.lock), l.lockTag
+-	last.Released, last.Collected = true, l.collected
++	last.Released, last.Collected = true, last.Floor
  	l.mu.Unlock()
- 	last.Released = true
-+	last.Collected = last.Floor
- 	last.Seq++
- 	ctx, cancel := context.WithTimeout(ctx, 5*l.Deadline/2)
- 	defer cancel()
+ 	if _, _, err := l.writeLock(ctx, 5*l.Deadline/2, last, tag); err != nil {
+ 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)

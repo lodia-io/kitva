@@ -20,8 +20,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   The directory journal looks at no context, so the storage tests do not meet it.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
-- A node whose writes of the lock land and are never answered, while its reads, its refusals and its appends are, holds the lock and has it valid a quarter of the time: each renewal is settled only after its deadline, 3 s, and no standby sees the same tag for a whole validity.
-  Only a store or a path that loses successes alone does it.
 
 ## The server
 
@@ -102,7 +100,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A file replaced at its path under a running `journal-sqlite` is served under the identity taken at start, since `database/sql` may open its next connection to the new file.
 - A body past SQLite's limit of 1 GB, an index at or above 2^63, which `database/sql` does not bind, a `Delete` of more than 32,766 keys and a `Trim` of more than 32,765 indexes answer not known.
 - The provider processes its test starts outlive a `go test` killed by its timeout, whose cleanups do not run.
-- Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a renewal of the lock can wait past its deadline there.
+- Only the writes of one `journal-sqlite` process take turns: a writer in another process on the file waits by SQLite's sleeps, up to 100 ms at a time, and a write of the lock can wait past its deadline there.
 - On the CI runner a write of the lock through it took up to about 300 ms, half the test lock's TTL, so its job runs the server suite with the lock's times scaled by 4; what of that is the sync on Linux, the runner's two cores or `modernc.org/sqlite` under the race detector is not measured apart.
 - Two `journal-sqlite` processes started at the same instant on a new file: one stops with `SQLITE_BUSY` at its open, when it switches to WAL; started one after the other, both serve.
 

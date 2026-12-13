@@ -1,0 +1,15 @@
+A challenge at every read: a node that waits challenges the holder each time it reads the lock
+Fails: ./internal/ledger TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities
+Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWrites
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -144,7 +144,7 @@
+ 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
+ 		case held.Challenger != "":
+ 			poll = min(step, validity-watched)
+-		case held.Holder != asked.GetHolder() || held.Term != asked.GetTerm() || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
++		case held.Holder != asked.GetHolder() || held.Term != asked.GetTerm() || held.Seq <= asked.GetSeq() || time.Since(challenged) >= 0:
+ 			next = proto.Clone(held).(*kitvapb.Lock)
+ 			next.Challenger = l.id
+ 			asked, challenged = held, time.Now()

@@ -1,16 +1,14 @@
-Its own take taken for another's: `Acquire` waits out the validity of a lock that a take of its own left, and then takes it anew, so a store that takes longer than a take's deadline to write never lets it have the lock
-Fails: ./internal/ledger TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt
+Its own take taken for another's: `Acquire` challenges a lock that a take of its own left, and takes it anew once that stood for its validity
+Fails: ./internal/ledger TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts TestALockIsValidFromTheSendOfTheCallThatMadeItThisNodes TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -94,10 +94,6 @@
- 		case behind:
- 			l.again = true
- 			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
--		case held.Holder == l.id && !held.Released:
--			l.hold(held, tag, time.Time{})
--			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
--			return nil
- 		case tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond):
- 			sent := time.Now()
- 			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
+@@ -118,7 +118,7 @@
+ 			l.from = math.MaxUint64
+ 			l.again = l.again || behind
+ 		}
+-		own := held.Holder == l.id && !held.Released
++		own := false
+ 		validity := time.Duration(held.TtlMs) * time.Millisecond
+ 		var next *kitvapb.Lock
+ 		poll := l.Renew

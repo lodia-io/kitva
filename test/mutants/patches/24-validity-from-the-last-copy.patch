@@ -1,0 +1,13 @@
+The validity of a write of the lock counted from its last copy
+Fails: ./internal/ledger TestAWriteOfTheLockThatFailedIsSentAgainAQuarterOfAPeriodLater TestAWriteThatLandsMakesTheLockValidFromItsFirstSend TestBeginReturnsOnceItsWriteOfTheLockLandedWhoseValidityCountsFromItsFirstSend
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -279,6 +279,7 @@
+ 	write := func() {
+ 		writeAgain = time.After(l.TTL / 4)
+ 		sent := next
++		sent.first = time.Now()
+ 		call(func() func() {
+ 			tag, cut, err := l.writeLock(ctx, l.window(), sent.lock, sent.tag)
+ 			refused := errors.Is(err, journal.ErrRefused)

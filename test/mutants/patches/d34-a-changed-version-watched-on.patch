@@ -1,0 +1,15 @@
+A changed version watched on: `Acquire` counts the time a version of the lock stood that the holder has answered
+Fails: ./internal/ledger TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince TestACollectionCutShortGoesOnFromItsLastWholeBatch TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows TestAGapBetweenTwoReadsOfTheWatchCountsForOnePeriod TestAStaleCollectorDeletesNothing TestAStaleCreateCannotRecreateACollectedSegment TestAStaleCreateMeetsAKeptTermStart TestAStallOfFiveSecondsNeverHandsTheLockOver TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity TestAStoreThatTakesThreeSecondsForAWriteLosesNobodysLock TestASuccessorPausedInBeginDoesNotServe TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestATermStartAtTheCheckpointsIndexIsKept TestATermStartIsKeptAfterARestartFromAHeader TestATermStartLearnedByFollowingIsKept TestAVersionThatChangesStartsTheWatchAnew TestAWaitIsAsLongAsTheLockSays TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge TestAWriterFencedWhileItsAppendOnlyFailsStopsTryingIt TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer TestAWriterWhoseWritesOfTheLockLandUnansweredKeepsItValid TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -112,7 +112,7 @@
+ 			watched += min(time.Since(last), l.Renew)
+ 			last = time.Now()
+ 			if tag != seen {
+-				seen, watched, writing = tag, 0, l.Deadline
++				seen, writing = tag, l.Deadline
+ 			}
+ 			behind = held.Floor > l.from
+ 			l.from = math.MaxUint64

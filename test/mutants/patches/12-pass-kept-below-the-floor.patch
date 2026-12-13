@@ -1,13 +1,15 @@
 A pass kept below the floor
-Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestEveryWriteOfTheLockCarriesTheFloor
+Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityLater TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestEveryWriteOfTheLockCarriesTheFloor
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -87,7 +87,7 @@
- 		}
- 		behind := false
- 		if tag != "?" {
+@@ -114,7 +114,7 @@
+ 			if tag != seen {
+ 				seen, watched, writing = tag, 0, l.Deadline
+ 			}
 -			behind = held.Floor > l.from
 +			behind = false
  			l.from = math.MaxUint64
+ 			l.again = l.again || behind
  		}
- 		switch {

@@ -28,12 +28,12 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
      A 409, a 5xx, a 429, a timeout, a cancelled call, a dropped connection and a 404 that does not name the key, a missing bucket's or a gateway's, are not known, and a journal maps its store's answers by status and code, never by class.
      The ledger takes not found as a fact, an absent lock as a floor of 0 and an absent root as no branch, so a false one would skip a reader's check or start a branch on an empty log.
   3. A refusal may be the caller's own write, from an attempt whose answer was lost: the caller settles every refusal by reading.
-  4. `Replace` of a missing key is refused, so that a renewal cannot put back a lock that was deleted.
+  4. `Replace` of a missing key is refused, so that a write of the lock by its holder cannot put back one that was deleted.
   5. `Delete` and `Trim` of something absent succeed and report anything they failed to delete, since a collection moves `collected` past a batch whose trim returned nil, and an index it failed to delete is not visited again.
   6. A delete reopens its key or index: the name is absent, as one never written, so a `Create` or `Append` there is answered as on such a name, and the caller guards, by the lock's floor, the terms' first segments and the readers' restart ([the lock](the-lock.md)).
   7. Tags are not empty, are opaque and are passed back byte for byte; other bytes give another tag, and the same bytes may keep it, which is why the lock carries `seq`.
      The tag a `Create` or a `Replace` returns is one `Replace` accepts until another write lands, as the tag of `Get` is.
-     An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its renewals chain on the tag and some stores take an empty `If-Match` as no condition at all.
+     An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its writes of the lock chain on the tag and some stores take an empty `If-Match` as no condition at all.
   8. `List(dir)` returns, in any order, the objects directly under `dir`, a prefix that ends in a slash, as reads during the call would find them: an object whose create was answered, or that a read returned, before the call is listed unless a delete of it may have landed since, and one whose delete was answered before the call is not listed unless a create of it may have landed since.
      A write may have landed since when it was sent since, or sent earlier with an outcome that is not known.
      Kitva lists only directories with no deeper levels, so a journal may list one level or all.
@@ -77,7 +77,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 - **One store for the process's life.**
   `Info` gives the identity of the provider's store, the client names it in every request, and a provider whose store is another runs no call, the reads included, and answers `UNAVAILABLE`.
   `Dial` refuses an `Info` whose `store` is empty with `remote.ErrNoStore`, since a provider restarted on another store that also names none would pass the check.
-  So a provider restarted on another store, or a setting changed under it, neither acknowledges a write there nor leaves one behind for a later start to replay; the writer cannot renew its lock and refuses once its window ends, and is served again once the provider is back on its own store.
+  So a provider restarted on another store, or a setting changed under it, neither acknowledges a write there nor leaves one behind for a later start to replay; the writer cannot read its lock and refuses reads once its window ends, and is served again once the provider is back on its own store.
   The identity must name everything that decides where the data lives, a database and its table, a bucket and the provider's own prefix, and stay the same across restarts with the same settings; one kept in the data is joined with the settings that select it, since a copy of the data carries it too.
   `Serve` takes a function that returns a journal and its store's identity together and calls it once per call, so the store it checks is the store it runs on.
 - **`kitva run` waits for its journal.**

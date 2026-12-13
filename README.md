@@ -105,7 +105,7 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
 `:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck) and `POST /checkpoint`, in plain HTTP.
-The writer renews its lock every `-lock-renew`, 2 s by default, and once the last renewal is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one lands; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
+The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
@@ -122,7 +122,7 @@ etcd's flags serve its API over TLS, with etcd's meaning:
 Without them the API is served in plain text; one of them without the other, or `-trusted-ca-file` or `-client-cert-auth` without both, stops the start.
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
-Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it takes over once the lock runs out, or at once after the first stopped in order.
+Starting a second `kitva run` on a prefix a first one holds leaves the second waiting; it asks in the lock whether the first lives, at its start and then every five `-lock-ttl`s, and takes over once that stood unanswered for `-lock-ttl`, or at once after the first stopped in order.
 
 ## Recipes
 

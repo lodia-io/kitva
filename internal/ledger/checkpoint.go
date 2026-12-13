@@ -94,13 +94,13 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 
 var (
 	errNotWriter = errors.New("ledger: only the log's writer collects")
-	errStopped   = errors.New("ledger: the lock is no longer renewed")
+	errStopped   = errors.New("ledger: the lock is no longer kept")
 )
 
 // Collect asks for a collection and returns once it is over, with its error. A collection deletes what no start needs
 // any more: all but the two newest checkpoints, and trims the log up to the older of them, except what a branch has
 // pinned and the terms' first segments. It deletes and trims only once the lock carries a floor at or above what it
-// trims, so it waits for a renewal unless the lock carries it already; a branch that has a checkpoint of its own
+// trims, so it waits for a write of the lock unless the lock carries it already; a branch that has a checkpoint of its own
 // raises its floor to through the same way before it deletes the pin at its key in the source, which a branch whose
 // name flattens alike shares. A collection ends once it is over or the ledger is fenced or stopped, whatever becomes
 // of the ctx of any call that asked for it: ctx bounds only this call's wait, so once ctx ends Collect returns its
@@ -244,25 +244,35 @@ func (l *Ledger) deleteUncut(ctx context.Context, stopped <-chan struct{}, keys 
 	})
 }
 
-// raise asks the renewals for floor and returns once the lock as last written carries it: a renewal sent before
-// the floor was asked for does not. It returns ErrFenced or errStopped if the ledger is fenced or stopped before it
-// reads the lock, and ctx's error if ctx ends while it waits.
+// raise asks for floor in the lock and returns once a version of the lock that carries it is known to have been in the
+// journal: one on its way since before the floor was asked for does not.
 func (l *Ledger) raise(ctx context.Context, stopped <-chan struct{}, floor uint64) error {
 	l.mu.Lock()
 	l.want = max(l.want, floor)
 	l.mu.Unlock()
+	select {
+	case l.raised <- struct{}{}:
+	default:
+	}
+	return l.await(ctx, stopped, func() bool { return l.lock.Floor >= floor })
+}
+
+// await returns once the last known version of the lock is as asked, or ErrFenced or errStopped if the ledger is fenced
+// or stopped before that is seen, or ctx's error if ctx ends while it waits.
+func (l *Ledger) await(ctx context.Context, stopped <-chan struct{}, asked func() bool) error {
 	for {
 		if err := l.ended(stopped); err != nil {
 			return err
 		}
 		l.mu.Lock()
-		have, renewed := l.lock.Floor, l.renewed
+		is, written := asked(), l.written
 		l.mu.Unlock()
-		if have >= floor {
+		if is {
 			return nil
 		}
 		select {
-		case <-renewed:
+		case <-written:
+		case <-stopped:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -319,7 +329,7 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 		return nil
 	}
 	l.Log.InfoContext(ctx, "collecting", "checkpoints", len(drop), "log from", from, "log floor", floor)
-	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
+	// Thousands of deletes in one request kept RustFS from answering a write of the lock for seconds.
 	for lo := from; lo < floor; {
 		hi := min(lo+100, floor)
 		var trim []uint64
