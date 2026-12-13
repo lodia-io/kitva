@@ -21,6 +21,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
+- A node whose writes of the lock land and are never answered, while its reads, its refusals and its appends are, holds the lock and has it valid a quarter of the time: each renewal is settled only after its deadline, 3 s, and no standby sees the same tag for a whole validity.
+  Only a store or a path that loses successes alone does it.
 
 ## The server
 

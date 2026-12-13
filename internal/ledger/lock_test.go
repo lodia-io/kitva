@@ -294,6 +294,7 @@ func TestTheHoldersWindowEndsASixthBeforeTheValidity(t *testing.T) {
 		for len(aw.sent("replace", "t/lock")) == 0 {
 			time.Sleep(time.Millisecond)
 		}
+		synctest.Wait()
 		aw.on("replace", "t/lock", fail, every)
 		time.Sleep(time.Until(aw.sent("replace", "t/lock")[0].at.Add(a.TTL - a.TTL/6 - time.Millisecond)))
 		if !a.Valid() {

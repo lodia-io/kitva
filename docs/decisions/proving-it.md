@@ -86,7 +86,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   Two mutants run at a time, each with half the machine's cores, `KUBECONFIG` at a path that does not exist and no `KITVA_` variable of the caller's, and `KITVA_MUTANTS=name,name` runs some.
   `make mutants` keeps its log in `work/mutants.log`.
   It runs on demand and on a pull request that changes the patches, their runner, the simulation or the Makefile (`nightly-mutants.yml`), and every night.
-  A run of all 77 patches took about 200 seconds on 8 cores of a Mac with a warm build cache; the 51 of 2026-12-12 took 10 min 10 s on a runner of two cores, where the job's limit is 30 minutes.
+  A run of all 78 patches took about 200 seconds on 8 cores of a Mac with a warm build cache; the 51 of 2026-12-12 took 10 min 10 s on a runner of two cores, where the job's limit is 30 minutes.
   A mutant that a change leaves alive is fixed by a test or named here; a patch is carried to where its rule lives when the code moves.
   The journals' mutants and the serving mutants below are still run by hand.
   Each property that carries safety is checked by breaking the code, one line at a time where one line is enough, and the break must fail a test: the design's ten, `d01` to `d10`, and an eleventh, `d11`, `Begin`'s check of the highest term in the log, which every test passed until `TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer`.
@@ -98,7 +98,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
   `d19` to `d25` break the deadlines of the ledger's calls ([the lock](the-lock.md), [checkpoints and branches](checkpoints-and-branches.md)), and only a store that does not answer, or a slow link, shows any of them.
   `d26` answers a read from a state that another writer had replaced, and the simulation does not find it: its readers ask `Range`, and no transaction of its clients under a lapsed lock came out appending nothing.
   `d27` costs no data and no answer: the node says it serves while every write waits.
-  `d29` loses an acknowledged write, and passed every other test of `internal/ledger` and `internal/server`, and every schedule within two departures before the clients wrote under a lapsed lock:
+  `d29` and `d30` lose an acknowledged write and passed every other test of `internal/ledger` and `internal/server`; every schedule within two departures passes `d30`, and passed `d29` before the clients wrote under a lapsed lock:
 
 | Mutant | The patch | The tests it fails |
 | --- | --- | --- |
@@ -131,15 +131,16 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | d27. A writer that is never stuck: `Stuck` says no however long an append has not landed | `d27-a-writer-that-is-never-stuck` | `TestAWriterIsStuckAValidityAfterItsAppendsFirstDeadlineAndUntilItLands`, `TestAStuckWriterTakesNoNewWriteUntilItsAppendLands` |
 | d28. Its own take taken for another's: `Acquire` waits out the validity of a lock that a take of its own left, and then takes it anew, so a store that takes longer than a take's deadline to write never lets it have the lock | `d28-its-own-take-taken-for-anothers` | `TestATakeWhoseAnswerDidNotComeIsSettledByTheReadThatFindsIt` |
 | d29. A fenced write under a lapsed lock acknowledged: `commit` goes on past an append that failed if the lock had run out before it was sent | `d29-a-fenced-write-under-a-lapsed-lock-acknowledged` | `TestAWriteTakenUnderALapsedLockIsRefusedOnceAnotherWriterTookTheLog`, `TestTwoWriters` |
+| d30. A take of its own settled below its floor: `Acquire` settles the take that a read finds before it looks whether the floor the take carries is past where the node read from | `d30-its-own-take-settled-below-its-floor` | `TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored` |
 
 - **The design's mutants name a test only when it failed the mutant in each of eight runs alone**: `TestAWriteInFlightAtATakeoverIsNotAcknowledged` failed `d01` in two and `d06` in four, and `TestLinearizableAcrossTakeovers` failed `d04` in three, hung in two and passed in three.
   `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence` failed `d04` in each of eight runs alone and passed it once in six runs of all 44, two at a time, so `d04` does not name it either, and `TestAWriterThatWakesAfterATakeoverWritesNothing` passed `d06` once in six runs of all 46, with a search on every core beside them.
-  `TestTwoWriters` is named where its search finds a failing schedule, and it found one in each of two runs of all 77; under `d02` the default schedule fails already: at the heal it lacks the shape required of it, and its history is not linearizable.
+  `TestTwoWriters` is named where its search finds a failing schedule, and it found one in each of two runs of all 78; under `d02` the default schedule fails already: at the heal it lacks the shape required of it, and its history is not linearizable.
   `d10` puts a revoked lease's keys in descending order, since leaving them unsorted, in map order, failed `TestTheSameAnswersAsEtcd` in three of six runs.
   `d04` also keeps `fail` and the stop path of `Run` from answering a batch that was answered early again, which would panic on a closed channel.
 
 - **The stale writer's mutants**: 24 breaks of the rules in [the lock](the-lock.md) and [checkpoints and branches](checkpoints-and-branches.md), with a variant for each place where one rule acts in more than one and for each other way to break it, each fail a test under `-race`.
-  The 33 patches are in `test/mutants/patches` under their numbers, `01-collected-term-start` to `24b-begins-validity-from-its-retry`, and each test of the table below fails with its patch in each of eight runs alone, `TestTwoWriters` in each of two runs of all 77.
+  The 33 patches are in `test/mutants/patches` under their numbers, `01-collected-term-start` to `24b-begins-validity-from-its-retry`, and each test of the table below fails with its patch in each of eight runs alone, `TestTwoWriters` in each of two runs of all 78.
   14 apply as pass 1.1 wrote them; 19 (`01`, `03a`, `04`, `05`, `06`, `07`, `08a`, `08b`, `08c`, `09`, `10`, `12`, `16`, `19`, `20`, `21`, `22`, `22b`, `23`) were written again for the code as it has changed since, each the same break where its rule lives now.
   `01`'s break changed shape, since a collection no longer lists the log to delete its keys: it now trims the term starts with the other indexes of a batch.
 
@@ -179,7 +180,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 | 24. A renewal's validity counted from its retry | `TestTheValidityCountsFromARenewalsFirstSend`, `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 | 24b. A renewal's validity counted from its retry: `Begin`'s own | `TestTheValidityOfBeginsRenewalCountsFromItsFirstSend` |
 
-- **Eleven mutants about two writers, six of the deadlines, `d20` to `d25`, `d26`, `d27` and `d28` pass the simulation's bound** and fail only the tests of the tables above, so their patches do not name it.
+- **Eleven mutants about two writers, six of the deadlines, `d20` to `d25`, `d26`, `d27`, `d28` and `d30` pass the simulation's bound** and fail only the tests of the tables above, so their patches do not name it.
   Four of the eleven fail it at three departures:
 
 | Mutant | Three departures |

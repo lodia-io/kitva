@@ -19,7 +19,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Released: replace it under the tag read.
   Held: read it every twelfth of its validity; once the same tag has been seen for the whole `ttlMs`, replace it under that tag.
   A renewal in between changes the tag, and the wait starts again.
-  The instance's own: the read has found a take of this instance whose answer did not come, and settles it as a read settles an append.
+  The instance's own: the read has found a take of this instance whose answer did not come, and settles it as a read settles an append, once the instance has restored if the floor it carries asks for it.
   The instance holds that lock, and counts it as valid only once `Begin` has renewed it, since when the take that landed was sent is not known.
   An instance that waits follows the log meanwhile, so that it is at the log's end when the lock runs out.
   The taker's term is above both the lock's and the highest its reading of the log has seen, so a branch's first writer starts above its source's terms.
