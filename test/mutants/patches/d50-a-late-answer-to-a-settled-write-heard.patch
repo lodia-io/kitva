@@ -1,0 +1,14 @@
+A late answer to a settled write heard: the holder takes the success of a version that a read has settled for that of the version now on its way
+Fails: ./internal/ledger TestALateAnswerToASettledWriteLeavesTheNextVersionOnItsWay
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -315,7 +315,7 @@
+ 			}
+ 			return func() {
+ 				switch {
+-				case sent != next:
++				case next == nil:
+ 				case err == nil:
+ 					l.mu.Lock()
+ 					held(sent.lock, tag)

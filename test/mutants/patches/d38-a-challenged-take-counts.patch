@@ -1,5 +1,5 @@
 A challenged take counts: `Acquire` holds the lock of a take of its own that carries a challenge
-Fails: ./internal/ledger TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt
+Fails: ./internal/ledger TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

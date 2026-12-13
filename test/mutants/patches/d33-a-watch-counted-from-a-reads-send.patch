@@ -1,5 +1,5 @@
 A watch counted from the send of the read that showed the challenge
-Fails: ./internal/ledger TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge
+Fails: ./internal/ledger TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

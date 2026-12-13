@@ -344,6 +344,7 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 		state := &recorded{}
 		h.must(s.Load(h.ctx, state))
 		taken := h.acquire(s, state)
+		time.Sleep(s.Renew / 4)
 		rev := int64(1)
 		for range 5 {
 			for range 10 {
@@ -377,6 +378,26 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 		t.Logf("S took over at %d with the lock's collected %d; its first collection trimmed %v", w.Loaded(), s.lock.Collected, trimmed)
 		if len(trimmed) != 10 {
 			t.Errorf("S's first collection trimmed %d indexes, want one interval of 10", len(trimmed))
+		}
+	})
+}
+
+func TestACollectionThatIsOverMakesTheHolderWriteNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writerAtTheDefaults(h)
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		h.checkpoint(a, 3, 3)
+		if lock := h.mem.LockOf("t/"); lock.Floor != 2 || lock.Collected != 0 {
+			t.Fatalf("after the collection the lock is %v, want its floor at 2 and collected behind it", lock)
+		}
+		aw.forget()
+		time.Sleep(time.Hour)
+		if got := len(aw.sent("replace", "t/lock")); got != 0 {
+			t.Errorf("in the hour after a collection the holder wrote the lock %d times", got)
 		}
 	})
 }

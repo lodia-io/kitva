@@ -231,6 +231,46 @@ func TestAReadThatShowsAChallengeMakesNothingValid(t *testing.T) {
 	})
 }
 
+func TestAFloorAskedForOverAChallengeNotReadYetMakesNothingValid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writerAtTheDefaults(h)
+		time.Sleep(10 * time.Millisecond)
+		_, _, taken := h.standby(defaults)
+		synctest.Wait()
+		if lock := h.mem.LockOf("t/"); lock.Challenger == "" {
+			t.Fatalf("the standby did not challenge the lock: %v", lock)
+		}
+		time.Sleep(1900 * time.Millisecond)
+		refused := aw.on("replace", "t/lock", late)
+		refused.open()
+		aw.on("replace", "t/lock", fail, every)
+		go func() { _ = a.raise(h.ctx, a.done, 3) }()
+		<-refused.reached
+		h.must(<-taken)
+		if a.Valid() {
+			t.Errorf("the holder counts its lock valid for %v after another node took it", time.Until(validUntil(a)))
+		}
+	})
+}
+
+func TestAReadThatShowsTheLockAnothersMakesNothingValid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		before := validUntil(a)
+		h.rewriteLock(func(l *kitvapb.Lock) { l.Holder, l.Term = "another", l.Term+1 })
+		time.Sleep(a.Renew)
+		synctest.Wait()
+		if got := validUntil(a); !isLost(a) || !got.Equal(before) {
+			t.Errorf("the holder is fenced: %v, and the read moved the end of the validity by %v", isLost(a), got.Sub(before))
+		}
+		h.mem.Excuse("t/lock")
+	})
+}
+
 func TestAReadThatShowsTheLockAnothersFencesItsHolder(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -475,6 +515,27 @@ func TestAChallengeThatIsReadLateIsAnsweredOnce(t *testing.T) {
 	})
 }
 
+func TestALateReadOfTheVersionBeforeAChallengeLeavesTheAnswerOnItsWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		slow := aw.on("get", "t/lock", late)
+		<-slow.reached
+		h.challenge()
+		answer := aw.on("replace", "t/lock", fail)
+		aw.forget()
+		<-answer.reached
+		sent := time.Now()
+		slow.open()
+		time.Sleep(a.Renew / 2)
+		synctest.Wait()
+		if got, want := after(aw.sent("replace", "t/lock"), sent), []time.Duration{0, a.Renew / 4}; !slices.Equal(got, want) || h.mem.LockOf("t/").Challenger != "" {
+			t.Errorf("the answer was sent at %v, want %v, and the lock is %v", got, want, h.mem.LockOf("t/"))
+		}
+	})
+}
+
 func TestAChallengeOnAWriteWhoseAnswerDidNotComeIsAnswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -517,6 +578,35 @@ func TestALateAnswerToAWriteThatAReadSettledChangesNothing(t *testing.T) {
 		a.mu.Unlock()
 		if got := len(aw.sent("replace", "t/lock")); floor != 4 || got != sent {
 			t.Errorf("the holder counts on floor %d, want 4, and wrote the lock %d times more", floor, got-sent)
+		}
+	})
+}
+
+func TestALateAnswerToASettledWriteLeavesTheNextVersionOnItsWay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		time.Sleep(a.Renew / 2)
+		slow := aw.on("replace", "t/lock", late)
+		h.must(a.raise(h.ctx, a.done, 3))
+		lost := aw.on("replace", "t/lock", lose, every)
+		aw.on("get", "t/lock", fail, every)
+		go func() { _ = a.raise(h.ctx, a.done, 4) }()
+		<-lost.reached
+		synctest.Wait()
+		first := time.Now()
+		time.Sleep(a.TTL / 10)
+		h.challenge()
+		time.Sleep(a.TTL / 4)
+		slow.open()
+		synctest.Wait()
+		aw.heal()
+		aw.on("replace", "t/lock", fail, every)
+		time.Sleep(a.Renew)
+		synctest.Wait()
+		if got := validUntil(a).Sub(first); got > a.window() {
+			t.Errorf("the lock is valid until %v after the write that landed was first sent, want %v at most", got, a.window())
 		}
 	})
 }

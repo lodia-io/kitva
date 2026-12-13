@@ -274,6 +274,44 @@ func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing
 	})
 }
 
+func TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		take := sw.on("replace", "t/lock", hold)
+		taken := h.acquire(s, state)
+		<-take.reached
+
+		h.must(b.Acquire(h.ctx, func() {}))
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		b.Release(h.ctx)
+		h.must(held.land())
+		sw.on("replace", "t/lock", lose).open()
+		sw.on("get", "t/lock", fail, second)
+		sw.on("get", "t/lock", late, meanwhile(h.challenge)).open()
+		answer := sw.on("replace", "t/lock", late)
+		take.open()
+		h.must(<-taken)
+		select {
+		case <-answer.reached:
+		default:
+			t.Fatal("S answered no challenge on its take")
+		}
+		h.must(s.Begin(h.ctx, state))
+		if !state.has(3) {
+			t.Errorf("S serves without the acknowledged revision 3: %s", state)
+		}
+	})
+}
+
 func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)

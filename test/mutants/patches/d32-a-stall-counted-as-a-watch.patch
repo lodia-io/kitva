@@ -1,5 +1,5 @@
 A stall counted as a watch: the time between two answered reads of the lock counts whole, however long it was
-Fails: ./internal/ledger TestAGapBetweenTwoReadsOfTheWatchCountsForOnePeriod
+Fails: ./internal/ledger TestAGapBetweenTwoReadsOfTheWatchCountsForOnePeriod TestAStallNeverHandsTheLockOver TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

@@ -415,11 +415,12 @@ func TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge(t *testing.T) {
 type stall struct {
 	journal.Journal
 	from  time.Time
+	lasts time.Duration
 	lands bool
 }
 
 func caught[T any](ctx context.Context, s *stall, call func() (T, error)) (none T, err error) {
-	end := s.from.Add(5 * time.Second)
+	end := s.from.Add(s.lasts)
 	if now := time.Now(); now.Before(s.from) || !now.Before(end) {
 		return call()
 	}
@@ -459,32 +460,34 @@ func (s *stall) Read(ctx context.Context, log string, index uint64) ([]byte, err
 	return caught(ctx, s, func() ([]byte, error) { return s.Journal.Read(context.WithoutCancel(ctx), log, index) })
 }
 
-func TestAStallOfFiveSecondsNeverHandsTheLockOver(t *testing.T) {
-	for _, lands := range []bool{true, false} {
-		for _, beside := range []bool{false, true} {
-			t.Run(fmt.Sprintf("its calls land late: %v, beside a standby: %v", lands, beside), func(t *testing.T) {
-				for phase := time.Duration(0); phase < 10*time.Second; phase += 100 * time.Millisecond {
-					synctest.Test(t, func(t *testing.T) {
-						h := newHarness(t)
-						defer h.close()
-						from := time.Now().Add(25*time.Second + phase)
-						a, aw := h.openWith(defaults)
-						aw.Journal = &stall{Journal: h.mem, from: from, lands: lands}
-						h.must(a.Acquire(h.ctx, func() {}))
-						h.must(a.Begin(h.ctx, &recorded{}))
-						if beside {
-							time.Sleep(300 * time.Millisecond)
-							s, sw := h.openWith(defaults)
-							sw.Journal = aw.Journal
-							_ = h.acquire(s, &recorded{})
-						}
-						time.Sleep(time.Minute)
-						if lock := h.mem.LockOf("t/"); isLost(a) || !a.Valid() || lock.Holder != a.ID() || lock.Term != 1 {
-							t.Errorf("after a stall %v into the run the lock is %v; its holder fenced: %v, valid: %v", from.Sub(time.Now().Add(-time.Minute)), lock, isLost(a), a.Valid())
-						}
-					})
-				}
-			})
+func TestAStallNeverHandsTheLockOver(t *testing.T) {
+	for _, lasts := range []time.Duration{5 * time.Second, 8 * time.Second} {
+		for _, lands := range []bool{true, false} {
+			for _, beside := range []bool{false, true} {
+				t.Run(fmt.Sprintf("of %v, its calls land late: %v, beside a standby: %v", lasts, lands, beside), func(t *testing.T) {
+					for phase := time.Duration(0); phase < 10*time.Second; phase += 100 * time.Millisecond {
+						synctest.Test(t, func(t *testing.T) {
+							h := newHarness(t)
+							defer h.close()
+							from := time.Now().Add(25*time.Second + phase)
+							a, aw := h.openWith(defaults)
+							aw.Journal = &stall{Journal: h.mem, from: from, lasts: lasts, lands: lands}
+							h.must(a.Acquire(h.ctx, func() {}))
+							h.must(a.Begin(h.ctx, &recorded{}))
+							if beside {
+								time.Sleep(300 * time.Millisecond)
+								s, sw := h.openWith(defaults)
+								sw.Journal = aw.Journal
+								_ = h.acquire(s, &recorded{})
+							}
+							time.Sleep(time.Minute)
+							if lock := h.mem.LockOf("t/"); isLost(a) || !a.Valid() || lock.Holder != a.ID() || lock.Term != 1 {
+								t.Errorf("after a stall %v into the run the lock is %v; its holder fenced: %v, valid: %v", from.Sub(time.Now().Add(-time.Minute)), lock, isLost(a), a.Valid())
+							}
+						})
+					}
+				})
+			}
 		}
 	}
 }

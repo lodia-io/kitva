@@ -20,7 +20,7 @@ import (
 // pin while the branch's lock carries a floor below its through. The probe's own logs, which have no lock, are not
 // checked. Of a write of a lock that takes effect it checks what it made of the version before: that the term and the
 // floor do not go back, that a lock not released changes its holder only once it has carried a challenge for its whole
-// validity, and that a challenge is written on a lock that carries none and changes nothing but challenger and seq.
+// validity, and that a challenge is written on a lock that carries none and changes nothing but challenger.
 type Shared struct {
 	*mem.Journal
 	pinKey func(parent, child string) string
@@ -118,7 +118,7 @@ func (s *Shared) checkLock(key string, was, is *kitvapb.Lock) {
 			s.breaks("%s was challenged while it carried a challenge", key)
 		}
 		rest := proto.Clone(is).(*kitvapb.Lock)
-		rest.Challenger, rest.Seq = was.Challenger, was.Seq
+		rest.Challenger = was.Challenger
 		if !proto.Equal(rest, was) {
 			s.breaks("%s was changed by its challenge from %v to %v", key, was, is)
 		}

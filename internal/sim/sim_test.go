@@ -877,6 +877,7 @@ func TestTheSharedJournalFindsWhatNoWriteOfTheLockMayDo(t *testing.T) {
 		{"a lower floor", released, `{"holder":"b","term":"3","ttlMs":"600","floor":"3"}`, 0, "t/lock went back from floor 4 to 3"},
 		{"a challenge on a challenge", challenged, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","challenger":"c"}`, time.Hour, "t/lock was challenged while it carried a challenge"},
 		{"a challenge that moves the floor", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"5","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
+		{"a challenge that counts seq up", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"4","floor":"4","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

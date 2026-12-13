@@ -1,5 +1,5 @@
 A take of its own settled below its floor: `Acquire` settles the take that a read finds before it looks whether the floor the take carries is past where the node read from
-Fails: ./internal/ledger TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored
+Fails: ./internal/ledger TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

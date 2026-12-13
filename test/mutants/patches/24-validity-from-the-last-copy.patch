@@ -1,5 +1,5 @@
 The validity of a write of the lock counted from its last copy
-Fails: ./internal/ledger TestAWriteOfTheLockThatFailedIsSentAgainAQuarterOfAPeriodLater TestAWriteThatLandsMakesTheLockValidFromItsFirstSend TestBeginReturnsOnceItsWriteOfTheLockLandedWhoseValidityCountsFromItsFirstSend
+Fails: ./internal/ledger TestALateAnswerToASettledWriteLeavesTheNextVersionOnItsWay TestAWriteOfTheLockThatFailedIsSentAgainAQuarterOfAPeriodLater TestAWriteThatLandsMakesTheLockValidFromItsFirstSend TestBeginReturnsOnceItsWriteOfTheLockLandedWhoseValidityCountsFromItsFirstSend
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go

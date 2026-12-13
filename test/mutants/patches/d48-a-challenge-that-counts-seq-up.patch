@@ -1,0 +1,14 @@
+A challenge that counts `seq` up: `Acquire` gives its challenge the number that the holder's next write has, so a read that shows the challenge settles a write it kept from landing
+Fails: ./internal/ledger TestAFloorAskedForOverAChallengeNotReadYetMakesNothingValid TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -170,6 +170,7 @@
+ 		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
+ 			next = proto.Clone(held).(*kitvapb.Lock)
+ 			next.Challenger = l.id
++			next.Seq++
+ 			asked, challenged = held, time.Now()
+ 		}
+ 		if err == nil && tag != "" && !own && !held.Released && held.Holder != waitingFor {
