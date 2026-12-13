@@ -22,11 +22,13 @@ func pinKey(parent, child string) string {
 // goes unseen. A pin in parent keeps those objects until the branch has a checkpoint of its own, or until
 // another branch whose name flattens alike has one, since the two share the pin. A collection lists the pins only
 // once the source's lock carries its floor, so Fork reads that lock after it pins: a floor above the pinned
-// checkpoint, or no lock and so no floor, fails the fork, and the pin stays.
+// checkpoint, or no lock and so no floor, fails the fork, and the pin stays. Each of its calls gets half a minute and is
+// sent once.
 func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvapb.Root, error) {
 	if child == "" {
 		return nil, errors.New("ledger: the branch's prefix is empty")
 	}
+	j = patient{j}
 	root := &kitvapb.Root{Parent: parent}
 	checkpoints, err := list(ctx, j, parent+"checkpoint/")
 	if err != nil {
@@ -73,6 +75,33 @@ func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvap
 		return nil, fmt.Errorf("ledger: root: %w", err)
 	}
 	return root, nil
+}
+
+// patient is a journal that Fork reaches with half a minute for each call.
+type patient struct{ journal.Journal }
+
+func (p patient) Get(ctx context.Context, key string) ([]byte, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, halfMinute*deadline)
+	defer cancel()
+	return p.Journal.Get(ctx, key)
+}
+
+func (p patient) Create(ctx context.Context, key string, data []byte) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, halfMinute*deadline)
+	defer cancel()
+	return p.Journal.Create(ctx, key, data)
+}
+
+func (p patient) List(ctx context.Context, dir string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, halfMinute*deadline)
+	defer cancel()
+	return p.Journal.List(ctx, dir)
+}
+
+func (p patient) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, halfMinute*deadline)
+	defer cancel()
+	return p.Journal.Read(ctx, log, index)
 }
 
 // end returns the last index of log above c that is present with every index between c and it, or c: it reads

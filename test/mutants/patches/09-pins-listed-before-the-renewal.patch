@@ -1,10 +1,9 @@
 The pins listed before the renewal
 Fails: ./internal/ledger TestAForkRightAfterThePinsAreListedFails
 diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
-index f128c95..8e7fa29 100644
 --- a/internal/ledger/checkpoint.go
 +++ b/internal/ledger/checkpoint.go
-@@ -221,14 +221,14 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
+@@ -278,12 +278,12 @@
  		return nil
  	}
  	floor, _ := index(checkpoints[len(checkpoints)-2])
@@ -12,13 +11,11 @@ index f128c95..8e7fa29 100644
 -		return err
 -	}
  	pinned := map[uint64]bool{}
- 	pins, err := list(ctx, l.Journal, l.Prefix+"pins/")
+ 	pins, err := l.listUncut(ctx, stopped, l.Prefix+"pins/")
  	if err != nil {
- 		return err
- 	}
-+	if err := l.raise(ctx, stopped, floor); err != nil {
 +		return err
 +	}
++	if err := l.raise(ctx, stopped, floor); err != nil {
+ 		return err
+ 	}
  	for _, k := range pins {
- 		data, _, err := l.Journal.Get(ctx, k)
- 		if err != nil {

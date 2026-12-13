@@ -1,0 +1,15 @@
+An append that waits an hour: `Append` gives its write and the read that settles it an hour before it sends them again
+Fails: ./internal/ledger TestACallThatFailsWithoutBeingCutKeepsItsLimit TestACallThatIsCutIsSentAgainWithTwiceAsLong TestTheLimitOfACallThatWasCutIsItsOwn
+Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -222,7 +222,7 @@
+ 	}
+ 	n := l.loaded.Load() + 1
+ 	k := key(l.Prefix, "log", n)
+-	first := l.Deadline + sending(len(data))
++	first := time.Hour
+ 	writing, reading := first, first
+ 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+ 		cut, err := within(ctx, writing, func(ctx context.Context) error { return l.Journal.Append(ctx, l.Prefix, n, data) })

@@ -1,6 +1,6 @@
 # A checkpoint is one object taken from pointers beside the writes, and a branch is a prefix that names its source and copies nothing
 
-Decided 2026-12-07, changed 2026-12-11.
+Decided 2026-12-07, changed 2026-12-13.
 Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Checkpoint`, `Collect`) and `internal/ledger/branch.go` (`Fork`) hold it, `kitva fork` and `POST /checkpoint` call it.
 
 ## Decision
@@ -24,6 +24,10 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   A collection runs until it is over or its writer is stopped or fenced, whatever becomes of the calls that asked for it: a call's context bounds only its own wait, so a call that joined is never ended by another's.
   One that its writer's stop ends is logged at INFO, since a stop is no failure: a call whose error is a cancellation once the stop has begun ([the lock](the-lock.md)), a wait the stop ends, or a check before a write that finds the writer stopped.
   One that a fence or any other error ends is logged as a warning, a call's error other than a cancellation after the stop among them.
+- **The deadlines of a checkpoint and a collection grow without an end.**
+  A checkpoint's read, a delete and a trim get half a minute before they are cut ([the lock](the-lock.md)), and are sent again with twice as long until they end otherwise, a collection's within the same collection, so that no size and no link is too much for them.
+  A checkpoint's write gets half a minute and a second for each MiB, and is not sent again, since the state has moved on: the next checkpoint gets twice as long, and one that lands sets that back.
+  Before each send a collection checks that its writer is neither stopped nor fenced.
 - **A branch is a prefix whose `root` object names its source**: `{parent, checkpoint, through}`, the source's newest checkpoint and the last segment of its log.
   It starts from that checkpoint and the source's segments up to `through`, read in place, and so inherits every compaction its source made up to there, and writes its own log from `through + 1` under its own prefix.
   A branch is therefore taken at the source's last write, not at its last checkpoint, without asking the source's writer for anything, and copies nothing.
@@ -67,7 +71,8 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 
 ## Code
 
-- `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `CollectSoon`, `ask`, `collectOnce`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
+- `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `CollectSoon`, `ask`, `collectOnce`, `uncut`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
 - `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its renewal, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestCollectionsAskedWhileOneWaitsForItsRenewalRunAsOne`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionStopsWithItsWriter`, `TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns`, `TestACollectionEndedByAFailedTrimWhileItsWriterLivesWarns`, `TestACallThatFailsOtherwiseThanByItsWritersStopWarns`, `TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced`, `TestACollectionAskedAfterItsWriterEndedWritesNothing`, `TestACollectionQueuedWhenItsWriterEndsWritesNothing`, `TestACollectionLeavesNoGoroutineBehind`, `TestEveryCallThatJoinsTheWaitingCollectionReturns`, `TestEveryCallThatAsksForACollectionIsAnswered`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before, a branch's prefix that holds a lock or is empty.
+- `internal/ledger/deadline_test.go` — `TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands`, `TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore`, `TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce`.
 - `internal/server/server.go` — `checkpoint`, the rule for when one is written; `cmd/kitva/main.go` — `fork`, `POST /checkpoint`.
 - `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, by automatic checkpoints and then a forced one, `TestCheckpointsWrittenWhileARenewalIsHeldWaitForNoCollection`, `TestAForcedCheckpointAnswersItsCollectionsError`, `TestAForcedCheckpointThatIsNotWrittenFails`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.

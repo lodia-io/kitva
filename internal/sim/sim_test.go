@@ -3,6 +3,7 @@ package sim
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"maps"
 	"runtime"
@@ -160,6 +161,24 @@ func TestEachDepartureActsAtItsStepWithItsOutcome(t *testing.T) {
 			keys:     []string{"a", "b", "c", "d"},
 		},
 		{
+			schedule: "1:drop",
+			trace:    []string{"1 0s A1:create:a drop", "2 0s B1:create:c answer ok", "3 100ms A1:create:b answer ok", "4 200ms B1:create:d answer ok"},
+			errs:     map[string]error{"a": context.DeadlineExceeded},
+			keys:     []string{"b", "c", "d"},
+		},
+		{
+			schedule: "1:stall",
+			trace:    []string{"1 0s A1:create:a stall", "stall 150.000001ms A1:create:a land ok, its caller gone", "stall 150.000001ms A1:create:b land ok", "stall 150.000001ms B1:create:c land ok, its caller gone", "2 300ms B1:create:d answer ok"},
+			errs:     map[string]error{"a": context.DeadlineExceeded, "c": context.DeadlineExceeded},
+			keys:     []string{"a", "b", "c", "d"},
+		},
+		{
+			schedule: "1:stall,2:stall",
+			trace:    []string{"1 0s A1:create:a stall", "stall 150.000001ms A1:create:a land ok, its caller gone", "stall 150.000001ms A1:create:b land ok", "stall 150.000001ms B1:create:c land ok, its caller gone", "2 300ms B1:create:d stall", "heal 400ms B1:create:d land ok, its caller gone"},
+			errs:     map[string]error{"a": context.DeadlineExceeded, "c": context.DeadlineExceeded, "d": context.DeadlineExceeded},
+			keys:     []string{"a", "b", "c", "d"},
+		},
+		{
 			schedule: "1:kill",
 			trace:    []string{"1 0s A1:create:a kill", "2 0s B1:create:c answer ok", "3 200ms B1:create:d answer ok"},
 			errs:     map[string]error{"a": ErrKilled, "b": ErrKilled},
@@ -180,7 +199,7 @@ func TestEachDepartureActsAtItsStepWithItsOutcome(t *testing.T) {
 	} {
 		t.Run(c.schedule, func(t *testing.T) {
 			var o *outcomes
-			res := run(t, Options{}, mustParse(t, c.schedule), nil, func(r *Run) { o = pair(r) })
+			res := run(t, Options{Stall: 150 * time.Millisecond}, mustParse(t, c.schedule), nil, func(r *Run) { o = pair(r) })
 			if len(res.failures) > 0 {
 				t.Fatal(res.failures)
 			}
@@ -234,13 +253,41 @@ func TestACallerWhoseContextEndsWhileItsCallIsHeldGetsItsErrorAndTheCallStillLan
 	}
 }
 
+func TestWhatAStallCaughtLandsOneATurnAndASecondStallEndsAtAnInstantOfItsOwn(t *testing.T) {
+	var seen []int
+	res := run(t, Options{Stall: 50 * time.Millisecond}, mustParse(t, "1:stall,2:stall"), nil, func(r *Run) {
+		j := mem.New()
+		a := r.Process("A", nil).Gate(j, "")
+		r.Observe(func() {
+			keys, _ := j.List(context.Background(), "")
+			seen = append(seen, len(keys))
+		})
+		for range 2 {
+			var wg sync.WaitGroup
+			for range 3 {
+				wg.Go(func() { _ = create(a, rand.Text()) })
+			}
+			wg.Wait()
+		}
+		time.Sleep(time.Second)
+	})
+	if got := slices.Compact(seen); len(res.failures) > 0 || !slices.Equal(got, []int{0, 1, 2, 3, 4, 5, 6}) {
+		t.Errorf("the observer saw %v objects, and the run failed with %v", got, res.failures)
+	}
+	if at := res.trace[len(res.trace)-1].At; at != 100*time.Millisecond+3 {
+		t.Errorf("the second stall ended at %v", at)
+	}
+}
+
 func TestAStrandedWriteLandsOnlyWhenItIsLanded(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:strand"), nil, func(r *Run) {
 		o = &outcomes{j: mem.New(), errs: map[string]error{}}
 		a := r.Process("A", nil).Gate(o.j, "")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 		start := time.Now()
-		_, err := a.Create(context.Background(), "a", []byte("late"))
+		_, err := a.Create(ctx, "a", []byte("late"))
 		if d := time.Since(start); d != 0 {
 			r.Errorf("the caller got its error after %v", d)
 		}
@@ -249,7 +296,7 @@ func TestAStrandedWriteLandsOnlyWhenItIsLanded(t *testing.T) {
 		if keys := o.keys(); len(keys) > 0 {
 			r.Errorf("before the heal the journal holds %v", keys)
 		}
-		if _, err := a.Create(context.Background(), "b", nil); err != nil {
+		if _, err := a.Create(ctx, "b", nil); err != nil {
 			r.Errorf("the next create answered %v", err)
 		}
 		r.Heal()
@@ -272,10 +319,12 @@ func TestAKillDropsThePendingCallsOfItsProcessAndNoCallInFlight(t *testing.T) {
 		o = &outcomes{j: mem.New(), errs: map[string]error{}}
 		a := r.Process("A", o.kill("A1")).Gate(o.j, "")
 		b := r.Process("B", o.kill("B1")).Gate(o.j, "")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 		var wg sync.WaitGroup
 		for _, k := range []string{"a", "b", "c", "d"} {
 			wg.Go(func() {
-				_, err := a.Create(context.Background(), k, nil)
+				_, err := a.Create(ctx, k, nil)
 				o.set(k, err)
 			})
 		}
@@ -309,10 +358,12 @@ func TestEveryCallOfAPausedProcessWaitsUntilItResumes(t *testing.T) {
 		o = &outcomes{j: mem.New(), errs: map[string]error{}}
 		a := r.Process("A", nil).Gate(o.j, "")
 		b := r.Process("B", nil).Gate(o.j, "")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 		var wg sync.WaitGroup
 		for _, k := range []string{"a", "b", "c"} {
 			wg.Go(func() {
-				_, err := a.Create(context.Background(), k, nil)
+				_, err := a.Create(ctx, k, nil)
 				o.set(k, err)
 			})
 		}
@@ -348,11 +399,13 @@ func TestTheFixedOrderHoldsWhateverOrderTheCallsArriveIn(t *testing.T) {
 			a1 := r.Process("A", nil).Gate(j, "")
 			a2 := r.Process("A", nil).Gate(j, "")
 			b1 := r.Process("B", nil).Gate(j, "")
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
 			calls := []func(){
 				func() { _ = get(b1, "a") },
 				func() { _ = get(a2, "a") },
 				func() { _ = get(a1, "z") },
-				func() { _ = a1.Append(context.Background(), "l/", 1, nil) },
+				func() { _ = a1.Append(ctx, "l/", 1, nil) },
 			}
 			var wg sync.WaitGroup
 			for n, i := range arrival {
@@ -376,18 +429,18 @@ func TestTheFixedOrderHoldsWhateverOrderTheCallsArriveIn(t *testing.T) {
 }
 
 func TestEveryScheduleOfOneDepartureRunTwiceMakesTheSameTrace(t *testing.T) {
-	e := search(t, Options{Depth: 1, Twice: true, All: true}, func(r *Run) { pair(r) })
+	e := search(t, Options{Depth: 1, Stall: 150 * time.Millisecond, Twice: true, All: true}, func(r *Run) { pair(r) })
 	if len(e.failed) > 0 {
 		t.Fatal(e.failed)
 	}
-	if len(e.ran) != 1+7+7+6+6 || e.same != len(e.ran) {
-		t.Errorf("%d schedules ran twice and %d of them made the same trace twice, want 27 and 27", len(e.ran), e.same)
+	if len(e.ran) != 1+9+8+7+8 || e.same != len(e.ran) {
+		t.Errorf("%d schedules ran twice and %d of them made the same trace twice, want 33 and 33", len(e.ran), e.same)
 	}
 }
 
 func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 	t.Run("one process", func(t *testing.T) {
-		e := search(t, Options{Depth: 2, All: true}, func(r *Run) {
+		e := search(t, Options{Depth: 2, Stall: 50 * time.Millisecond, All: true}, func(r *Run) {
 			a := r.Process("A", func() {}).Gate(mem.New(), "")
 			for range 3 {
 				_ = get(a, "k")
@@ -399,17 +452,20 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 		if len(e.failed) > 0 {
 			t.Fatal(e.failed)
 		}
-		faults := []string{"fail", "hold", "kill", "pause"}
-		want := []string{""}
+		faults := []string{"fail", "hold", "drop", "kill", "pause"}
+		want := []string{"", "1:stall"}
 		for _, step := range []string{"1", "2", "3"} {
 			for _, f := range faults {
 				want = append(want, step+":"+f)
 			}
 		}
-		for _, first := range []string{"1:fail", "1:hold", "2:fail", "2:hold"} {
+		for _, first := range []string{"1:fail", "1:hold", "1:drop", "1:stall", "2:fail", "2:hold", "2:drop"} {
 			for _, step := range []string{"2", "3"} {
 				if step <= first[:1] {
 					continue
+				}
+				if step[0] == first[0]+1 && !strings.HasSuffix(first, "fail") {
+					want = append(want, first+","+step+":stall")
 				}
 				for _, f := range faults {
 					want = append(want, first+","+step+":"+f)
@@ -419,7 +475,7 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 				}
 			}
 		}
-		if len(want) != 1+12+27 {
+		if len(want) != 1+16+10+13+11+11+5+7+6 {
 			t.Fatalf("the hand count is %d", len(want))
 		}
 		slices.Sort(want)
@@ -444,13 +500,14 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 		}
 		want := []string{
 			"",
-			"1:call=B1:get:k", "1:fail", "1:hold", "1:kill", "1:pause",
-			"2:fail", "2:hold", "2:kill", "2:pause",
-			"1:call=B1:get:k,2:fail", "1:call=B1:get:k,2:hold", "1:call=B1:get:k,2:kill", "1:call=B1:get:k,2:pause",
-			"1:fail,2:fail", "1:fail,2:hold", "1:fail,2:kill", "1:fail,2:pause",
-			"1:hold,2:fail", "1:hold,2:hold", "1:hold,2:kill", "1:hold,2:pause", "1:hold,2:land=A1:get:k",
-			"1:kill,2:fail", "1:kill,2:hold", "1:kill,2:kill", "1:kill,2:pause",
-			"1:pause,2:fail", "1:pause,2:hold", "1:pause,2:kill", "1:pause,2:pause", "1:pause,2:resume=A1",
+			"1:call=B1:get:k", "1:fail", "1:hold", "1:drop", "1:kill", "1:pause",
+			"2:fail", "2:hold", "2:drop", "2:kill", "2:pause",
+			"1:call=B1:get:k,2:fail", "1:call=B1:get:k,2:hold", "1:call=B1:get:k,2:drop", "1:call=B1:get:k,2:kill", "1:call=B1:get:k,2:pause",
+			"1:fail,2:fail", "1:fail,2:hold", "1:fail,2:drop", "1:fail,2:kill", "1:fail,2:pause",
+			"1:hold,2:fail", "1:hold,2:hold", "1:hold,2:drop", "1:hold,2:kill", "1:hold,2:pause", "1:hold,2:land=A1:get:k",
+			"1:drop,2:fail", "1:drop,2:hold", "1:drop,2:drop", "1:drop,2:kill", "1:drop,2:pause",
+			"1:kill,2:fail", "1:kill,2:hold", "1:kill,2:drop", "1:kill,2:kill", "1:kill,2:pause",
+			"1:pause,2:fail", "1:pause,2:hold", "1:pause,2:drop", "1:pause,2:kill", "1:pause,2:pause", "1:pause,2:resume=A1",
 		}
 		slices.Sort(want)
 		if got := slices.Sorted(slices.Values(e.ran)); !slices.Equal(got, want) {
@@ -476,8 +533,8 @@ func TestTheSearchOffersEveryFaultOfAWriteAndEveryOtherPendingCall(t *testing.T)
 	if len(e.failed) > 0 {
 		t.Fatal(e.failed)
 	}
-	reads := []string{"fail", "hold", "kill", "pause"}
-	writes := []string{"fail", "hold", "kill", "lose", "pause", "strand"}
+	reads := []string{"drop", "fail", "hold", "kill", "pause"}
+	writes := []string{"drop", "fail", "hold", "kill", "lose", "pause", "strand"}
 	var want []string
 	add := func(prefix, step string, choices ...string) {
 		for _, c := range choices {
@@ -514,7 +571,7 @@ func TestTheSearchOffersEveryFaultOfAWriteAndEveryOtherPendingCall(t *testing.T)
 		}
 		add("2:"+f+",", "3", slices.Concat(reads, more)...)
 	}
-	if len(want) != 1+8+5+4+2*(7+4)+6*(5+4)+3*2+4+4*4+2 {
+	if len(want) != 1+9+6+5+2*(8+5)+7*(6+5)+3*2+5+5*5+2 {
 		t.Fatalf("the hand count is %d", len(want))
 	}
 	slices.Sort(want)
@@ -669,7 +726,7 @@ func TestARunThatDepartsFromTheRunItExtendsSaysSo(t *testing.T) {
 }
 
 func TestAScheduleReadsAsItIsWritten(t *testing.T) {
-	for _, text := range []string{"12:lose", "3:call=B1:get:t/lock,40:pause", "1:hold,2:land=A1:append:t/log/00000000000000000001#2,9:resume=A2"} {
+	for _, text := range []string{"12:lose", "3:call=B1:get:t/lock,40:pause", "1:drop,2:stall", "1:hold,2:land=A1:append:t/log/00000000000000000001#2,9:resume=A2"} {
 		s, err := parse(text)
 		if err != nil || s.String() != text {
 			t.Errorf("%q reads as %q, %v", text, s, err)

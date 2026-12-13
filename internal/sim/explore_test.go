@@ -21,9 +21,9 @@ var searches = map[string]struct {
 	opts     Options
 	scenario func(*Run)
 }{
-	"passes": {Options{Depth: 1, Steps: 4, Schedules: []int{1, 27}}, func(r *Run) { pair(r) }},
+	"passes": {Options{Depth: 1, Steps: 4, Schedules: []int{1, 31}}, func(r *Run) { pair(r) }},
 	"short":  {Options{Depth: 1, Steps: 5}, func(r *Run) { pair(r) }},
-	"few":    {Options{Depth: 1, Schedules: []int{1, 28}}, func(r *Run) { pair(r) }},
+	"few":    {Options{Depth: 1, Schedules: []int{1, 32}}, func(r *Run) { pair(r) }},
 	"deeper": {Options{Depth: 2, Schedules: []int{1, 1000}}, func(r *Run) { pair(r) }},
 	"fails": {Options{Depth: 1}, func(r *Run) {
 		if errors.Is(pair(r).errs["a"], ErrLost) {
@@ -86,7 +86,7 @@ func TestExploreFailsItsTestOnAFailingScheduleAndOnASearchThatIsTooSmall(t *test
 		passes bool
 		says   []string
 	}{
-		{"passes", nil, true, []string{"the default schedule: 4 steps, 4 of them before the heal with 26 choices", "27 schedules within 1 departures"}},
+		{"passes", nil, true, []string{"the default schedule: 4 steps, 4 of them before the heal with 30 choices", "31 schedules within 1 departures"}},
 		{"passes", []string{"KITVA_SIM_DEPTH=0", "KITVA_SIM_TWICE=1"}, true, []string{"1 schedules within 0 departures", "1 pairs of traces the same, 0 different"}},
 		{"passes", []string{"KITVA_SIM_SCHEDULE=1:lose"}, true, []string{"schedule 1:lose passed; its trace:", "A1:create:a lose ok"}},
 		{"fails", nil, false, []string{"schedule 1:lose failed", "a was lost", "KITVA_SIM_SCHEDULE='1:lose'", "A1:create:a lose ok"}},
@@ -94,15 +94,15 @@ func TestExploreFailsItsTestOnAFailingScheduleAndOnASearchThatIsTooSmall(t *test
 		{"fails", []string{"KITVA_SIM_SCHEDULE=1:lose"}, false, []string{"schedule 1:lose failed", "a was lost", "A1:create:a lose ok"}},
 		{"fails", []string{"KITVA_SIM_SCHEDULE=1:fail"}, true, []string{"schedule 1:fail passed"}},
 		{"short", nil, false, []string{"the default schedule makes 4 steps, fewer than 5"}},
-		{"few", nil, false, []string{"27 schedules within 1 departures of the default, fewer than 28"}},
+		{"few", nil, false, []string{"31 schedules within 1 departures of the default, fewer than 32"}},
 		{"deeper", nil, false, []string{"schedules within 2 departures of the default, fewer than 1000"}},
-		{"passes", []string{"KITVA_SIM_PART=2/4"}, true, []string{"part 2/4: 8 schedules within 1 departures of the default ran in"}},
-		{"passes", []string{"KITVA_SIM_PART=27/27"}, false, []string{"part 27/27: 1 schedules within 1 departures of the default, fewer than 2"}},
-		{"passes", []string{"KITVA_SIM_DEPTH=0", "KITVA_SIM_PART=27/27"}, true, []string{"part 27/27: 1 schedules within 0 departures"}},
+		{"passes", []string{"KITVA_SIM_PART=2/4"}, true, []string{"part 2/4: 9 schedules within 1 departures of the default ran in"}},
+		{"passes", []string{"KITVA_SIM_PART=31/31"}, false, []string{"part 31/31: 1 schedules within 1 departures of the default, fewer than 2"}},
+		{"passes", []string{"KITVA_SIM_DEPTH=0", "KITVA_SIM_PART=31/31"}, true, []string{"part 31/31: 1 schedules within 0 departures"}},
 		{"passes", []string{"KITVA_SIM_SCHEDULE=1:lose", "KITVA_SIM_PART=5/4"}, true, []string{"schedule 1:lose passed; its trace:"}},
-		{"few", []string{"KITVA_SIM_PART=1/2"}, false, []string{"part 1/2: 14 schedules within 1 departures of the default, fewer than 15"}},
+		{"few", []string{"KITVA_SIM_PART=1/2"}, false, []string{"part 1/2: 16 schedules within 1 departures of the default, fewer than 17"}},
 		{"fails", []string{"KITVA_SIM_PART=3/4"}, false, []string{"schedule 1:lose failed"}},
-		{"fails", []string{"KITVA_SIM_PART=1/4"}, true, []string{"part 1/4: 8 schedules"}},
+		{"fails", []string{"KITVA_SIM_PART=1/4"}, true, []string{"part 1/4: 9 schedules"}},
 		{"changes", nil, false, []string{"the run departs from the run it extends"}},
 		{"changes", []string{"KITVA_SIM_SCHEDULE=1:fail"}, false, []string{"schedule 1:fail failed", "the run departs from the run it extends"}},
 	} {
@@ -248,26 +248,28 @@ func TestTwoRunsOfAScheduleThatDifferOrFailAreReported(t *testing.T) {
 
 func TestARunIsComparedWithItsParentByEverythingBeforeItsDeparture(t *testing.T) {
 	faults := []choice{{kind: fail}, {kind: hold}}
-	trace := func(change func(first, second *Step)) []Step {
+	trace := func(change func(first, landing, second *Step)) []Step {
 		first := Step{N: 1, At: time.Millisecond, Call: "A1:get:a", Did: choice{kind: answer}, Result: "ok", Choices: faults}
+		landing := Step{Note: "stall", At: 2 * time.Millisecond, Call: "B1:get:a", Did: choice{kind: land}, Result: "ok"}
 		second := Step{N: 2, At: 2 * time.Millisecond, Call: "A1:get:b", Did: choice{kind: answer}, Result: "ok", Choices: faults}
-		change(&first, &second)
-		return []Step{first, second}
+		change(&first, &landing, &second)
+		return []Step{first, landing, second}
 	}
-	parent := &result{marks: marks(trace(func(_, _ *Step) {}))}
+	parent := &result{marks: marks(trace(func(_, _, _ *Step) {}))}
 	for _, c := range []struct {
 		name    string
 		departs bool
-		change  func(first, second *Step)
+		change  func(first, landing, second *Step)
 	}{
-		{"nothing", false, func(_, _ *Step) {}},
-		{"the departure itself", false, func(_, second *Step) { second.Did = choice{kind: fail}; second.Result = "" }},
-		{"a result", true, func(first, _ *Step) { first.Result = "not found" }},
-		{"a choice made", true, func(first, _ *Step) { first.Did = choice{kind: fail} }},
-		{"an earlier time", true, func(first, _ *Step) { first.At++ }},
-		{"the departure's time", true, func(_, second *Step) { second.At++ }},
-		{"the departure's call", true, func(_, second *Step) { second.Call = "A1:get:c" }},
-		{"the departure's choices", true, func(_, second *Step) { second.Choices = faults[:1] }},
+		{"nothing", false, func(_, _, _ *Step) {}},
+		{"the departure itself", false, func(_, _, second *Step) { second.Did = choice{kind: fail}; second.Result = "" }},
+		{"a result", true, func(first, _, _ *Step) { first.Result = "not found" }},
+		{"a choice made", true, func(first, _, _ *Step) { first.Did = choice{kind: fail} }},
+		{"a stall's landing", true, func(_, landing, _ *Step) { landing.Result = "not found" }},
+		{"an earlier time", true, func(first, _, _ *Step) { first.At++ }},
+		{"the departure's time", true, func(_, _, second *Step) { second.At++ }},
+		{"the departure's call", true, func(_, _, second *Step) { second.Call = "A1:get:c" }},
+		{"the departure's choices", true, func(_, _, second *Step) { second.Choices = faults[:1] }},
 	} {
 		res := &result{s: mustParse(t, "2:fail"), marks: marks(trace(c.change))}
 		if d := res.departsFrom(parent); (d != "") != c.departs {

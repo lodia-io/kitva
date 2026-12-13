@@ -1,6 +1,6 @@
 # A lock replaced under its tag decides who tries to write and carries the floor that bounds every trim
 
-Decided 2026-12-07, changed 2026-12-11.
+Decided 2026-12-07, changed 2026-12-13.
 Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
@@ -50,6 +50,13 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Anything else, a 409 on S3 among it ([conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)), is not known, and is sent again and then settled by reading.
   An answer with an empty tag, from a write or from a read of the lock, is not known as well: the renewals chain on the tag, and some stores take an empty one as no condition at all.
   `Acquire` counts an empty tag from its own read as a read that failed, and no replace of the lock is ever sent under an empty tag.
+- **No call waits for its answer for good.**
+  Each call the ledger makes has a deadline, 2 s and a second for each MiB it sends, and one that it cuts is not known, as above, and is sent again with twice as long, since the link may be too slow for the first.
+  An append, the read that settles one, a standby's read of the lock and a take stop growing at four times the first, so that a small one lands soon after the journal answers again; every other call stops at a minute, but for those of [a checkpoint and a collection](checkpoints-and-branches.md).
+  Reads of the log are in flight 16 at a time, and one that was cut is sent again only once every earlier one of its window is in: those cut together, since they share a slow link, would all be cut again, while alone the largest segment, 24 MiB, passes in a minute at 3.4 Mbit/s.
+  A renewal has half the lock's validity; a release has 5 s and is sent once; each call of `kitva fork` has half a minute and is sent once; the probe keeps its four sends.
+  A longer deadline belongs to the one call that was cut, and whether it was is read from the call's own context, never from the error, which every journal words its own way; a call that fails otherwise keeps its deadline.
+  The directory journal looks at no context, so a disk that hangs still holds its call.
 - **The probe** runs at every start, before Kitva trusts the journal, on objects and a log of its own under `<prefix>probe/<id>/` ([journals](journals.md) lists its requests).
   It proves the conditions the lock and the log lean on: a create and an append are refused when their key or index exists, a replace is refused under an old tag, under `"0"` and for a missing key, a tag changes with the bytes and is never empty, and what was written is read back.
   A call whose answer is not known is sent again, four sends at most, and a refusal where success was due is settled by reading, since it may be the probe's own write whose answer was lost.
@@ -66,6 +73,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - **A renewal's validity counts from its first send**, since a waiting instance may have seen its tag from then; counting from a retry that a read settled would let the old holder answer reads past the moment the new one takes the lock.
 - **One renewal is one request**: 30 a minute at the defaults, where a renewal that reads and then writes is twice that.
   The floor adds nothing to that, and nothing to a write or to a standby's poll: a collection waits for the next renewal instead, unless the lock carries its floor already.
+- **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
+  Without a deadline one such request held a start, a writer or its collections for good.
 
 ## Rejected
 
@@ -90,8 +99,9 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 
 ## Code
 
-- `internal/ledger/lock.go` — the lock, `Acquire`, `renewOnce`, `Release`; `internal/ledger/log.go` — `Load`, `Begin`; `internal/ledger/ledger.go` — `Canceled`, and `internal/ledger/canceled_test.go` — `TestOnlyACancellationAfterTheEndOfCtxIsWhatTheEndMadeOfACall`; `internal/ledger/probe.go` — the probe; `proto/kitva/v1/kitva.proto` — `Lock`.
+- `internal/ledger/lock.go` — the lock, `Acquire`, `renewOnce`, `Release`; `internal/ledger/log.go` — `Load`, `Begin`; `internal/ledger/ledger.go` — `within`, a call under its deadline, `retry`, and `Canceled`, with `internal/ledger/canceled_test.go` — `TestOnlyACancellationAfterTheEndOfCtxIsWhatTheEndMadeOfACall`; `internal/ledger/probe.go` — the probe; `proto/kitva/v1/kitva.proto` — `Lock`.
 - `internal/ledger/lock_test.go`, `internal/ledger/log_test.go` — the floor through every write of the lock, a renewal whose answer is lost, the validity, `Begin`'s confirmation, the readers' restart and an empty tag from a take, a renewal, a standby's read and the read that settles a renewal, each in a `testing/synctest` bubble.
+- `internal/ledger/deadline_test.go` — the deadline of each call, what it gets after a cut, and that a stop in order is none.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
 - `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWrites`, which fails on a renewal that writes the same bytes since `internal/journals/mem/mem.go` tags objects by digest as S3 does, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.

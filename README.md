@@ -44,9 +44,9 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 56,952 of them, in 16 s on a Mac with 16 cores and 63 s at two of them: a departure delays, fails or reorders a journal call, loses its answer, answers an error while the call is still in flight, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 81,015 of them, in 54 s at four cores of a Mac and 104 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 9.2 million schedules, about an hour on all 16 cores, and peaks at about 19 GB of memory, most of it 1.5 KB a schedule that Go's runtime never frees ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 15 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
 `KITVA_SIM_PART=2/12` runs the second of twelve parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):

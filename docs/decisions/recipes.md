@@ -45,7 +45,7 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
 - **vCluster syncs the pods of the virtual cluster into the host namespace it is installed in and keeps their labels** (`pkg/util/translate/single_namespace.go` at v0.38.0), and a Service selects the pods of its own namespace only.
   With Kitva's Services in `tenant-a`, a tenant's pod labelled `app: bucket` would join the bucket's Service and see the log; in a namespace of their own no synced pod can.
   This was read from the sources and not run.
-- **A stop in order takes Kitva up to 7 s**: up to 2 s for its streams to end and up to 5 s to release the lock (`internal/server/node.go`).
+- **A stop in order takes Kitva up to 7 s**: up to 2 s for its streams to end and up to 5 s to release the lock (`internal/server/node.go`, `internal/ledger/lock.go`).
   Docker Desktop 29.1.3 on a Mac gave a container 1 s, killed Kitva before the release, and the next start waited the lock out; a pod's grace period is 30 s by default.
 - **What a quiet cluster writes** (Kubernetes v1.37.4): the lease endpoint reconciler keeps `/masterleases/` under `apiServerIPInfo`, the peer reconciler keeps `/peerserverleases/` under `apiServerPeerIPInfo` behind a gate that is on since 1.36, each every 10 s with an etcd lease, and both are routed by the overrides like any resource (`pkg/controlplane/instance.go`, `pkg/controlplane/apiserver/peer.go`).
   k3s keeps the lease reconciler; vCluster passes `--endpoint-reconciler-type=none`.

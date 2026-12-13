@@ -11,8 +11,10 @@ What the simulation runs, its bound and its checks are in [docs/decisions/provin
 
 - The scheduler lets calls through in the fixed order (process slot, instance, operation, key, then arrival within the process), never in the order they arrive, so a schedule runs the same twice; `KITVA_SIM_TWICE=1` checks it.
 - Every call of a process goes through its gate but the probe's own, under `<prefix>probe/`; a call the scenario makes around the gate is a step no schedule can depart at.
+- A call that comes to the gate with no deadline on its context fails the run, the probe's own too, and the ledger's tests fail the same way in their `wire`, so a new call of the journal gets a deadline before it can pass either.
 - A client or a reader of the scenario reaches a server only while its node's gRPC server is up, `n.serving`, as a client of Kitva does; the readers ask nothing else first, so the server alone decides whether its lock still lets it answer.
 - Timers due at one instant fire in a random order in a bubble: what the scenario does to a process otherwise than through a journal call, a stop or the end of the workload or of the run, comes at an instant no other timer falls on, as `simApart` and `simHealPace` make it; after a change to the scenario's timers `KITVA_SIM_TWICE=1 KITVA_SIM_DEPTH=2 KITVA_SIM_ALL=1` shows no pair differing.
+  Calls sent at one instant with one deadline are cut at one instant too, so what Kitva does next for two of them has an order of its own; a stall ends on an instant that no timer falls on, some nanoseconds past the scenario's time for it.
 - What must hold while a process serves is checked at every turn of the scheduler through `Run.Observe`, and no hook for it goes into production code.
 - The bound after the heal counts from `Run.Heal` and covers what is in flight then, and the hand over's counts from the stop; a check of what the heal left runs right after the first write that follows it, since later checkpoints and collections hide it, and again at the end.
 - The default schedule's shape is checked at the heal, before the hand over adds a stop in order and a takeover of its own.

@@ -1,10 +1,9 @@
 A take at the read that found the floor above
 Fails: ./internal/ledger TestAStandbyWhoseNextIndexWasCollectedRestores
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
-index ceaa800..eb9ddba 100644
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -81,7 +81,8 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
+@@ -92,7 +92,8 @@
  		if behind {
  			l.again = true
  			l.Log.InfoContext(ctx, "the lock's floor is past where this node read from; it restores before it takes the lock", "floor", held.Floor)
@@ -13,4 +12,4 @@ index ceaa800..eb9ddba 100644
 +		if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
  			sent := time.Now()
  			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
- 			newTag, err := l.writeLock(ctx, mine, tag)
+ 			var newTag string

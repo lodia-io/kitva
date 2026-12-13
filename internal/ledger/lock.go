@@ -43,30 +43,41 @@ var errEmptyTag = errors.New("ledger: the journal answered with an empty tag")
 // terms, and the floor and how far collections finished from the lock it replaces. While it waits it calls waiting,
 // which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
 // started reading since the last read that succeeded makes the next Load restore, and takes nothing; a read that
-// answers an empty tag is one that failed.
+// answers an empty tag is one that failed. A read and a take that were cut are sent again with twice as long, four
+// times the first limit at most.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var seen, waitingFor string
 	var since time.Time
+	reading, writing := l.Deadline, l.Deadline
 	for {
-		data, tag, err := l.Journal.Get(ctx, l.Prefix+"lock")
+		var data []byte
+		var tag string
+		cut, err := within(ctx, reading, func(ctx context.Context) (err error) {
+			data, tag, err = l.Journal.Get(ctx, l.Prefix+"lock")
+			return err
+		})
 		if err == nil && tag == "" {
 			err = errEmptyTag
 		}
 		held := &kitvapb.Lock{}
 		switch {
 		case errors.Is(err, journal.ErrNotFound):
-			tag = ""
+			tag, reading = "", l.Deadline
 		case err != nil:
 			if !Canceled(ctx, err) {
 				l.Log.WarnContext(ctx, "the lock cannot be read", "err", err)
 			}
 			tag = "?"
+			if cut {
+				reading = min(2*reading, 4*l.Deadline)
+			}
 		default:
+			reading = l.Deadline
 			if err := protojson.Unmarshal(data, held); err != nil {
 				return fmt.Errorf("ledger: lock: %w", err)
 			}
 			if tag != seen {
-				seen, since = tag, time.Now()
+				seen, since, writing = tag, time.Now(), l.Deadline
 				if !held.Released && held.Holder != waitingFor {
 					waitingFor = held.Holder
 					l.Log.InfoContext(ctx, "the lock is held; standing by", "holder", held.Holder, "term", held.Term)
@@ -84,7 +95,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		} else if tag == "" || tag != "?" && (held.Released || time.Since(since) >= time.Duration(held.TtlMs)*time.Millisecond) {
 			sent := time.Now()
 			mine := &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
-			newTag, err := l.writeLock(ctx, mine, tag)
+			var newTag string
+			cut, err := within(ctx, writing, func(ctx context.Context) (err error) {
+				newTag, err = l.writeLock(ctx, mine, tag)
+				return err
+			})
 			if err == nil && newTag == "" {
 				err = errEmptyTag
 			}
@@ -99,6 +114,9 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.term.Store(mine.Term)
 				l.Log.InfoContext(ctx, "the lock is taken", "term", mine.Term, "after", held.Holder, "released", held.Released)
 				return nil
+			}
+			if cut {
+				writing = min(2*writing, 4*l.Deadline)
 			}
 			if !errors.Is(err, journal.ErrRefused) && !Canceled(ctx, err) {
 				l.Log.WarnContext(ctx, "the lock cannot be written", "err", err)
@@ -213,7 +231,8 @@ func (l *Ledger) Abandon() {
 	}
 }
 
-// Release stops the renewal and marks the lock released, so that the next writer need not wait.
+// Release stops the renewal and marks the lock released, so that the next writer need not wait. It gives the write
+// 5 s at the default Deadline and sends it once.
 func (l *Ledger) Release(ctx context.Context) {
 	if l.stop == nil {
 		return
@@ -232,6 +251,8 @@ func (l *Ledger) Release(ctx context.Context) {
 	l.mu.Unlock()
 	last.Released = true
 	last.Seq++
+	ctx, cancel := context.WithTimeout(ctx, 5*l.Deadline/2)
+	defer cancel()
 	if _, err := l.writeLock(ctx, last, tag); err != nil {
 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
 		return
