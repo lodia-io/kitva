@@ -116,7 +116,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   The holder's read of its lock has twice as long as the last one answered or cut took, 2 s at least and 8 s at most, since the next is sent before it ends.
   Its write of the lock has five sixths of the validity, as long as it could make the lock valid, and a release 5 s in all.
   A call of `kitva fork` has half a minute and is sent once, and one of the probe is sent four times at most.
-  The directory journal looks at no context, so a disk that hangs still holds its call.
+  The directory journal looks at no context, so a disk that hangs still holds its call, and a stop waits for an append that it holds before it ends its clients' streams.
 - **The probe** runs at every start, before Kitva trusts the journal, on objects and a log of its own under `<prefix>probe/<id>/` ([journals](journals.md) lists its requests).
   It proves the conditions the lock and the log lean on: a create and an append are refused when their key or index exists, a replace is refused under an old tag, under `"0"` and for a missing key, a tag changes with the bytes and is never empty, and what was written is read back.
   A call whose answer is not known is sent again, four sends at most, and a refusal where success was due is settled by reading, since it may be the probe's own write whose answer was lost.
@@ -166,8 +166,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   A Kitva that starts after the kill challenges at once, and takes the lock after 6 s, 8.5 s where the lock is awaited.
   One that asked the writer takes it 6 to 7 s after the kill, 7.5 s at most where the host hangs.
   One that could not ask takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
-  Where the writer had just begun, where a question had got no answer shortly before the kill, or where a last write of the lock lands as the writer dies, the next challenge may be 8 s away, and the lock is taken 15 s after the kill at most.
-  Where the first question after the next challenge had got no answer either, as after a network that failed for two seconds, the one after that may be 14 s away, and the lock is taken 20 s after the kill at most.
+  Where the writer had just begun, a question had got no answer shortly before the kill, or a last write of the lock landed as the writer died, the next challenge may be 14 s away, and the lock is taken about 20 s after the kill at most.
   The longer no question had got an answer, the closer this comes to the 38 s above.
 - **An instance that is answered learns that it lost the journal only once the log grows** or the writer falls silent, since it sends the journal nothing before.
 - **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer.
