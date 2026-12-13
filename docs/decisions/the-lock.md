@@ -27,8 +27,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - **A challenge** is the lock as it stands with the instance's id in `challenger`, written under its tag.
   An instance challenges a holder and a term that it has not challenged before at once, and then once every five validities, 30 s at the defaults; `ledger.Config.Challenge` sets that, and no flag does.
   It never challenges a lock that carries a challenge, and watches another instance's as its own.
-  A challenge counts once a read of the lock has shown it, or a higher `seq` in the same term; until then it is sent again at the next poll.
-  The watch reads the lock every twelfth of the validity, half a second at the defaults, at most one `-lock-renew` apart, and for the last time when the validity is full.
+  A challenge counts once a read of the lock has shown it, or a higher `seq` in the same term; until then it is sent again, at once where its deadline cut it or the store refused it, and one `-lock-renew` later where it failed otherwise.
+  The watch reads the lock every twelfth of the validity, half a second at the defaults, at most half a `-lock-renew` apart, and for the last time when the validity is full.
   It counts from the answer of the read that showed the challenged version; a version that changed starts it anew, and the time between two answered reads counts for one `-lock-renew` at most.
   Between its challenges an instance reads the lock and the log's next index every `-lock-renew`.
 - **An instance that was just started lets one that has waited go first.**

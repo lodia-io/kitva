@@ -98,9 +98,10 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // lock finds a take whose answer did not come, and settles it, once a challenge on it is answered. While it waits it calls
 // waiting, which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
 // started reading since the last read that succeeded makes the next Load restore, and takes nothing. A read and a write
-// that were cut are sent again at once with twice as long, four times the first limit at most; what failed otherwise waits.
+// that were cut are sent again at once with twice as long, four times the first limit at most. What failed otherwise waits
+// for a poll, and a challenge for a Renew.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
-	step := min(l.TTL/12, l.Renew)
+	step := min(l.TTL/12, l.Renew/2)
 	reading, writing := l.Deadline, l.Deadline
 	var seen, waitingFor string
 	var watched time.Duration
@@ -196,7 +197,9 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				writing = min(2*writing, 4*l.Deadline)
 				continue
 			}
-			poll = step
+			if next.Holder == l.id {
+				poll = step
+			}
 		}
 		waiting()
 		select {

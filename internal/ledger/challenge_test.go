@@ -59,7 +59,8 @@ func TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity(t *testi
 		every, took  time.Duration
 	}{
 		{"at the defaults", 2 * time.Second, 0, 500 * time.Millisecond, 6 * time.Second},
-		{"with a period of 100ms", 100 * time.Millisecond, 0, 100 * time.Millisecond, 6 * time.Second},
+		{"with a period of 100ms", 100 * time.Millisecond, 0, 50 * time.Millisecond, 6 * time.Second},
+		{"with a period of 100ms and reads that take 100ms", 100 * time.Millisecond, 100 * time.Millisecond, 150 * time.Millisecond, 9 * time.Second},
 		{"with reads that take 70ms", 2 * time.Second, 70 * time.Millisecond, 570 * time.Millisecond, 6070 * time.Millisecond},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,7 +248,7 @@ func TestAStandbyChallengesAHolderOrATermNewToItAtOnce(t *testing.T) {
 }
 
 func TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince(t *testing.T) {
-	const poll, period = 50 * time.Millisecond, 3 * time.Second
+	const renew, period = 100 * time.Millisecond, 3 * time.Second
 	for _, c := range []struct {
 		name string
 		plan func(h *harness, sw *wire)
@@ -258,7 +259,7 @@ func TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince(t *testi
 		{"it fails", func(_ *harness, sw *wire) {
 			sw.on("replace", "t/lock", fail)
 			sw.on("replace", "t/lock", fail)
-		}, []time.Duration{0, poll, 2 * poll, 2*poll + period}},
+		}, []time.Duration{0, renew, 2 * renew, 2*renew + period}},
 		{"it is cut", func(_ *harness, sw *wire) { sw.on("replace", "t/lock", hold) }, []time.Duration{0, 2 * time.Second, 2*time.Second + period}},
 		{"the holder writes the lock before it lands", func(h *harness, sw *wire) {
 			sw.on("replace", "t/lock", fail, answering(journal.ErrRefused), meanwhile(func() {
