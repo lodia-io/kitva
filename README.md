@@ -104,8 +104,9 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
-`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer and its lock is valid) and `POST /checkpoint`, in plain HTTP.
+`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck) and `POST /checkpoint`, in plain HTTP.
 The writer renews its lock every `-lock-renew`, 2 s by default, and once the last renewal is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one lands; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
+A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:

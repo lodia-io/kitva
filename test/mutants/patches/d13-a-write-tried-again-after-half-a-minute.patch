@@ -3,9 +3,9 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -224,7 +224,11 @@
- 	k := key(l.Prefix, "log", n)
- 	first := l.Deadline + sending(len(data))
+@@ -240,7 +240,11 @@
+ 	l.stuckFrom(time.Now().Add(first + l.TTL))
+ 	defer l.stuckFrom(time.Time{})
  	writing, reading := first, first
 -	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
 +	start := 20 * time.Millisecond

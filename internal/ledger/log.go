@@ -212,6 +212,20 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 
 var errTaken = errors.New("ledger: the index is taken")
 
+// Stuck says whether an append in flight has not landed for a whole validity past its first deadline. The renewals go
+// on meanwhile, and the append that lands ends it.
+func (l *Ledger) Stuck() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.stuckAt.IsZero() && !time.Now().Before(l.stuckAt)
+}
+
+func (l *Ledger) stuckFrom(at time.Time) {
+	l.mu.Lock()
+	l.stuckAt = at
+	l.mu.Unlock()
+}
+
 // Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
 // segment is there instead, and this ledger must not be used again. An append that was cut, and a read that was as it
 // settled whose segment is there, are sent again with twice as long, four times the first limit at most.
@@ -223,6 +237,8 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	n := l.loaded.Load() + 1
 	k := key(l.Prefix, "log", n)
 	first := l.Deadline + sending(len(data))
+	l.stuckFrom(time.Now().Add(first + l.TTL))
+	defer l.stuckFrom(time.Time{})
 	writing, reading := first, first
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
 		cut, err := within(ctx, writing, func(ctx context.Context) error { return l.Journal.Append(ctx, l.Prefix, n, data) })

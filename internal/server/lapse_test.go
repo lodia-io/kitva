@@ -292,3 +292,49 @@ func TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestAStuckWriterTakesNoNewWriteUntilItsAppendLands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := startQuietNode(t, mem.New())
+		a.waitServing(t)
+		fill(t, a)
+		land := a.hold("append")
+		defer land()
+		first := make(chan error, 1)
+		go func() { first <- a.put(t.Context(), "/first", "v") }()
+		time.Sleep(2*time.Second + testTTL - time.Nanosecond)
+		if !a.Serving() {
+			t.Error("the node says it does not serve before it is stuck")
+		}
+		time.Sleep(time.Nanosecond)
+		if a.Serving() {
+			t.Error("a stuck node says it serves")
+		}
+		for _, r := range writesOf() {
+			answer := make(chan error, 1)
+			go func() { answer <- r.send(t.Context(), a) }()
+			synctest.Wait()
+			select {
+			case err := <-answer:
+				if !noLeader(err) {
+					t.Errorf("%s was answered %v", r.name, err)
+				}
+			default:
+				t.Errorf("%s waits behind the append", r.name)
+			}
+		}
+		if err := reads()[0].send(t.Context(), a); err != nil {
+			t.Errorf("a range under a valid lock was refused: %v", err)
+		}
+		land()
+		if err := <-first; err != nil {
+			t.Errorf("the write in flight was answered %v", err)
+		}
+		if !a.Serving() {
+			t.Error("the node does not serve once its append landed")
+		}
+		if err := a.put(t.Context(), "/k", "v2"); err != nil {
+			t.Errorf("a put after it was refused: %v", err)
+		}
+	})
+}

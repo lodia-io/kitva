@@ -36,6 +36,10 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   What goes through the log's batches is a write only if its batch appends something: a batch that appended nothing, of transactions that only read, compares that failed and requests that the state refused, is answered only if the lock is valid once it was evaluated, and refused with "no leader" otherwise, its errors too.
   A renewal whose answer is not known is sent again with the same bytes under the same tag until it settles, and a floor asked for meanwhile waits for the next one.
   A refusal is settled by reading the lock: the renewal's own bytes mean the answer was lost and the lock is as read, anything else means it stops.
+- **A stuck writer says so.**
+  A writer is stuck once its append has not landed a whole validity after the append's first deadline, 8 s after the send for a small one at the defaults, and until it lands.
+  It refuses new writes with "no leader" then, and `/readyz` fails, instead of letting each write wait behind the append.
+  Its renewals go on, and it answers reads while its lock is valid, so a writer whose appends alone fail keeps the lock.
 - **No clock is shared.**
   The holder counts from the moment it first sent a renewal, a waiting instance from the moment it first saw that renewal's tag, which is later; each uses its own monotonic clock, and no time is written into the lock.
 - **The fence on every write is the append of the next segment at the next index, which succeeds only if the index is absent** ([the log](the-log-and-the-revision.md)), and the lock fences what the log cannot: a collection trims only up to a floor the lock carries, a new term serves only once the lock confirms it, and every reader trusts the lock's floor.
@@ -79,6 +83,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
   Without a deadline one such request held a start, a writer or its collections for good.
 - **A read is checked after its batch was evaluated** and not only when it comes in: a lapsed lock lets writes in, so a transaction that only reads comes in with them, and its answer would be of a state that the next writer has replaced.
+- **A writer is not stuck before a whole validity has passed**: a stall of 5 s that begins as a small append is sent never makes it one, since the third send of the append goes out about 6 s after the first.
 
 ## Rejected
 
@@ -97,9 +102,9 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   A pause of the whole machine breaks them, since Go's monotonic clock does not count it: suspend, hibernation, a QEMU/KVM stop of a guest that keeps time on kvm-clock, a CRIU restore; the reader can then serve past its window by the length of the pause.
 - **`kube-apiserver` outlives a Kitva that was replaced**: it answers reads from its cache and renews a kubelet's Lease in its own scratch.
   Kitva refuses and exits; whatever runs both must stop `kube-apiserver` with it.
-- **A journal that stalls takes Kitva's reads with it**, since the renewal waits behind the same journal as a checkpoint or a collection of old objects: a renewal that misses its window leaves Kitva refusing reads with "no leader" until the next one lands, while its writes wait for their append.
+- **A journal that stalls takes Kitva's reads with it**, since the renewal waits behind the same journal as a checkpoint or a collection of old objects: a renewal that misses its window leaves Kitva refusing reads with "no leader" until the next one lands, and its writes waiting for their append until it is stuck.
   Not solved.
-- **An instance that loses the journal stays up and refuses reads**, and resumes if the journal returns before anyone took the lock.
+- **An instance that loses the journal stays up and refuses reads, and new writes once it is stuck**, and resumes if the journal returns before anyone took the lock.
 
 ## Code
 
@@ -108,5 +113,5 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - `internal/ledger/deadline_test.go` — the deadline of each call, what it gets after a cut, and that a stop in order is none.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
 - `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWrites`, which fails on a renewal that writes the same bytes since `internal/journals/mem/mem.go` tags objects by digest as S3 does, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
-- `internal/server/lapse_test.go` — `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing`, `TestABatchThatAppendsIsAnsweredWholeWhateverTheLockSays`, `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`.
+- `internal/server/lapse_test.go` — `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing`, `TestABatchThatAppendsIsAnsweredWholeWhateverTheLockSays`, `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`, `TestAStuckWriterTakesNoNewWriteUntilItsAppendLands`; `internal/ledger/stuck_test.go` — when a writer is stuck, for a small append and a large one, and that a stall of 5 s is too short for it.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.

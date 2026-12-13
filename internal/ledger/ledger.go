@@ -100,6 +100,9 @@ type Ledger struct {
 	next    *collection
 	running bool
 
+	// stuckAt is when the append in flight makes the writer stuck, zero while none is.
+	stuckAt time.Time
+
 	// cuts is how many writes of checkpoints were cut since the last that landed, which Checkpoint alone counts.
 	cuts int
 

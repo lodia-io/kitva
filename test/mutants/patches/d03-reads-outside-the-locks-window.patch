@@ -12,4 +12,4 @@ diff --git a/internal/server/server.go b/internal/server/server.go
 +	return nil
  }
  
- // Leads says whether this server may answer requests now.
+ // writable refuses a write this server would not land: it has been replaced or has stopped, or it is stuck behind an

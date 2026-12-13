@@ -199,13 +199,25 @@ func (s *Server) serving() error {
 	return s.lapsed()
 }
 
-// Leads says whether this server may answer requests now.
-func (s *Server) Leads() bool { return s.serving() == nil }
-
-// propose has eval evaluated in a batch and returns once the batch may be answered. It asks nothing of the lock: a write
-// is fenced by its append, and commit asks for what appends nothing.
-func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
+// writable refuses a write this server would not land: it has been replaced or has stopped, or it is stuck behind an
+// append. It asks nothing of the lock, since a write is fenced by its append.
+func (s *Server) writable() error {
 	if err := s.ended(); err != nil {
+		return err
+	}
+	if s.Ledger != nil && s.Ledger.Stuck() {
+		return rpctypes.ErrGRPCNoLeader
+	}
+	return nil
+}
+
+// Leads says whether this server answers reads and takes writes now.
+func (s *Server) Leads() bool { return s.writable() == nil && s.lapsed() == nil }
+
+// propose has eval evaluated in a batch and returns once the batch may be answered; commit asks the lock for a batch
+// that appends nothing.
+func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
+	if err := s.writable(); err != nil {
 		return err
 	}
 	p := &proposal{size: size, eval: eval, done: make(chan struct{})}
