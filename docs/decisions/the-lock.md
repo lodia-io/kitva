@@ -166,13 +166,13 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   A Kitva that starts after the kill challenges at once, and takes the lock after 6 s, 8.5 s where the lock is awaited.
   One that asked the writer takes it 6 to 7 s after the kill, 7.5 s at most where the host hangs.
   One that could not ask takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
-  Where the writer had just begun, or the network had failed for a second shortly before the kill, the next challenge may be 8 s away, and the lock is taken 15 s after the kill at most.
-  Where the network had failed for two seconds the next one may be 14 s away, and the lock is taken 20 s after the kill at most.
-  The longer it had failed, the closer this comes to the 38 s above.
+  Where the writer had just begun, where a question had got no answer shortly before the kill, or where a last write of the lock lands as the writer dies, the next challenge may be 8 s away, and the lock is taken 15 s after the kill at most.
+  Where the first question after the next challenge had got no answer either, as after a network that failed for two seconds, the one after that may be 14 s away, and the lock is taken 20 s after the kill at most.
+  The longer no question had got an answer, the closer this comes to the 38 s above.
 - **An instance that is answered learns that it lost the journal only once the log grows** or the writer falls silent, since it sends the journal nothing before.
 - **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer.
   Where one question in ten is lost at random, at the defaults, that is 1,000 writes an hour, and for over a third of the time nobody is asked.
-  A living writer that answers no question for a minute is challenged five times in it, which is ten writes.
+  A living writer that answers no question for a minute is challenged four times in it and once after, which is ten writes.
 - **`/alive` asks nobody who they are**, like the rest of the admin port, and its answer is not signed.
   Whoever can answer at the address of a dead writer keeps an instance waiting, and can take no lock and change no data.
 - **The lock's validity rests on rule 9 of [the journals' contract](journals.md)**: once a read returned a new lock, no later read returns the old one, also while the answer of the write that made it is still to come.

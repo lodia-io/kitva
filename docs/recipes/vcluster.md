@@ -212,7 +212,7 @@ One answer of the writer that comes later than half a second, as on a busy node,
 
 On Docker Desktop on an arm64 Mac, with kind v0.33.0, on 2026-12-13, the check ran twice.
 After a stop in order the first write came 3.5 s and 3.7 s after the delete was sent, and the pod was gone after 3.2 s and 2.5 s.
-After a kill the standby took the lock 7.2 s and 6.6 s later, and the first write came after 8.2 s both times.
+The standby took the lock 7.2 s and 6.6 s after the check had sent the command that kills the writer, which takes a part of that itself, and the first write came 8.2 s after the kill both times.
 In 180 s at rest, and the few seconds between the counts, the writer sent 92 `get` each time, and one `replace` the first time; the standby sent nothing.
 At S3 Standard's price in eu-central-1 on 2026-12-06, $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), that costs about $0.56 a month of 30 days for the writer and nothing for the standby.
 A standby that cannot ask the writer costs about $1.80 a month at rest, and the answers to it $0.46 more for the writer.
