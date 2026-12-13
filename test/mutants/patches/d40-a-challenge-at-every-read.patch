@@ -1,15 +1,15 @@
 A challenge at every read: a node that waits challenges the holder each time it reads the lock
-Fails: ./internal/ledger TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities
+Fails: ./internal/ledger TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited TestAStandbyChallengesAHolderOrATermNewToItAtOnce TestAStandbyChallengesAtItsStartThenAfterOneTwoAndFourValiditiesAndThenEveryFive
 Fails: ./internal/server TestASecondNodeBesideALivingOneNeverWritesTheLog
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -178,7 +178,7 @@
+@@ -181,7 +181,7 @@
  		case held.Challenger != "":
  			voice.silent = false
  			poll = min(step, watch-watched)
--		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
+-		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again:
 +		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= 0:
  			next = proto.Clone(held).(*kitvapb.Lock)
  			next.Challenger = l.id
- 			asked, challenged = held, time.Now()
+ 			if !same || voice.heard {

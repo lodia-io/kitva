@@ -1,0 +1,14 @@
+The wait for the next challenge starts at its longest: a holder that answered a challenge and no question is challenged again only five validities later
+Fails: ./internal/ledger TestADeathSoonAfterAMissIsSeenAtTheNextOfTheChallengesThatComeSoonAfterIt TestAHolderNewToAStandbyOrHeardByItStartsTheWaitForTheNextChallengeOver TestAStandbyChallengesAtItsStartThenAfterOneTwoAndFourValiditiesAndThenEveryFive
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -185,7 +185,7 @@
+ 			next = proto.Clone(held).(*kitvapb.Lock)
+ 			next.Challenger = l.id
+ 			if !same || voice.heard {
+-				again = min(l.TTL, l.Challenge)
++				again = l.Challenge
+ 			} else if replied {
+ 				again = min(2*again, l.Challenge)
+ 			}

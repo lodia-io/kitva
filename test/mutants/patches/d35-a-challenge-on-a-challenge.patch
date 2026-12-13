@@ -4,7 +4,7 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -175,7 +175,7 @@
+@@ -178,7 +178,7 @@
  			return nil
  		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
  			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
@@ -12,4 +12,4 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 +		case held.Challenger == l.id:
  			voice.silent = false
  			poll = min(step, watch-watched)
- 		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
+ 		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again:

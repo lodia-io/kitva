@@ -3,12 +3,12 @@ Fails: ./internal/ledger TestAStandbyIsQuietOnlyOnceItsChallengeMadeTheLockAwait
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -178,7 +178,7 @@
+@@ -181,7 +181,7 @@
  		case held.Challenger != "":
  			voice.silent = false
  			poll = min(step, watch-watched)
--		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
-+		case (l.Ask == nil || held.Address == "" || voice.silent) && (!replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge):
+-		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again:
++		case (l.Ask == nil || held.Address == "" || voice.silent) && (!replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again):
  			next = proto.Clone(held).(*kitvapb.Lock)
  			next.Challenger = l.id
- 			asked, challenged = held, time.Now()
+ 			if !same || voice.heard {

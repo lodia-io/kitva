@@ -3,15 +3,15 @@ Fails: ./internal/ledger TestAChallengeWhoseAnswerIsLostHasTheHolderAskedAgainOn
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -182,7 +182,6 @@
- 			next = proto.Clone(held).(*kitvapb.Lock)
- 			next.Challenger = l.id
+@@ -190,7 +190,6 @@
+ 				again = min(2*again, l.Challenge)
+ 			}
  			asked, challenged = held, time.Now()
 -			voice.heard, voice.silent = false, false
  		case l.Ask != nil && held.Address != "" && !voice.silent:
  			if !l.listen(ctx, held, &voice) {
  				if ctx.Err() != nil {
-@@ -207,7 +206,10 @@
+@@ -215,7 +214,10 @@
  				l.hold(next, newTag, sent)
  				l.Log.InfoContext(ctx, "the lock is taken", "term", next.Term, "after", held.Holder, "released", held.Released)
  				return nil

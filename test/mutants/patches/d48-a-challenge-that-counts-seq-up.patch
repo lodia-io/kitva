@@ -4,11 +4,11 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -181,6 +181,7 @@
- 		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
+@@ -184,6 +184,7 @@
+ 		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again:
  			next = proto.Clone(held).(*kitvapb.Lock)
  			next.Challenger = l.id
 +			next.Seq++
- 			asked, challenged = held, time.Now()
- 			voice.heard, voice.silent = false, false
- 		case l.Ask != nil && held.Address != "" && !voice.silent:
+ 			if !same || voice.heard {
+ 				again = min(l.TTL, l.Challenge)
+ 			} else if replied {

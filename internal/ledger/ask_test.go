@@ -332,15 +332,16 @@ func TestALivingWriterWhoseSignFailsForAMinuteKeepsItsLockAtTwoWritesAChallenge(
 		all := writes.find(func(*kitvapb.Lock) bool { return true })
 		all = slices.DeleteFunc(all, func(w lockWrite) bool { return w.at.Before(from) })
 		challenges := slices.DeleteFunc(slices.Clone(all), func(w lockWrite) bool { return w.lock.Challenger == "" })
-		if len(challenges) != 3 || len(all) != 6 {
-			t.Errorf("a minute with no answer took %d challenges and %d writes of the lock, want one at once, one after 30s and one after 60s, each answered", len(challenges), len(all))
+		waits := []time.Duration{s.TTL, 2 * s.TTL, 4 * s.TTL, s.Challenge}
+		if len(challenges) != 1+len(waits) || len(all) != 2*len(challenges) {
+			t.Fatalf("a minute with no answer took %d challenges and %d writes of the lock, want one at once and one after each of %v, each answered", len(challenges), len(all), waits)
 		}
-		for i, w := range challenges[1:] {
-			if got := w.at.Sub(challenges[i].at); got < s.Challenge || got > s.Challenge+s.Renew {
-				t.Errorf("a challenge came %v after the one before it, want %v and a period more at most", got, s.Challenge)
+		for i, want := range waits {
+			if got := challenges[i+1].at.Sub(challenges[i].at); got < want || got > want+s.Renew {
+				t.Errorf("challenge %d came %v after the one before it, want %v and a period more at most", i+2, got, want)
 			}
 		}
-		if during != 3 {
+		if during != 5 {
 			t.Errorf("it asked %d times in that minute, want the question missed and one after each challenge answered in it", during)
 		}
 		if lock := h.mem.LockOf("t/"); lock.Holder != a.ID() || lock.Term != 1 {
@@ -363,10 +364,10 @@ func TestAStandbyReadsTheLockEveryTwelfthOfTheValidityForOneValidityAfterAMiss(t
 		missed := n.questions(from)[0].at
 		reads := slices.Compact(after(s.wire.sent("get", "t/lock"), missed))
 		var want []time.Duration
-		for at := time.Duration(0); at < 6*time.Second; at += 500 * time.Millisecond {
+		for at := time.Duration(0); at <= 7*time.Second; at += 500 * time.Millisecond {
 			want = append(want, at)
 		}
-		for at := 6 * time.Second; at < 18*time.Second; at += 2 * time.Second {
+		for at := 9 * time.Second; at < 18*time.Second; at += 2 * time.Second {
 			want = append(want, at)
 		}
 		if len(reads) < len(want) || !slices.Equal(reads[:len(want)], want) {
@@ -387,8 +388,8 @@ func TestAStandbyWithNoPathToTheHolderAsksItOnceAChallengeAndTheNextHolderAnew(t
 		s, sw := h.at("s:9090", n)
 		_ = h.acquire(s, &recorded{})
 		time.Sleep(time.Hour - time.Second)
-		if got := len(writes.challenges()); got != 120 || len(n.questions(began)) != got {
-			t.Errorf("an hour saw %d challenges and %d questions, want one of each every 30s", got, len(n.questions(began)))
+		if got := len(writes.challenges()); got != 122 || len(n.questions(began)) != got {
+			t.Errorf("an hour saw %d challenges and %d questions, want 122 of each", got, len(n.questions(began)))
 		}
 		if got := len(sw.sent("get", "t/lock")); got < 1800 || got > 2400 {
 			t.Errorf("it read the lock %d times in an hour", got)
@@ -415,8 +416,8 @@ func TestAStandbyAsksNobodyWhereTheLockHasNoAddress(t *testing.T) {
 		s, _ := h.at("s:9090", n)
 		_ = h.acquire(s, &recorded{})
 		time.Sleep(time.Hour - time.Second)
-		if got := len(writes.challenges()); got != 120 || len(n.asked) != 0 {
-			t.Errorf("an hour saw %d challenges and %d questions, want a challenge every 30s", got, len(n.asked))
+		if got := len(writes.challenges()); got != 122 || len(n.asked) != 0 {
+			t.Errorf("an hour saw %d challenges and %d questions, want 122 and none", got, len(n.asked))
 		}
 	})
 }
@@ -606,6 +607,66 @@ func TestAStandbyThatWasAnsweredTakesADeadHoldersLockWithinAValidityAndTwoQuesti
 		})
 	}
 }
+func TestADeathSoonAfterAMissIsSeenAtTheNextOfTheChallengesThatComeSoonAfterIt(t *testing.T) {
+	for _, c := range []struct{ off, most time.Duration }{
+		{500 * time.Millisecond, 15 * time.Second},
+		{time.Second, 15 * time.Second},
+		{2 * time.Second, 20 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("the network failed for %v", c.off), func(t *testing.T) {
+			longest := time.Duration(0)
+			for later := time.Duration(0); later < 30*time.Second; later += 370 * time.Millisecond {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					n := h.network()
+					a, _ := h.writerAt("a:9090", n)
+					s := h.answeredStandby(n)
+					time.Sleep(time.Minute + 100*time.Millisecond)
+					n.answer(noAnswer)
+					time.Sleep(c.off)
+					n.answer(nil)
+					time.Sleep(later)
+					dead := time.Now()
+					n.answer(noAnswer)
+					a.Abandon()
+					h.must(s.takes())
+					longest = max(longest, time.Since(dead))
+				})
+			}
+			t.Logf("the lock was taken %v after the kill at most", longest)
+			if longest > c.most {
+				t.Errorf("the lock was taken %v after the kill, want %v at most", longest, c.most)
+			}
+		})
+	}
+	t.Run("the writer has just begun", func(t *testing.T) {
+		longest := time.Duration(0)
+		for life := time.Duration(0); life < 8*time.Second; life += 130 * time.Millisecond {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				n := h.network()
+				a, _ := h.writerAt("a:9090", n)
+				s := h.answeredStandby(n)
+				time.Sleep(time.Minute + 100*time.Millisecond)
+				a.Release(h.ctx)
+				d, _ := h.writerAt("d:9090", n)
+				time.Sleep(life)
+				dead := time.Now()
+				n.answer(noAnswer)
+				d.Abandon()
+				h.must(s.takes())
+				longest = max(longest, time.Since(dead))
+			})
+		}
+		t.Logf("the lock was taken %v after the kill at most", longest)
+		if longest > 15*time.Second {
+			t.Errorf("the lock was taken %v after the kill, want 15s at most", longest)
+		}
+	})
+}
+
 func TestAStandbyThatWasAnsweredTakesAReleasedLockWithinASecond(t *testing.T) {
 	for _, quiet := range []time.Duration{0, 2 * time.Second} {
 		t.Run(fmt.Sprintf("released %v after the stop began", quiet), func(t *testing.T) {

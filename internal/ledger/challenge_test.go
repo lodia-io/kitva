@@ -160,13 +160,23 @@ func TestAWatchCountsFromTheAnswerOfTheReadThatShowedTheChallenge(t *testing.T) 
 	})
 }
 
-func TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities(t *testing.T) {
+func TestAStandbyChallengesAtItsStartThenAfterOneTwoAndFourValiditiesAndThenEveryFive(t *testing.T) {
+	seconds := func(all ...int) (times []time.Duration) {
+		for _, s := range all {
+			times = append(times, time.Duration(s)*time.Second)
+		}
+		return times
+	}
 	for _, c := range []struct {
-		name             string
-		challenge, every time.Duration
+		name            string
+		challenge       time.Duration
+		first           []time.Duration
+		every, from, to time.Duration
+		idle            []time.Duration
 	}{
-		{"five validities by default", 0, 30 * time.Second},
-		{"as often as Challenge says", 8 * time.Second, 8 * time.Second},
+		{"five validities by default", 0, seconds(0, 6, 18, 42, 72), 30 * time.Second, 45 * time.Second, 72 * time.Second, seconds(46, 48, 50, 52, 54, 56, 58, 60, 62, 64, 66, 68, 70)},
+		{"as often as Challenge says", 8 * time.Second, seconds(0, 6, 14), 8 * time.Second, 17 * time.Second, 22 * time.Second, seconds(18, 20)},
+		{"as often as a Challenge below the validity says", 4 * time.Second, seconds(0, 4), 4 * time.Second, 0, 0, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -180,16 +190,21 @@ func TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities(t *testing.T) {
 				cfg.Challenge = c.challenge
 				s, sw, _ := h.standby(cfg)
 				began := time.Now()
-				time.Sleep(time.Hour - time.Second)
-				challenges := writes.challenges()
-				if got, want := len(challenges), int(time.Hour/c.every); got != want {
-					t.Errorf("an hour saw %d challenges, want %d", got, want)
+				time.Sleep(time.Hour - 5*time.Second)
+				want := c.first
+				for at := want[len(want)-1] + c.every; at < time.Since(began); at += c.every {
+					want = append(want, at)
 				}
-				for i, w := range challenges {
-					if got, want := w.at.Sub(began), time.Duration(i)*c.every; got != want || w.lock.Challenger != s.ID() {
-						t.Errorf("challenge %d by %s came after %v, want %v", i, w.lock.Challenger, got, want)
-						break
+				challenges := writes.challenges()
+				var got []time.Duration
+				for _, w := range challenges {
+					got = append(got, w.at.Sub(began))
+					if w.lock.Challenger != s.ID() {
+						t.Errorf("a challenge by %s", w.lock.Challenger)
 					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("an hour saw %d challenges at %v, want %d at %v", len(got), got[:min(len(got), 8)], len(want), want[:8])
 				}
 				all := len(writes.find(func(*kitvapb.Lock) bool { return true }))
 				if all != 2*len(challenges) || len(aw.sent("replace", "t/lock")) != len(challenges) {
@@ -198,19 +213,62 @@ func TestAStandbyChallengesAtItsStartAndThenEveryFiveValidities(t *testing.T) {
 				if isLost(a) || !a.Valid() {
 					t.Errorf("the holder is fenced: %v, its lock valid: %v", isLost(a), a.Valid())
 				}
-				answered := began.Add(2 * time.Second)
 				idle := func(calls []sent) []time.Duration {
-					return after(slices.DeleteFunc(calls, func(s sent) bool {
-						return s.at.Before(answered) || !s.at.Before(began.Add(c.every))
-					}), answered)
+					return slices.DeleteFunc(after(calls, began), func(at time.Duration) bool { return at < c.from || at >= c.to })
 				}
-				var want []time.Duration
-				for at := time.Duration(0); at < c.every-2*time.Second; at += 2 * time.Second {
-					want = append(want, at)
+				if locks, next := idle(sw.sent("get", "t/lock")), idle(sw.sent("read", key("t/", "log", 2))); !slices.Equal(locks, c.idle) || !slices.Equal(next, c.idle) {
+					t.Errorf("between two challenges the standby read the lock at %v and the log's next index at %v, want both at %v", locks, next, c.idle)
 				}
-				if locks, next := idle(sw.sent("get", "t/lock")), idle(sw.sent("read", key("t/", "log", 2))); !slices.Equal(locks, want) || !slices.Equal(next, want) {
-					t.Errorf("between its challenges the standby read the lock at %v and the log's next index at %v, want both at %v", locks, next, want)
+			})
+		})
+	}
+}
+
+func TestAHolderNewToAStandbyOrHeardByItStartsTheWaitForTheNextChallengeOver(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		answer bool
+		change func(*harness, *network)
+	}{
+		{"another holder", false, func(h *harness, _ *network) {
+			h.rewriteLock(func(l *kitvapb.Lock) { l.Holder, l.Term, l.Awaited = "b", l.Term+1, false })
+		}},
+		{"one that answered a question", true, func(_ *harness, n *network) {
+			n.answer(nil)
+			time.Sleep(32 * time.Second)
+			n.answer(noAnswer)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				n, writes := h.network(), h.recordLock()
+				a, _ := h.writerAt("a:9090", n)
+				time.Sleep(300 * time.Millisecond)
+				n.answer(noAnswer)
+				s, _ := h.at("s:9090", n)
+				_ = h.acquire(s, &recorded{})
+				time.Sleep(3*time.Minute + 100*time.Millisecond)
+				if !c.answer {
+					a.Abandon()
 				}
+				c.change(h, n)
+				from := time.Now()
+				for range 4 {
+					time.Sleep(6 * time.Second)
+					if h.mem.LockOf("t/").Challenger != "" && !c.answer {
+						h.rewriteLock(func(l *kitvapb.Lock) { l.Challenger, l.Awaited, l.Seq = "", true, l.Seq+1 })
+					}
+				}
+				at := slices.DeleteFunc(writes.challenges(), func(w lockWrite) bool { return w.at.Before(from) })
+				if len(at) < 2 {
+					t.Fatalf("it challenged %d times in 24s", len(at))
+				}
+				if first, next := at[0].at.Sub(from), at[1].at.Sub(at[0].at); first > 2*time.Second || next < s.TTL || next > s.TTL+s.Renew {
+					t.Errorf("it challenged %v later and again after %v, want at once and after %v", first, next, s.TTL)
+				}
+				h.mem.Excuse("t/lock")
 			})
 		})
 	}
@@ -248,7 +306,7 @@ func TestAStandbyChallengesAHolderOrATermNewToItAtOnce(t *testing.T) {
 }
 
 func TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited(t *testing.T) {
-	const renew, period = 100 * time.Millisecond, 3 * time.Second
+	const renew, period = 100 * time.Millisecond, 600 * time.Millisecond
 	meets := func(h *harness, sw *wire) {
 		sw.on("replace", "t/lock", fail, answering(journal.ErrRefused), meanwhile(func() {
 			h.rewriteLock(func(lock *kitvapb.Lock) { lock.Seq++ })

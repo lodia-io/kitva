@@ -57,7 +57,8 @@ type Config struct {
 	// TTL is how long another node watches this ledger's lock under a challenge before it takes it; Renew is how often
 	// the holder reads its lock, and a node that waits reads another's between its challenges.
 	TTL, Renew time.Duration
-	// Challenge is how often a node that waits asks the holder whether it lives, five times TTL if zero.
+	// Challenge is the longest that a node which waits leaves between two challenges of a holder that answers them, five
+	// times TTL if zero.
 	Challenge time.Duration
 	// Deadline is how long a small call of the journal may go unanswered before it is cut, 2 s if zero; how long the
 	// others may are multiples of it.

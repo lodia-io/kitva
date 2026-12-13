@@ -86,9 +86,9 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // held only under a challenge, its own or another node's, that it has watched unanswered for as long as the lock says it
 // is valid. A version that changes starts the watch anew, and the time between two answered reads counts for one Renew at
 // most, so that a stall which holds up the holder's calls too hands nothing over. It challenges a holder it has not seen
-// before at once and then every Challenge, but never a lock that carries a challenge. A challenge is answered once the
-// holder has written the lock since and the lock is awaited, and is sent again until then: the write that confirms the
-// term may land before it, and is no answer.
+// before at once, again a TTL later, and then after twice as long each time, a Challenge at most, but never a lock that
+// carries a challenge. A challenge is answered once the holder has written the lock since and the lock is awaited, and is
+// sent again until then: the write that confirms the term may land before it, and is no answer.
 //
 // Once a challenge is answered it asks the holder over the network, if it can. For as long as that answers it challenges
 // nobody, and reads the lock only after a pass over a log that has grown, so that no pass below a floor goes unnoticed. A
@@ -112,6 +112,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var seen, waitingFor string
 	var watched time.Duration
 	var last, challenged time.Time
+	var again time.Duration
 	var asked *kitvapb.Lock
 	answered := false
 	var voice voice
@@ -144,7 +145,8 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		} else if err == nil && tag != l.lockTag {
 			note(nil, "")
 		}
-		replied := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm() && held.Seq > asked.GetSeq() && held.Awaited
+		same := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm()
+		replied := same && held.Seq > asked.GetSeq() && held.Awaited
 		answered = answered || replied
 		watch := time.Duration(held.TtlMs) * time.Millisecond
 		if held.Awaited && !answered {
@@ -178,9 +180,14 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		case held.Challenger != "":
 			voice.silent = false
 			poll = min(step, watch-watched)
-		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= l.Challenge:
+		case !replied || voice.heard && voice.silent || !voice.heard && time.Since(challenged) >= again:
 			next = proto.Clone(held).(*kitvapb.Lock)
 			next.Challenger = l.id
+			if !same || voice.heard {
+				again = min(l.TTL, l.Challenge)
+			} else if replied {
+				again = min(2*again, l.Challenge)
+			}
 			asked, challenged = held, time.Now()
 			voice.heard, voice.silent = false, false
 		case l.Ask != nil && held.Address != "" && !voice.silent:

@@ -3,12 +3,12 @@ Fails: ./internal/ledger TestAChallengeCountsOnceItsHolderHasWrittenTheLockSince
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -138,7 +138,7 @@
- 		} else if err == nil && tag != l.lockTag {
+@@ -147,7 +147,7 @@
  			note(nil, "")
  		}
--		replied := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm() && held.Seq > asked.GetSeq() && held.Awaited
-+		replied := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm() && held.Seq > asked.GetSeq()
+ 		same := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm()
+-		replied := same && held.Seq > asked.GetSeq() && held.Awaited
++		replied := same && held.Seq > asked.GetSeq()
  		answered = answered || replied
  		watch := time.Duration(held.TtlMs) * time.Millisecond
  		if held.Awaited && !answered {

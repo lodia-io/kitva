@@ -24,7 +24,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   An instance that waits follows the log, so that it is at the log's end when it takes the lock.
   The taker's term is above the lock's and the highest it has seen in the log, so a branch's first writer starts above its source's terms.
 - **A challenge** is the lock as it stands with the instance's id in `challenger`, written under its tag.
-  An instance challenges a holder or a term new to it at once, and then every five validities, 30 s at the defaults (`ledger.Config.Challenge`, and no flag).
+  An instance challenges a holder or a term new to it at once, again after one validity, then after two and after four, and then every five, 30 s at the defaults (`ledger.Config.Challenge`, and no flag).
   In between it reads the lock and the log's next index every `-lock-renew`.
   It never challenges a lock that carries a challenge, and watches another instance's as its own.
   A challenge is answered once a read shows the lock of the same holder and term with a higher `seq` and marked `awaited`.
@@ -46,9 +46,9 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   While the id and the term it knows answer, and the log ends where its own state does, it sends the journal nothing.
   When the log has grown it reads the new segments and then the lock, until a read of the lock succeeds: the floor may have passed what it has just read.
   When no answer comes, or another id or term gives one, it reads the lock and challenges at once.
-  It asks again once the holder has answered a challenge, its own or another instance's.
+  It asks again once the holder has answered a challenge, its own or another instance's, and the waits between challenges start over from one validity.
   For one validity after the first answer that did not come it reads the lock every twelfth of it, so it takes a lock released in order within half a second.
-  Where the lock has no address, or nobody has answered there yet, it challenges every five validities as above, and tries the address once after each challenge that is answered.
+  Where the lock has no address, or no answer has come from there since the last challenge, it challenges as above, and tries the address once after each challenge that is answered.
   No answer takes a lock or keeps it: every take waits out a challenge in the journal.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.
@@ -140,6 +140,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   So a read that shows a challenge makes nothing valid, and neither do the moment an answer arrives nor the send of a later copy of a write.
 - **The gap rule keeps a stall of the journal from handing the lock over**: a stall that holds up the instance's reads holds up the holder's answer too, and once it ends the holder has had no time to answer.
   Counted as they are, the seconds of a stall would fill the watch.
+- **The waits between challenges start short**, since a writer is likeliest to die soon after it failed to answer or took over, and the three more challenges cost six writes a term.
 - **One challenge at a time**: two instances that replaced each other's challenge would each start its watch anew, and a dead holder's lock would never be taken.
 - **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
   Without a deadline one such request held a start, a writer or its collections for good.
@@ -160,6 +161,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   A Kitva that starts after the kill challenges at once, and takes the lock after 6 s at the defaults, 8.5 s where the lock is awaited.
   One that asked the writer takes it 6 to 7 s after the kill.
   One that could not ask takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
+  A writer that dies soon after a question went unanswered, or soon after it began, is seen at the next challenge: up to 15 s after the kill where the network had failed for a second, and up to 20 s where it had for two.
 - **An instance that is answered learns that it lost the journal only once the log grows** or the writer falls silent, since it sends the journal nothing before.
 - **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer, 1,200 writes an hour where one question in ten is lost.
 - **`/alive` asks nobody who they are**, like the rest of the admin port, and its answer is not signed.
