@@ -170,8 +170,8 @@ func (s *Server) header() *pb.ResponseHeader {
 	return h
 }
 
-// serving refuses a request this server may not answer: it has been replaced, or its lock has run out.
-func (s *Server) serving() error {
+// ended refuses a request to a server that has been replaced or has stopped.
+func (s *Server) ended() error {
 	if s.dead.Load() {
 		return errSuperseded
 	}
@@ -179,18 +179,33 @@ func (s *Server) serving() error {
 	case <-s.stopped:
 		return errStopped
 	default:
+		return nil
 	}
+}
+
+// lapsed refuses an answer that only a valid lock makes good, one that no append of this server fences.
+func (s *Server) lapsed() error {
 	if s.Ledger != nil && !s.Ledger.Valid() {
 		return rpctypes.ErrGRPCNoLeader
 	}
 	return nil
 }
 
+// serving refuses a request this server may not answer: it has been replaced, or its lock has run out.
+func (s *Server) serving() error {
+	if err := s.ended(); err != nil {
+		return err
+	}
+	return s.lapsed()
+}
+
 // Leads says whether this server may answer requests now.
 func (s *Server) Leads() bool { return s.serving() == nil }
 
+// propose has eval evaluated in a batch and returns once the batch may be answered. It asks nothing of the lock: a write
+// is fenced by its append, and commit asks for what appends nothing.
 func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
-	if err := s.serving(); err != nil {
+	if err := s.ended(); err != nil {
 		return err
 	}
 	p := &proposal{size: size, eval: eval, done: make(chan struct{})}
@@ -276,6 +291,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+// commit evaluates a batch, appends what it wrote and answers it. An append proves that no other writer had written
+// before it, so everything evaluated beside it holds; a batch that appended nothing, whose answers are all reads, an
+// error among them, is answered only if the lock is still valid once it was evaluated.
 func (s *Server) commit(ctx context.Context, batch []*proposal) error {
 	var records []*kitvapb.Record
 	s.mu.Lock()
@@ -287,7 +305,13 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
 	}
 	last := s.kv.Rev()
 	s.mu.Unlock()
-	if len(records) > 0 && s.Ledger != nil {
+	if len(records) == 0 {
+		if err := s.lapsed(); err != nil {
+			for _, p := range batch {
+				p.err = err
+			}
+		}
+	} else if s.Ledger != nil {
 		if err := s.Ledger.Append(ctx, records); err != nil {
 			return err
 		}

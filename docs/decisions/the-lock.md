@@ -30,7 +30,10 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Once the term's first segment lands, it renews the lock itself and returns only when that renewal has taken effect, so a term start that landed on an index a later holder collected stops the writer before it serves.
 - **Holding it.**
   The holder replaces its lock every `-lock-renew` (2 s by default) under its tag, valid for `-lock-ttl` (6 s).
-  It counts its lock as valid until the moment it first sent the renewal that took effect plus the validity minus a sixth, and refuses every request outside that window with etcd's "no leader".
+  It counts its lock as valid until the moment it first sent the renewal that took effect plus the validity minus a sixth.
+  Outside that window it refuses every read with etcd's "no leader", and `/readyz` fails.
+  It goes on taking writes, since a write is fenced by its append, whatever the lock says.
+  What goes through the log's batches is a write only if its batch appends something: a batch that appended nothing, of transactions that only read, compares that failed and requests that the state refused, is answered only if the lock is valid once it was evaluated, and refused with "no leader" otherwise, its errors too.
   A renewal whose answer is not known is sent again with the same bytes under the same tag until it settles, and a floor asked for meanwhile waits for the next one.
   A refusal is settled by reading the lock: the renewal's own bytes mean the answer was lost and the lock is as read, anything else means it stops.
 - **No clock is shared.**
@@ -75,6 +78,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   The floor adds nothing to that, and nothing to a write or to a standby's poll: a collection waits for the next renewal instead, unless the lock carries its floor already.
 - **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
   Without a deadline one such request held a start, a writer or its collections for good.
+- **A read is checked after its batch was evaluated** and not only when it comes in: a lapsed lock lets writes in, so a transaction that only reads comes in with them, and its answer would be of a state that the next writer has replaced.
 
 ## Rejected
 
@@ -93,9 +97,9 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   A pause of the whole machine breaks them, since Go's monotonic clock does not count it: suspend, hibernation, a QEMU/KVM stop of a guest that keeps time on kvm-clock, a CRIU restore; the reader can then serve past its window by the length of the pause.
 - **`kube-apiserver` outlives a Kitva that was replaced**: it answers reads from its cache and renews a kubelet's Lease in its own scratch.
   Kitva refuses and exits; whatever runs both must stop `kube-apiserver` with it.
-- **A journal that stalls takes Kitva's answers with it**, since the renewal waits behind the same journal as a checkpoint or a collection of old objects: a renewal that misses its window leaves Kitva refusing with "no leader" until the next one lands.
+- **A journal that stalls takes Kitva's reads with it**, since the renewal waits behind the same journal as a checkpoint or a collection of old objects: a renewal that misses its window leaves Kitva refusing reads with "no leader" until the next one lands, while its writes wait for their append.
   Not solved.
-- **An instance that loses the journal stays up and refuses**, and resumes if the journal returns before anyone took the lock.
+- **An instance that loses the journal stays up and refuses reads**, and resumes if the journal returns before anyone took the lock.
 
 ## Code
 
@@ -104,4 +108,5 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
 - `internal/ledger/deadline_test.go` — the deadline of each call, what it gets after a cut, and that a stop in order is none.
 - `internal/ledger/probe_test.go` — `TestTheProbeFindsEachBrokenRule`, `TestTheProbePassesWhereItsOwnWritesExplainAnAnswer`, `TestTheProbeGivesNoVerdictWhereItsOwnWritesMayExplainAnAnswer`.
 - `internal/server/takeover_test.go` — `TestASecondNodeBesideALivingOneNeverWrites`, which fails on a renewal that writes the same bytes since `internal/journals/mem/mem.go` tags objects by digest as S3 does, `TestAWriterThatWakesAfterATakeoverWritesNothing`, `TestAStopInOrderHandsOverAtOnce`, `TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing`, `TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure`, `TestAFenceThatAStopMeetsEndsTheNodeWithTheFence`, `TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure`, `TestANodeThatEndsOtherwiseThanByAStopReturnsAnError`, `TestALivingNodeWarnsOfACallItsJournalFails`, `TestANodeWhoseFirstLoadMeetsAGapServes`.
+- `internal/server/lapse_test.go` — `TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites`, `TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing`, `TestABatchThatAppendsIsAnsweredWholeWhateverTheLockSays`, `TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused`.
 - `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`: five takeovers, checked by porcupine.

@@ -1,0 +1,20 @@
+An empty batch answered whatever the lock says: `commit` answers what appended nothing without asking whether the lock is still valid
+Fails: ./internal/server TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused TestALapsedLockRefusesWhatAppendsNothingAndTakesWrites TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing
+diff --git a/internal/server/server.go b/internal/server/server.go
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -305,13 +305,7 @@
+ 	}
+ 	last := s.kv.Rev()
+ 	s.mu.Unlock()
+-	if len(records) == 0 {
+-		if err := s.lapsed(); err != nil {
+-			for _, p := range batch {
+-				p.err = err
+-			}
+-		}
+-	} else if s.Ledger != nil {
++	if len(records) > 0 && s.Ledger != nil {
+ 		if err := s.Ledger.Append(ctx, records); err != nil {
+ 			return err
+ 		}
