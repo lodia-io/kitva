@@ -251,6 +251,9 @@ esac
 kept before-stop "$stop_value" "stop"
 echo "stop in order: $new took the lock that $old had released, and read back what was written before the stop"
 
+# The standby asks a new writer for the first time up to 5 s after that took the lock, and replaces one killed before that
+# later than within 10 s.
+sleep 5
 kill_value=kill-$(now)
 mark before-kill "$kill_value"
 old=$(writer)

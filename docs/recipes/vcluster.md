@@ -200,6 +200,7 @@ Then it measures, each time as the seconds to the first write that the virtual c
 For the stop the check sends the delete without waiting for the pod and waits until the old writer's `kitva_writer` is no longer 1 or its pod is gone, since a writer that is deleted goes on serving until its container has the signal.
 Then it writes in a loop and times the first acknowledged write from the moment the delete was sent, and the pod's disappearance apart from it.
 It fails unless the new writer's log says that it took a lock that was released, so that a standby which waited the lock out is not taken for a hand-over.
+It kills the new writer 5 s after the hand-over at the soonest, since the standby has asked that one by then.
 After the kill it fails unless the standby took the lock, and not the container started again, within 10 s of the kill by the time in its log.
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
@@ -210,9 +211,9 @@ The standby sends nothing, but for up to four calls when the writer appends: it 
 One answer of the writer that comes later than half a second, as on a busy node, makes one challenge; the check allows one, and 25 calls for it.
 
 On Docker Desktop on an arm64 Mac, with kind v0.33.0, on 2026-12-13, the check ran twice.
-After a stop in order the first write came 3.6 s and 3.9 s after the delete was sent, and the pod was gone after 3.1 s and 2.7 s.
-After a kill the standby took the lock 6.3 s and 6.5 s later, and the first write came after 8.2 s both times.
-In 180 s at rest the writer sent 90 `get` each time, and once one `append`; the standby sent nothing the first time, and 3 `read` and one `get` for that `append` the second time.
+After a stop in order the first write came 3.5 s and 3.7 s after the delete was sent, and the pod was gone after 3.2 s and 2.5 s.
+After a kill the standby took the lock 7.2 s and 6.6 s later, and the first write came after 8.2 s both times.
+In 180 s at rest, and the few seconds between the counts, the writer sent 92 `get` each time, and one `replace` the first time; the standby sent nothing.
 At S3 Standard's price in eu-central-1 on 2026-12-06, $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), that costs about $0.56 a month of 30 days for the writer and nothing for the standby.
 A standby that cannot ask the writer costs about $1.80 a month at rest, and the answers to it $0.46 more for the writer.
 

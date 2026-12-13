@@ -59,8 +59,8 @@ Built; `docs/recipes/`, `hack/recipes/` and the workflows `image.yml`, `nightly-
 - **Measured in CI on 2026-12-10**: the k3s recipe took 4 minutes on arm64, the vCluster recipe 6.8 on amd64.
 - **vCluster, on the amd64 runner**, three runs: after a stop in order the first write the virtual cluster acknowledged came 5.2 s, 6.1 s and 6.0 s after the delete of the writer's pod was sent, and the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later, while the writer still renewed its lock by writing it.
   So a stop in order was not reliably sooner than a kill there, 5.2–6.1 s against 5.5–8.3 s, and its first write came 1.7–2.5 s after the old pod was gone.
-- **vCluster, on an arm64 Mac** on 2026-12-13, two runs, with the standby asking the writer: the first write came 3.6 s and 3.9 s after a stop in order, and 8.2 s after a kill in both, where the standby took the lock 6.3 s and 6.5 s after it.
-  At rest for 180 s the writer sent the bucket its 90 reads of the lock, and the standby nothing, but for 4 reads in the run whose log took one append.
+- **vCluster, on an arm64 Mac** on 2026-12-13, two runs, with the standby asking the writer: the first write came 3.5 s and 3.7 s after a stop in order, and 8.2 s after a kill in both, where the standby took the lock 7.2 s and 6.6 s after it.
+  At rest for 180 s the writer sent the bucket its 92 reads of the lock, and one write of it in the first run, and the standby nothing.
   With `-advertise` left out the check failed at rest, where the writer answered six challenges in the 180 s.
 - **k3s, on the arm64 runner, with TLS**: after a restart in order Kitva was the writer again 2.6 s after the restart began, with the lock released, and the cluster accepted a write 2.8 s after it; at rest the log took 2 appends in three minutes.
   Before `gateway-api-crd` was disabled, k3s registered the Gateway API's resources 4 s after the restart, and the log took 41 appends in the first minute at rest.

@@ -59,7 +59,7 @@ func (l *Ledger) listen(ctx context.Context, held *kitvapb.Lock, read time.Time,
 			return false
 		}
 		if err != nil {
-			l.Log.WarnContext(ctx, "the lock's holder does not answer at its address; it is asked through the journal", "holder", held.Holder, "address", held.Address, "err", err)
+			l.Log.WarnContext(ctx, "the lock's holder does not answer at its address; it is challenged in the lock", "holder", held.Holder, "address", held.Address, "err", err)
 			v.silent = true
 			if v.heard {
 				v.missed = time.Now()
