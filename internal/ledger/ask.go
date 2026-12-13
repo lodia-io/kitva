@@ -30,12 +30,14 @@ type voice struct {
 
 // listen asks the holder of held over the network whether it lives, every twelfth of the validity and with as long to
 // answer, and sends the journal nothing. It returns true once the holder says that the log has grown past this node's
-// state, and false once it falls silent: no answer came, or another node or term gave it. Neither takes the lock or keeps
-// this node from taking it: an answer only spares the reads that would show a holder that lives.
+// state, a Renew after read at the soonest, when the lock was last read, so that a node which is answered goes to the
+// journal no more often than one that cannot ask. It returns false once the holder falls silent: no answer came, or
+// another node or term gave it. Neither takes the lock or keeps this node from taking it: an answer only spares the reads
+// that would show a holder that lives.
 //
 // The first question goes out a twelfth after the read of the lock that led here, since a node confirms its term, which
 // answers a challenge, right before it serves.
-func (l *Ledger) listen(ctx context.Context, held *kitvapb.Lock, v *voice) (grown bool) {
+func (l *Ledger) listen(ctx context.Context, held *kitvapb.Lock, read time.Time, v *voice) (grown bool) {
 	if !v.heard {
 		v.questions = time.NewTicker(l.TTL / 12)
 	}
@@ -65,7 +67,7 @@ func (l *Ledger) listen(ctx context.Context, held *kitvapb.Lock, v *voice) (grow
 			return false
 		}
 		v.heard = true
-		if sign.End > l.loaded.Load() {
+		if sign.End > l.loaded.Load() && time.Since(read) >= l.Renew {
 			return true
 		}
 	}

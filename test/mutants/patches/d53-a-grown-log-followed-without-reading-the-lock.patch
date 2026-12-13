@@ -3,18 +3,18 @@ Fails: ./internal/ledger TestAStandbyThatIsAnsweredReadsTheLockAfterAPassOverALo
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -184,13 +184,13 @@
+@@ -191,13 +191,13 @@
  			asked, challenged = held, time.Now()
  			voice.heard, voice.silent = false, false
  		case l.Ask != nil && held.Address != "" && !voice.silent:
--			if !l.listen(ctx, held, &voice) {
+-			if !l.listen(ctx, held, last, &voice) {
 -				if ctx.Err() != nil {
 -					return ctx.Err()
 -				}
 -				continue
 -			}
 -			poll = 0
-+			for l.listen(ctx, held, &voice) {
++			for l.listen(ctx, held, last, &voice) {
 +				waiting()
 +			}
 +			if ctx.Err() != nil {

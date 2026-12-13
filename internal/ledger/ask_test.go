@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -198,7 +199,7 @@ func TestAStandbyThatIsAnsweredRestoresOnceAFloorPassedIt(t *testing.T) {
 		s := h.answeredStandby(n)
 		pass := s.wire.on("read", key("t/", "log", 2), hold)
 		h.must(a.Append(h.ctx, txn(2)))
-		time.Sleep(s.TTL / 12)
+		time.Sleep(s.Renew + s.TTL/12)
 		synctest.Wait()
 		select {
 		case <-pass.reached:
@@ -434,10 +435,42 @@ func TestAStandbyThatIsAnsweredChallengesNobodyWhileTheLogGrows(t *testing.T) {
 			h.must(a.Append(h.ctx, txn(rev)))
 		}
 		time.Sleep(time.Second)
-		if writes, reads := len(s.wire.sent("replace", "*")), len(s.wire.sent("get", "t/lock")); writes != 0 || reads != 120 {
-			t.Errorf("while the log grew 120 times it wrote the lock %d times and read it %d times", writes, reads)
+		if writes, reads := len(s.wire.sent("replace", "*")), len(s.wire.sent("get", "t/lock")); writes != 0 || reads != 60 {
+			t.Errorf("while the log grew every second for two minutes it wrote the lock %d times and read it %d times, want a read every 2s", writes, reads)
 		}
 	})
+}
+
+func TestAStandbyThatIsAnsweredFollowsABusyWriterWithNoMoreCallsThanOneThatCannotAsk(t *testing.T) {
+	calls, locks, writes := map[bool]int{}, map[bool]int{}, map[bool]int{}
+	for _, asks := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness(t)
+			defer h.close()
+			n := h.network()
+			a, _ := h.writerAt("a:9090", n)
+			time.Sleep(300 * time.Millisecond)
+			cfg := defaults
+			if asks {
+				cfg.Ask = n.ask
+			}
+			s, sw := h.openWith(cfg)
+			_ = h.acquire(s, &recorded{})
+			time.Sleep(3 * time.Minute)
+			sw.forget()
+			for rev := int64(2); rev <= 6001; rev++ {
+				time.Sleep(100 * time.Millisecond)
+				h.must(a.Append(h.ctx, txn(rev)))
+			}
+			calls[asks], locks[asks], writes[asks] = len(sw.sent("*", "*")), len(sw.sent("get", "t/lock")), len(sw.sent("replace", "*"))
+			if behind := a.Loaded() - s.Loaded(); behind > 30 {
+				t.Errorf("it is %d segments behind a writer that writes ten a second", behind)
+			}
+		})
+	}
+	if calls[true] > calls[false] || locks[true] > locks[false] || writes[true] != 0 {
+		t.Errorf("in ten minutes one that is answered sent %d calls, %d of them reads of the lock and %d writes, and one that cannot ask %d and %d", calls[true], locks[true], writes[true], calls[false], locks[false])
+	}
 }
 
 func TestAStandbyThatSawTheHolderAnswerAnotherAsksItAgain(t *testing.T) {
@@ -572,11 +605,14 @@ func TestAStandbyThatWasAnsweredTakesADeadHoldersLockWithinAValidityAndTwoQuesti
 						a, _ := h.writerAt("a:9090", n)
 						time.Sleep(began)
 						s := h.answeredStandby(n)
+						var acknowledged atomic.Int64
 						if c.writes {
 							ctx, stop := context.WithCancel(h.ctx)
 							go func() {
 								for rev := int64(2); ctx.Err() == nil; rev++ {
-									_ = a.Append(ctx, txn(rev))
+									if a.Append(ctx, txn(rev)) == nil {
+										acknowledged.Store(rev)
+									}
 									time.Sleep(40 * time.Millisecond)
 								}
 							}()
@@ -594,8 +630,10 @@ func TestAStandbyThatWasAnsweredTakesADeadHoldersLockWithinAValidityAndTwoQuesti
 						if stood := time.Since(challenges[len(challenges)-1].at); stood < s.TTL {
 							t.Errorf("the lock was taken %v after its challenge", stood)
 						}
-						if s.Loaded() != a.Loaded() {
-							t.Errorf("it took the lock holding the log up to %d of %d", s.Loaded(), a.Loaded())
+						for rev := int64(2); rev <= acknowledged.Load(); rev++ {
+							if !s.state.has(rev) {
+								t.Errorf("it took the lock without revision %d of %d", rev, acknowledged.Load())
+							}
 						}
 					})
 				}

@@ -191,7 +191,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			asked, challenged = held, time.Now()
 			voice.heard, voice.silent = false, false
 		case l.Ask != nil && held.Address != "" && !voice.silent:
-			if !l.listen(ctx, held, &voice) {
+			if !l.listen(ctx, held, last, &voice) {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
