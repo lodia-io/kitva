@@ -497,6 +497,31 @@ func TestRunRefusesAURLItCannotParseBeforeServingAnything(t *testing.T) {
 	}
 }
 
+func TestRunRefusesTimesOfTheLockThatDoNotFit(t *testing.T) {
+	for _, c := range []struct {
+		ttl, renew string
+		fits       bool
+	}{
+		{"6s", "2s", true},
+		{"6s", "2.5s", true},
+		{"6s", "2.500000001s", false},
+		{"6s", "0s", false},
+		{"6s", "-2s", false},
+		{"0s", "2s", false},
+		{"0s", "0s", false},
+		{"-6s", "2s", false},
+		{"-6s", "-2s", false},
+	} {
+		err := run(t.Context(), quiet, []string{"-lock-ttl", c.ttl, "-lock-renew", c.renew})
+		if err == nil {
+			t.Fatal("run with no journal answered nil")
+		}
+		if refused := strings.Contains(err.Error(), "-lock-renew "+c.renew+" with -lock-ttl "+c.ttl); refused == c.fits {
+			t.Errorf("run with a validity of %s and a period of %s answered %q", c.ttl, c.renew, err)
+		}
+	}
+}
+
 func TestRunWithMemoryServesAtOnceAndKeepsNoJournal(t *testing.T) {
 	r := start(t, "-memory")
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })

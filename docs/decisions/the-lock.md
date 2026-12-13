@@ -32,6 +32,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `renewOnce`, `renew`, `Rel
   Once the term's first segment lands, it renews the lock itself and returns only when that renewal has taken effect, so a term start that landed on an index a later holder collected stops the writer before it serves.
 - **Holding it.**
   The holder replaces its lock every `-lock-renew` (2 s by default) under its tag, valid for `-lock-ttl` (6 s).
+  `kitva run` refuses a period of zero or less and one of which two do not fit in five sixths of the validity: one answer that fails to come would let the lock lapse.
   It counts its lock as valid until the moment it first sent the renewal that took effect plus the validity minus a sixth.
   Outside that window it refuses every read with etcd's "no leader", and `/readyz` fails.
   It goes on taking writes, since a write is fenced by its append, whatever the lock says.

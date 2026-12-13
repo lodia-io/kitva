@@ -209,6 +209,9 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	caFile := fs.String("trusted-ca-file", "", "the CAs a client's certificate must be signed by, read once at the start; a client without one is refused")
 	clientCertAuth := fs.Bool("client-cert-auth", false, "refuse a client without a certificate that -trusted-ca-file, or else the system's roots, verify")
 	_ = fs.Parse(args)
+	if *renew <= 0 || *renew > *ttl/12*5 {
+		return fmt.Errorf("-lock-renew %v with -lock-ttl %v: the period must be above zero, and two of it must fit in five sixths of the validity", *renew, *ttl)
+	}
 
 	var u *journals.URL
 	var counted *journals.Counted
