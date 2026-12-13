@@ -1,7 +1,7 @@
 # Kitva serves `kube-apiserver` and k3s as etcd does: TLS from files, `RangeStream`, `/metrics`, `/livez`
 
 Decided 2026-12-10.
-Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and `internal/server/node.go` hold it, and [proving it](proving-it.md) lists the mutants that check it.
+Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and `internal/server/node.go` hold it, and the tests under Code check it.
 
 ## Decision
 
