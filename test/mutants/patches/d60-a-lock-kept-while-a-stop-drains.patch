@@ -3,13 +3,13 @@ Fails: ./internal/server TestAChallengeStandsWhileAStopInOrderDrainsAndItsReleas
 diff --git a/internal/server/node.go b/internal/server/node.go
 --- a/internal/server/node.go
 +++ b/internal/server/node.go
-@@ -154,9 +154,6 @@
- 	case err == nil:
- 		// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands, so
- 		// a node that is killed before its release is replaced as soon as one that was killed at once.
--		if n.Ledger != nil {
--			n.Ledger.Abandon()
--		}
- 		quiet := make(chan struct{})
- 		go func() { g.GracefulStop(); close(quiet) }()
- 		select {
+@@ -156,9 +156,6 @@
+ 		go func() {
+ 			// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands,
+ 			// so a node that is killed before its release is replaced as soon as one that was killed at once.
+-			if n.Ledger != nil {
+-				n.Ledger.Abandon()
+-			}
+ 			g.GracefulStop()
+ 			close(quiet)
+ 		}()

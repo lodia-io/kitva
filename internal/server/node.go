@@ -152,13 +152,16 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		}
 		return errors.New("killed")
 	case err == nil:
-		// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands, so
-		// a node that is killed before its release is replaced as soon as one that was killed at once.
-		if n.Ledger != nil {
-			n.Ledger.Abandon()
-		}
 		quiet := make(chan struct{})
-		go func() { g.GracefulStop(); close(quiet) }()
+		go func() {
+			// The drain answers nothing from the state. With the lock no longer kept a challenge that comes meanwhile stands,
+			// so a node that is killed before its release is replaced as soon as one that was killed at once.
+			if n.Ledger != nil {
+				n.Ledger.Abandon()
+			}
+			g.GracefulStop()
+			close(quiet)
+		}()
 		select {
 		case <-quiet:
 		case <-time.After(2 * time.Second):

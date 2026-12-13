@@ -25,7 +25,7 @@ import (
 
 type asker func(context.Context, string) (ledger.Sign, error)
 
-func startAtTheDefaults(t *testing.T, j journal.Journal, address string, ask asker) (n *testNode, watch func()) {
+func startAtTheDefaults(t *testing.T, j journal.Journal, address string, ask asker) (n *testNode, watch func() pb.Watch_WatchClient) {
 	t.Helper()
 	g := &gate{Journal: j}
 	led, err := ledger.Open(t.Context(), ledger.Config{Journal: g, Prefix: "t/", TTL: 6 * time.Second, Renew: 2 * time.Second, Address: address, Ask: ask, Log: testLog()})
@@ -51,7 +51,7 @@ func startAtTheDefaults(t *testing.T, j journal.Journal, address string, ask ask
 		_ = conn.Close()
 		<-ended
 	})
-	return n, func() {
+	return n, func() pb.Watch_WatchClient {
 		t.Helper()
 		w, err := pb.NewWatchClient(conn).Watch(context.Background())
 		if err == nil {
@@ -63,6 +63,7 @@ func startAtTheDefaults(t *testing.T, j journal.Journal, address string, ask ask
 		if err != nil {
 			t.Error(err)
 		}
+		return w
 	}
 }
 
@@ -110,6 +111,28 @@ func TestAChallengeStandsWhileAStopInOrderDrainsAndItsReleaseDropsIt(t *testing.
 			}
 		})
 	}
+}
+
+func TestAStopInOrderEndsItsClientsStreamsInTimeWhileTheJournalHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, watch := startAtTheDefaults(t, mem.New(), "a", nil)
+		a.waitServing(t)
+		w := watch()
+		time.Sleep(10100 * time.Millisecond)
+		a.gate.freeze()
+		defer a.gate.thaw()
+		time.Sleep(2500 * time.Millisecond)
+		stopped := time.Now()
+		a.stop()
+		for {
+			if _, err := w.Recv(); err != nil {
+				break
+			}
+		}
+		if took := time.Since(stopped); took > 2100*time.Millisecond {
+			t.Errorf("the watch ended %v after the stop", took)
+		}
+	})
 }
 
 func TestAStopThatIsKilledWhileItDrainsCostsAStandbyNoMoreThanAKill(t *testing.T) {
