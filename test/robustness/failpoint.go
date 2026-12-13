@@ -16,9 +16,8 @@ import (
 
 const (
 	failpointTimeout = time.Minute
-	flakyFor         = 2 * time.Second
-	// flakyAloneFor is how long a flaky fault lasts with no standby: shorter than the lock's validity less a
-	// renewal, it leaves the writer its lock.
+	// flakyAloneFor is how long a flaky fault lasts with no standby: shorter than the lock's validity less the time
+	// between two reads of it, it leaves the writer its lock.
 	flakyAloneFor = LockRenew
 	pausedFor     = 2 * LockTTL
 )
@@ -296,6 +295,8 @@ func (stallTheWritersJournal) Inject(ctx context.Context, lg *zap.Logger, c *Clu
 	return nil
 }
 
+// flaky fails the writer's calls until a standby, whose challenge the writer does not answer meanwhile, has taken the
+// lock, and for flakyAloneFor where there is none.
 type flaky struct {
 	name string
 	mode Mode
@@ -304,29 +305,30 @@ type flaky struct {
 func (f flaky) Name() string     { return f.name }
 func (flaky) Available(int) bool { return true }
 func (f flaky) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) error {
-	w, err := c.Writer(ctx)
+	w, term, err := c.writerAndTerm(ctx)
 	if err != nil {
 		return err
 	}
 	sw := c.Store.Switch(w.Index)
 	mark := c.Store.Len()
+	start := time.Now()
 	sw.Always(f.mode)
 	defer sw.Set(nil)
-	length := flakyFor
-	if len(c.Procs) == 1 {
-		length = flakyAloneFor
+	if len(c.Procs) > 1 {
+		if _, err := c.servedAbove(ctx, term, w); err != nil {
+			return err
+		}
 	}
-	until := time.Now().Add(length)
 	appends, locks := 0, 0
-	err = Wait(ctx, "the writer's appends and renewals to meet the fault", func() bool {
+	err = Wait(ctx, "the writer's appends and its reads of the lock to meet the fault", func() bool {
 		appends = c.Store.Count(mark, answered(w.Index, f.mode, "append", Prefix))
-		locks = c.Store.Count(mark, answered(w.Index, f.mode, "replace", Prefix+"lock"))
-		return time.Now().After(until) && appends > 0 && locks > 0
+		locks = c.Store.Count(mark, answered(w.Index, f.mode, "get", Prefix+"lock"))
+		return time.Since(start) > flakyAloneFor && appends > 0 && locks > 0
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %d appends and %d renewals met it", err, appends, locks)
+		return fmt.Errorf("%w: %d appends and %d reads of the lock met it", err, appends, locks)
 	}
-	lg.Info("The writer's calls met a fault", zap.Int("writer", w.Index), zap.String("mode", f.mode.String()), zap.Duration("for", time.Since(until)+length), zap.Int("appends", appends), zap.Int("renewals", locks))
+	lg.Info("The writer's calls met a fault", zap.Int("writer", w.Index), zap.String("mode", f.mode.String()), zap.Duration("for", time.Since(start)), zap.Int("appends", appends), zap.Int("reads of the lock", locks))
 	return nil
 }
 
@@ -391,9 +393,13 @@ func (strandAStandby) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) er
 	restored := slices.IndexFunc(events, func(e Event) bool {
 		return e.Done && e.Call.Proc == stranded.Index && e.Call.Op == "get" && e.Err == "" && strings.HasPrefix(e.Call.Keys[0], Prefix+"checkpoint/")
 	})
-	took := slices.IndexFunc(events, func(e Event) bool {
-		return e.Done && e.Call.Proc == stranded.Index && e.Call.Op == "replace" && e.Err == "" && e.Call.Keys[0] == Prefix+"lock"
+	began := slices.IndexFunc(events, func(e Event) bool {
+		return e.Call.Proc == stranded.Index && e.Call.Op == "append" && e.Call.Log == Prefix
 	})
+	took := max(began, 0) - 1
+	for took >= 0 && !replacedTheLock(events[took], stranded.Index) {
+		took--
+	}
 	if restored < 0 || took < 0 || events[restored].Seq > events[took].Seq {
 		return fmt.Errorf("the released standby took the lock without first restoring from a checkpoint: it started a pass at or below %d and the lock's floor was %d", pass, floor)
 	}
@@ -402,6 +408,10 @@ func (strandAStandby) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) er
 		return err
 	}
 	return c.resume(ctx, other)
+}
+
+func replacedTheLock(e Event, proc int) bool {
+	return e.Done && e.Call.Proc == proc && e.Call.Op == "replace" && e.Err == "" && e.Call.Keys[0] == Prefix+"lock"
 }
 
 // passStart is the highest index of the log the process read, or of the checkpoint it restored.
@@ -458,9 +468,9 @@ func (loseTheNewWritersStart) Inject(ctx context.Context, lg *zap.Logger, c *Clu
 		return err
 	}
 	start := c.Store.Count(mark, answered(next.Index, Lose, "append", Prefix))
-	renewal := c.Store.Count(mark, answered(next.Index, Lose, "replace", Prefix+"lock"))
-	if start == 0 || renewal == 0 {
-		return fmt.Errorf("the new writer lost %d answers to its first append and %d to its next renewal", start, renewal)
+	confirmation := c.Store.Count(mark, answered(next.Index, Lose, "replace", Prefix+"lock"))
+	if start == 0 || confirmation == 0 {
+		return fmt.Errorf("the new writer lost %d answers to its first append and %d to the write of the lock that confirms it", start, confirmation)
 	}
 	lg.Info("Lost the new writer's start", zap.Int("writer", w.Index), zap.Uint64("term", term), zap.Int("next", next.Index))
 	return w.Start()

@@ -64,7 +64,7 @@ kitva=$!
 ready
 kill -TERM "$a"
 wait "$a"
-# Longer than kitva run's renewal period of 2 s and shorter than its lock's 6 s, so a renewal meets no provider.
+# Longer than the 2 s between two reads of kitva run's lock and shorter than its 6 s, so a read of it meets no provider.
 sleep 3
 provide a
 ready

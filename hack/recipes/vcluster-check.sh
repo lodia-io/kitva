@@ -13,6 +13,8 @@ VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 NODE=kitva-control-plane
 REST=${REST:-180}
 MAX_APPENDS=6
+# A writer at rest writes its lock to answer the standby, which asks every 30 s.
+MAX_LOCK_WRITES=$((REST / 30 + 2))
 ETCD_PORT=12379
 WORK=$(mktemp -d)
 
@@ -47,9 +49,10 @@ gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 requests() { metrics "$1" | awk '/^kitva_bucket_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
 
 # Prints what a Kitva sent the bucket between its two snapshots, and fails if a count went down, if nothing was counted,
-# if the call named as $3 was not sent, or if the log took more appends than $4, when it is given.
+# if the call named as $3 was not sent, or if the log took more appends than $4 or the lock more writes than $5, where
+# they are given.
 table() {
-  awk -v label="$1 $2" -v must="${3:-}" -v max="${4:-}" '
+  awk -v label="$1 $2" -v must="${3:-}" -v max="${4:-}" -v locks="${5:-}" '
     NR == FNR { before[$1] = $2; next }
     {
       delta = $2 - before[$1]
@@ -59,10 +62,11 @@ table() {
       if (delta < 0) down = 1
       if ($1 == must) sent = delta
       if ($1 == "append") appended = delta
+      if ($1 == "replace") replaced = delta
     }
     END {
       printf "%s:%s (total %.0f)\n", label, calls, total
-      if (n == 0 || down || (must != "" && sent <= 0) || (max != "" && appended > max)) exit 1
+      if (n == 0 || down || (must != "" && sent <= 0) || (max != "" && appended > max) || (locks != "" && replaced > locks)) exit 1
     }' "$WORK/$1.before" "$WORK/$1.after"
 }
 
@@ -268,5 +272,5 @@ requests "$leader" > "$WORK/writer.after"
 requests "$follower" > "$WORK/standby.after"
 unrestarted
 echo "requests to the bucket in $REST s at rest, by call:"
-table writer "$leader" replace "$MAX_APPENDS" || fail "a count of the writer went down, nothing was counted, the writer sent no replace, or its log took more than $MAX_APPENDS appends"
+table writer "$leader" get "$MAX_APPENDS" "$MAX_LOCK_WRITES" || fail "a count of the writer went down, nothing was counted, the writer sent no get, its log took more than $MAX_APPENDS appends, or it wrote its lock more than $MAX_LOCK_WRITES times"
 table standby "$follower" get || fail "a count of the standby went down, nothing was counted, or the standby sent no get"

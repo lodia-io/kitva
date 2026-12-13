@@ -145,17 +145,17 @@ A new CA, which Kitva takes only at its start, means removing `ca.key` and `ca.c
 
 ## The lock
 
-Kitva keeps a lock in the journal and renews it with one `replace` request each time ([the lock](../decisions/the-lock.md)).
+Kitva keeps a lock in the journal and reads it with one `get` request each time; one that nobody waits beside writes it only when it starts, when it stops and when it deletes what a checkpoint made needless ([the lock](../decisions/the-lock.md)).
 
-| choice | flags | renewals | a takeover after a crash waits |
+| choice | flags | reads of the lock | a start after a crash waits |
 |---|---|---|---|
 | the defaults | `-lock-renew 2s -lock-ttl 6s` | 30 a minute | 6 s |
 | a quiet cluster | `-lock-renew 20s -lock-ttl 60s` | 3 a minute | 60 s |
 
-The 30 a minute ran on 2026-12-10 in CI on arm64 with k3s and on a Mac without k3s, and the 3 a minute ran on 2026-12-10 on a Mac without k3s, with an idle Kitva.
-The takeover column is each row's `-lock-ttl`, the lock's validity ([the lock](../decisions/the-lock.md)), and CI did not time it.
-In Docker on a Mac on 2026-12-10, at the defaults, a Kitva that `docker restart -t 0` killed was the writer again 6.3 s after the restart began, and the 60 s was timed nowhere.
-A Kitva that crashed, was killed or lost its host leaves the lock valid, and the one that starts after it serves only once the lock's validity has run out, plus one renewal's round trip.
+Both counts ran on 2026-12-13 on a Mac without k3s, with an idle Kitva on a directory, which wrote nothing in those three minutes.
+The last column is each row's `-lock-ttl`, the lock's validity ([the lock](../decisions/the-lock.md)), and CI did not time it.
+On the same Mac, at the defaults, a Kitva started right after `kill -9` of the one before it was the writer 6.2 and 6.3 s later, and the 60 s was timed nowhere.
+A Kitva that crashed, was killed or lost its host leaves the lock held, and the one that starts after it asks in the lock whether the holder lives and serves once that has stood unanswered for the lock's validity.
 Until then the API server cannot write.
 A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
 It takes Kitva up to 7 s: up to 2 s for its streams to end and up to 5 s to release the lock ([node.go](../../internal/server/node.go)).
@@ -254,14 +254,14 @@ curl -sf http://127.0.0.1:9091/metrics | grep -E '^kitva_(keys|leases) '
 
 Run on 2026-12-10, before the recipe served TLS, with k3s v1.37.3+k3s1 in Docker on a Mac: two clusters side by side, each on a bucket of its own, the lock at the defaults, ten minutes at rest after the node had been Ready for two.
 
-| | appends to the log a minute | renewals a minute |
-|---|---|---|
-| without the scratch | 158 | 30 |
-| with the scratch and the four overrides | 0.4 | 30 |
+| | appends to the log a minute |
+|---|---|
+| without the scratch | 158 |
+| with the scratch and the four overrides | 0.4 |
 
 On 2026-12-10 on the arm64 runner in CI, with the scratch, the log took 1 append in three minutes before TLS and 2 with it ([run 48545700327](https://github.com/lodia-io/kitva/actions/runs/48545700327)).
-Each append and each renewal is a conditional `PUT`, and S3 Standard charged $5.40 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
-So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the renewals $7.00 at the defaults and $0.70 at a renewal every 20 s, which is computed from the 3 a minute of [the lock](#the-lock).
+Each append is a conditional `PUT` and each read of the lock a `GET`, and S3 Standard charged $5.40 and $0.43 a million of them in eu-central-1 on 2026-12-06 ([pricing](https://aws.amazon.com/s3/pricing/)).
+So at rest the log costs about $37 a month without the scratch and $0.09 with it, and the reads of the lock $0.56 at the defaults and $0.06 at one every 20 s, which is computed from the counts of [the lock](#the-lock).
 
 ## The check
 
@@ -277,7 +277,7 @@ It checks that
 
 It prints the seconds, to a tenth, from the start of the restart to Kitva being the writer again, and to the cluster accepting a write; it tries every tenth of a second.
 Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
-At rest the `replace` calls are the lock's renewals, and each `append` is a segment of the log.
+At rest the `get` calls are the reads of the lock, and each `append` is a segment of the log.
 
 ## Remove it
 

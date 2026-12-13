@@ -185,7 +185,7 @@ On Docker Desktop on an arm64 Mac, 2026-12-10, with `/events` left out of `value
 Then it measures, each time as the seconds to the first write that the virtual cluster acknowledges:
 
 - a stop in order, by deleting the writer's pod, which sends it SIGTERM: Kitva stops being ready, waits up to 2 s for its connections to drain, and then writes the lock as released ([`Serve`](../../internal/server/node.go)), and a standby takes the released lock at once;
-- a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once it has seen the same renewal for the lock's whole validity, 6 s at the defaults ([the lock](../decisions/the-lock.md)).
+- a kill, by `crictl stop --timeout 0` in the kind node, which is SIGKILL: the standby takes the lock once a challenge it wrote into it has stood unanswered for the lock's whole validity, 6 s at the defaults, and it writes one every 30 s, so it takes over 6 to 36 s after the kill ([the lock](../decisions/the-lock.md)).
 
 For the stop the check sends the delete without waiting for the pod and waits until the old writer's `kitva_writer` is no longer 1 or its pod is gone, since a writer that is deleted goes on serving until its container has the signal.
 Then it writes in a loop and times the first acknowledged write from the moment the delete was sent, and the pod's disappearance apart from it.
@@ -193,16 +193,17 @@ It fails unless the new writer's log says that it took a lock that was released,
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
 Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
-It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `replace` or its log took more than 6 `append`, or if the standby sent no `get`.
-The writer renews the lock every 2 s, one `replace` each.
-A standby reads the lock every twelfth of the lock's validity, 0.5 s at the defaults, and reads the log's next index as often, so that it is at the log's end when the lock runs out.
+It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `get`, its log took more than 6 `append` or it sent more than 8 `replace`, or if the standby sent no `get`.
+The writer reads the lock every 2 s, one `get` each, and writes it, one `replace`, only to answer the standby's challenge.
+The standby reads the lock and the log's next index every 2 s, so that it is at the log's end when it takes over, and for the second or two that its challenge stands every half a second.
 
-On Docker Desktop on an arm64 Mac, 2026-12-10, with kind v0.33.0: after a stop in order the first write came 3.3 s after the delete was sent, and the pod was gone after 2.8 s.
+The seconds below were measured on 2026-12-10, while the writer still kept its lock by writing it every 2 s and a standby took it 6 s after the last of those writes; since then a kill was not timed here.
+On Docker Desktop on an arm64 Mac, with kind v0.33.0: after a stop in order the first write came 3.3 s after the delete was sent, and the pod was gone after 2.8 s.
 After a kill the first write came 8.2 s later.
-In 180 s at rest the writer sent 89 requests, all `replace`, which are the renewals, and the standby sent 716, 358 `get` of the lock and 358 `read` of the log's next index.
-The log took no `append`.
-At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), the writer's renewals at that rate cost about $6.90 a month of 30 days and the standby's reads about $4.40.
-In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later; in 180 s at rest the writer sent 89 or 90 requests and the standby 716 or 718.
+The log took no `append` in 180 s at rest.
+In 180 s at rest on 2026-12-13, two Kitvas alone on a directory on a Mac: the writer sent 96 requests, 90 `get` and 6 `replace`, and the standby 226, 113 `get`, 107 `read` and 6 `replace`.
+At S3 Standard's prices in eu-central-1 on 2026-12-06, $5.40 a million `PUT` and $0.43 a million `GET` ([pricing](https://aws.amazon.com/s3/pricing/)), that rate costs about $1.00 a month of 30 days for the writer and $1.80 for the standby.
+In CI on 2026-12-10, on amd64, in the three runs of [48535197761](https://github.com/lodia-io/kitva/actions/runs/48535197761), [48536737976](https://github.com/lodia-io/kitva/actions/runs/48536737976) and [48545700475](https://github.com/lodia-io/kitva/actions/runs/48545700475): after a stop in order the first write came 5.2 s, 6.1 s and 6.0 s after the delete was sent, while the pod was gone after 3.5 s or 3.6 s; after a kill it came 8.3 s, 5.5 s and 6.4 s later.
 So on the runner a stop in order was not reliably sooner than a kill: its first write came after 5.2 to 6.1 s and the kill's after 5.5 to 8.3 s.
 The first write after a stop came 1.7 to 2.5 s after the old pod was gone, and where that time goes is not measured.
 
