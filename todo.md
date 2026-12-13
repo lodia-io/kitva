@@ -37,6 +37,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `Compact` at revision 0 on a store never compacted is refused as compacted, where etcd, whose compacted revision starts at -1, accepts it; neither Kubernetes nor etcd's robustness traffic sends 0.
 - The header of a `Txn`'s answer, and so of unary `Put`'s and `DeleteRange`'s, and of a watch response that carries events as they commit, has no `raft_term`, which etcd sets in every answer's header.
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
+- `LeaseTimeToLive`, `LeaseLeases` and `LeaseKeepAlive` answer from the state as evaluated and not as durable: while a revoke's or a grant's append is in flight they show its outcome, and if the writer dies and the append never lands, the next writer holds the lease they said was gone, or not the one they showed.
 
 ## The probe
 

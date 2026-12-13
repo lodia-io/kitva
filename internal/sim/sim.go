@@ -63,6 +63,7 @@ type Run struct {
 	paused   []*Process
 	steps    int
 	stepped  time.Time
+	dropped  bool
 	healing  bool
 	healed   bool
 	trace    []Step
@@ -75,6 +76,13 @@ func newRun(s schedule, limit, stall time.Duration) *Run {
 
 // Default says whether the run follows the default schedule, with no departure.
 func (r *Run) Default() bool { return len(r.schedule) == 0 }
+
+// Dropped says whether the run has dropped a call, whose caller waits for the whole of its deadline.
+func (r *Run) Dropped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dropped
+}
 
 // Errorf fails the run; the scenario goes on.
 func (r *Run) Errorf(format string, args ...any) {
@@ -363,8 +371,8 @@ func (r *Run) land(c *call) string {
 
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
 // fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
-// answered with an error is a read that failed, so only a write offers lose and strand. A stall catches every call of
-// its instant, so only the first step after time moved offers one.
+// answered with an error is a read that failed, so only a write offers lose and strand. Only the first step after time moved
+// offers a stall, to keep the search small: one that begins between two steps of an instant is not searched.
 func (r *Run) choices(first *call, moved bool) []choice {
 	var out []choice
 	seen := map[string]bool{first.name: true}
@@ -461,6 +469,7 @@ func (r *Run) step() bool {
 		r.mu.Unlock()
 	case drop:
 		r.pending = r.pending[1:]
+		r.dropped = true
 		r.mu.Unlock()
 	case stall:
 		// The nth stall lasts 2^n ns more than the scenario's time, so that it ends at an instant no timer falls on,

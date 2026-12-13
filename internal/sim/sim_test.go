@@ -253,6 +253,21 @@ func TestACallerWhoseContextEndsWhileItsCallIsHeldGetsItsErrorAndTheCallStillLan
 	}
 }
 
+func TestARunKnowsWhetherItDroppedACall(t *testing.T) {
+	for _, c := range []struct {
+		schedule string
+		want     bool
+	}{{"", false}, {"1:hold", false}, {"1:drop", true}} {
+		run(t, Options{}, mustParse(t, c.schedule), nil, func(r *Run) {
+			a := r.Process("A", nil).Gate(mem.New(), "")
+			_ = create(a, "a")
+			if got := r.Dropped(); got != c.want {
+				t.Errorf("under %q a call was dropped: %v, want %v", c.schedule, got, c.want)
+			}
+		})
+	}
+}
+
 func TestWhatAStallCaughtLandsOneATurnAndASecondStallEndsAtAnInstantOfItsOwn(t *testing.T) {
 	var seen []int
 	res := run(t, Options{Stall: 50 * time.Millisecond}, mustParse(t, "1:stall,2:stall"), nil, func(r *Run) {
@@ -276,6 +291,59 @@ func TestWhatAStallCaughtLandsOneATurnAndASecondStallEndsAtAnInstantOfItsOwn(t *
 	}
 	if at := res.trace[len(res.trace)-1].At; at != 100*time.Millisecond+3 {
 		t.Errorf("the second stall ended at %v", at)
+	}
+}
+
+func TestAHealEndsAStallForTheCallsThatComeAfterIt(t *testing.T) {
+	res := run(t, Options{Stall: time.Second}, mustParse(t, "1:stall"), nil, func(r *Run) {
+		a := r.Process("A", nil).Gate(mem.New(), "")
+		_ = create(a, "a")
+		r.Heal()
+		time.Sleep(time.Millisecond)
+		if err := create(a, "b"); err != nil {
+			r.Errorf("a call after the heal was answered %v", err)
+		}
+	})
+	if len(res.failures) > 0 {
+		t.Error(res.failures)
+	}
+}
+
+func TestAStallCatchesNoCallOfAPausedProcess(t *testing.T) {
+	j := mem.New()
+	res := run(t, Options{Stall: 150 * time.Millisecond}, mustParse(t, "1:pause,3:stall"), nil, func(r *Run) {
+		a, b := r.Process("A", nil).Gate(j, ""), r.Process("B", nil).Gate(j, "")
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for _, k := range []string{"a0", "a1", "a2", "a3"} {
+				_ = create(a, k)
+			}
+		})
+		wg.Go(func() {
+			_ = create(b, "b0")
+			time.Sleep(250 * time.Millisecond)
+			_ = create(b, "b1")
+		})
+		wg.Wait()
+		time.Sleep(time.Second)
+	})
+	if keys, _ := j.List(context.Background(), ""); len(res.failures) > 0 || slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, "a") }) {
+		t.Errorf("a paused process's calls landed: %v, %v\n%s", keys, res.failures, strings.Join(lines(res), "\n"))
+	}
+}
+
+func TestWhatAStallCaughtLandsBeforeAnyCallThatComesAfterIt(t *testing.T) {
+	res := run(t, Options{Stall: 50 * time.Millisecond}, mustParse(t, "1:stall"), nil, func(r *Run) {
+		j := mem.New()
+		a, b := r.Process("A", nil).Gate(j, ""), r.Process("B", nil).Gate(j, "")
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _ = create(a, "a"), create(a, "a1") })
+		wg.Go(func() { _ = create(b, "b") })
+		wg.Wait()
+	})
+	want := []string{"1 0s A1:create:a stall", "stall 50.000001ms A1:create:a land ok", "stall 50.000001ms B1:create:b land ok", "2 50.000001ms A1:create:a1 answer ok"}
+	if got := lines(res); len(res.failures) > 0 || !slices.Equal(got, want) {
+		t.Errorf("made %q, %v", got, res.failures)
 	}
 }
 
