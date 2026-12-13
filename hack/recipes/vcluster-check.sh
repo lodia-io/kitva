@@ -3,7 +3,8 @@
 # certificate and one whose certificate another CA signed, and answer one with the client certificate, that the scratch
 # holds keys and leases and takes an Event made through the virtual cluster, the seconds to the next acknowledged write
 # after a stop in order and after a kill of the writer, a ConfigMap written before each read back after it, that the stop
-# handed the lock over released, and the requests each Kitva sends the bucket at rest. Every wait has a bound.
+# handed the lock over released and the kill left it to the standby within 10 s, and the requests each Kitva sends the
+# bucket at rest, of which a standby that the writer answers sends none. Every wait has a bound.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -13,8 +14,10 @@ VIRTUAL=(kubectl --kubeconfig tenant-a.kubeconfig)
 NODE=kitva-control-plane
 REST=${REST:-180}
 MAX_APPENDS=6
-# A writer at rest writes its lock to answer the standby, which asks every 30 s.
-MAX_LOCK_WRITES=$((REST / 30 + 2))
+# Within 10 s is the standby that asked the writer; one that cannot ask takes up to 38 s.
+MAX_TAKEOVER=10
+# One answer of the writer may come too late on a busy node, and makes one challenge, one write of the lock by each.
+MAX_LOCK_WRITES=1
 ETCD_PORT=12379
 WORK=$(mktemp -d)
 
@@ -48,11 +51,14 @@ gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 # A count prints in exponent form from a million on, so it is read as a number.
 requests() { metrics "$1" | awk '/^kitva_bucket_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
 
-# Prints what a Kitva sent the bucket between its two snapshots, and fails if a count went down, if nothing was counted,
-# if the call named as $3 was not sent, or if the log took more appends than $4 or the lock more writes than $5, where
-# they are given.
+# How many of the calls $2 a Kitva made between its two snapshots.
+sent() { awk -v op="$2" 'NR == FNR { before[$1] = $2; next } $1 == op { n = $2 - before[$1] } END { printf "%.0f", n }' "$WORK/$1.before" "$WORK/$1.after"; }
+
+# Prints what a Kitva sent the bucket between its two snapshots, and fails if a count went down or nothing was counted,
+# if the log took more appends than $3 or the lock more writes than $4, if the call named as $5 was not sent, or if all
+# calls are more than $6, where they are given.
 table() {
-  awk -v label="$1 $2" -v must="${3:-}" -v max="${4:-}" -v locks="${5:-}" '
+  awk -v label="$1 $2" -v max="$3" -v locks="$4" -v must="${5:-}" -v most="${6:-}" '
     NR == FNR { before[$1] = $2; next }
     {
       delta = $2 - before[$1]
@@ -66,7 +72,7 @@ table() {
     }
     END {
       printf "%s:%s (total %.0f)\n", label, calls, total
-      if (n == 0 || down || (must != "" && sent <= 0) || (max != "" && appended > max) || (locks != "" && replaced > locks)) exit 1
+      if (n == 0 || down || (must != "" && sent <= 0) || appended > max || replaced > locks || (most != "" && total > most)) exit 1
     }' "$WORK/$1.before" "$WORK/$1.after"
 }
 
@@ -249,12 +255,21 @@ kill_value=kill-$(now)
 mark before-kill "$kill_value"
 old=$(writer)
 id=$("${KITVA[@]}" get pod "$old" -o jsonpath='{.status.containerStatuses[0].containerID}')
+killed=$(docker exec "$NODE" date +%s.%N)
 docker exec "$NODE" crictl stop --timeout 0 "${id#containerd://}" >/dev/null
 start=$(now)
 acked=$(acknowledged "$start")
 echo "kill: $old was killed; the first write acknowledged after it came $acked s later"
 retry 120 one_writer || fail "no Kitva pod became the writer in 120 s"
-echo "kill: $(writer) took over from $old"
+new=$(writer)
+[ "$new" != "$old" ] || fail "the container that the kubelet started again in $old took the lock, and not the standby"
+took=$("${KITVA[@]}" logs "$new" | python3 -c '
+import datetime, re, sys
+taken = re.findall(r"^time=(\S+) .*msg=.the lock is taken.", sys.stdin.read(), re.M)[-1]
+at = datetime.datetime.fromisoformat(taken.replace("Z", "+00:00")).timestamp()
+print("%.1f" % (at - float(sys.argv[1])))' "$killed") || fail "$new did not log that it took the lock"
+echo "kill: $new, the standby, took the lock $took s after the kill"
+awk -v took="$took" -v most="$MAX_TAKEOVER" 'BEGIN { exit !(took <= most) }' || fail "the standby took the lock more than $MAX_TAKEOVER s after the kill, as one that cannot ask the writer does"
 retry 120 settled || fail "the Kitva pods did not settle in 120 s after the kill"
 kept before-stop "$stop_value" "kill"
 kept before-kill "$kill_value" "kill"
@@ -268,9 +283,11 @@ requests "$follower" > "$WORK/standby.before"
 sleep "$REST"
 unrestarted
 [ "$(writer)" = "$leader" ] || fail "the writer was $leader before the rest and is $(writer) after it, so the counts are of the wrong roles"
-requests "$leader" > "$WORK/writer.after"
 requests "$follower" > "$WORK/standby.after"
+requests "$leader" > "$WORK/writer.after"
 unrestarted
 echo "requests to the bucket in $REST s at rest, by call:"
-table writer "$leader" get "$MAX_APPENDS" "$MAX_LOCK_WRITES" || fail "a count of the writer went down, nothing was counted, the writer sent no get, its log took more than $MAX_APPENDS appends, or it wrote its lock more than $MAX_LOCK_WRITES times"
-table standby "$follower" get || fail "a count of the standby went down, nothing was counted, or the standby sent no get"
+table writer "$leader" "$MAX_APPENDS" "$MAX_LOCK_WRITES" get || fail "a count of the writer went down, nothing was counted, its log took more than $MAX_APPENDS appends, it wrote its lock more than $MAX_LOCK_WRITES times, or it sent no get"
+# A standby that is answered reads only what the log grew by, up to four calls for an append; a late answer costs 25 more.
+most=$((4 * $(sent writer append) + 25 * $(sent standby replace)))
+table standby "$follower" 0 "$MAX_LOCK_WRITES" "" "$most" || fail "a count of the standby went down, nothing was counted, or it sent the bucket more than $most calls, where it was to ask the writer"

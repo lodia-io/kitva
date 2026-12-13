@@ -34,6 +34,9 @@ const (
 
 var catchUpTimeout = time.Minute
 
+// pathless is the traffic whose standbys reach the writer through the journal alone.
+const pathless = "EtcdTrafficDeleteLeases"
+
 type Profile struct {
 	Name    string
 	Traffic traffic.Traffic
@@ -59,6 +62,8 @@ type Scenario struct {
 	Failpoint          Failpoint
 }
 
+func (s Scenario) advertises() bool { return s.Profile.Name != pathless }
+
 func (s Scenario) Name() string {
 	checkpoints := "Default"
 	if s.CheckpointSegments > 0 {
@@ -81,7 +86,7 @@ func Run(ctx context.Context, t *testing.T, lg *zap.Logger, s Scenario, binary s
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(logs)
-	c, err := NewCluster(Options{Processes: s.Processes, CheckpointSegments: s.CheckpointSegments, Binary: binary, LogDir: logs})
+	c, err := NewCluster(Options{Processes: s.Processes, CheckpointSegments: s.CheckpointSegments, Advertise: s.advertises(), Binary: binary, LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}

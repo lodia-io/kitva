@@ -25,7 +25,12 @@ spec:
             - -key-file=/pki/tls.key
             - -trusted-ca-file=/pki/ca.crt
             - -client-cert-auth
+            - -advertise=$(POD_IP):9090
           env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:

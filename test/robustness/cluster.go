@@ -33,8 +33,11 @@ const (
 type Options struct {
 	Processes          int
 	CheckpointSegments int
-	Binary             string
-	LogDir             string
+	// Advertise has each process say in its lock where its admin port is, so that a standby asks the writer there;
+	// without it a standby asks through the journal alone.
+	Advertise bool
+	Binary    string
+	LogDir    string
 }
 
 type Cluster struct {
@@ -94,6 +97,9 @@ func NewCluster(opts Options) (*Cluster, error) {
 			"-listen", p.api, "-admin", p.admin,
 			"-journal", "unix://" + p.socket + "?prefix=" + Prefix,
 			"-lock-ttl", LockTTL.String(), "-lock-renew", LockRenew.String(),
+		}
+		if opts.Advertise {
+			p.args = append(p.args, "-advertise", p.admin)
 		}
 		if opts.CheckpointSegments > 0 {
 			p.args = append(p.args, "-checkpoint-segments", strconv.Itoa(opts.CheckpointSegments))

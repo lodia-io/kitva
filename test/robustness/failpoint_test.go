@@ -75,7 +75,10 @@ func callsTheJournalAgain(t *testing.T, c *Cluster, p *Process) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	require.NoError(t, c.reached(ctx, p, c.Store.Len()), "process %d never called the journal again", p.Index)
+	mark := c.Store.Len()
+	_, err := clientOf(t, c).Put(ctx, "again", "1")
+	require.NoError(t, err, "the log did not grow, and a standby that is answered calls the journal only once it has")
+	require.NoError(t, c.reached(ctx, p, mark), "process %d never called the journal again", p.Index)
 }
 
 func TestPauseTheWriterResumesItAndItCallsTheJournalAgain(t *testing.T) {
