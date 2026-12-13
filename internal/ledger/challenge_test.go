@@ -341,38 +341,55 @@ func TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts(t *
 }
 
 func TestATakeChallengedByAThirdNodeIsNeverValidOnceTheThirdTookIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, _ := writer(h)
-		a.Abandon()
-		b, bw := h.open()
-		bw.on("replace", "t/lock", lose, second).open()
-		bw.on("replace", "t/lock", fail, second, every)
-		began := h.acquire(b, &recorded{})
-		go func() {
-			if err := <-began; err == nil {
-				_ = b.Begin(h.ctx, &recorded{})
-			}
-		}()
-		time.Sleep(b.TTL - time.Millisecond)
-		c, _ := h.open()
-		taken := h.acquire(c, &recorded{})
-		for {
-			select {
-			case err := <-taken:
-				h.must(err)
-				if c.Term() != 3 {
-					t.Errorf("the third node took the lock at term %d, want 3, after the second's take", c.Term())
+	for _, c := range []struct {
+		name string
+		plan func(b *Ledger, bw *wire)
+	}{
+		{"it is found as the watch ends and no answer lands", func(b *Ledger, bw *wire) {
+			bw.on("replace", "t/lock", lose, second, meanwhile(func() {
+				bw.on("read", "t/log/*", late, meanwhile(func() { time.Sleep(b.TTL - b.TTL/12) })).open()
+			})).open()
+			bw.on("replace", "t/lock", fail, every)
+		}},
+		{"only the first answer lands", func(_ *Ledger, bw *wire) {
+			bw.on("replace", "t/lock", lose, second).open()
+			bw.on("replace", "t/lock", fail, second, every)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writer(h)
+				a.Abandon()
+				b, bw := h.open()
+				c.plan(b, bw)
+				began := h.acquire(b, &recorded{})
+				go func() {
+					if err := <-began; err == nil {
+						_ = b.Begin(h.ctx, &recorded{})
+					}
+				}()
+				time.Sleep(b.TTL - time.Millisecond)
+				third, _ := h.open()
+				taken := h.acquire(third, &recorded{})
+				for {
+					select {
+					case err := <-taken:
+						h.must(err)
+						if third.Term() != 3 {
+							t.Errorf("the third node took the lock at term %d, want 3, after the second's take", third.Term())
+						}
+						if b.Valid() {
+							t.Error("the second node counts its lock valid while the third holds it")
+						}
+						return
+					case <-time.After(time.Millisecond):
+					}
 				}
-				if b.Valid() {
-					t.Error("the second node counts its lock valid while the third holds it")
-				}
-				return
-			case <-time.After(time.Millisecond):
-			}
-		}
-	})
+			})
+		})
+	}
 }
 
 func TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge(t *testing.T) {
