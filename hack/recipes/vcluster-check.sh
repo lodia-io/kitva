@@ -279,6 +279,8 @@ leader=$(writer)
 follower=$(pods | grep -vx "$leader")
 restarted=$(restarts "$leader" "$follower")
 requests "$leader" > "$WORK/writer.before"
+# The standby reads what the writer appended before this count up to 2.5 s after it.
+sleep 3
 requests "$follower" > "$WORK/standby.before"
 sleep "$REST"
 unrestarted

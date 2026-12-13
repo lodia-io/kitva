@@ -34,7 +34,7 @@ type Options struct {
 	Processes          int
 	CheckpointSegments int
 	// Advertise has each process say in its lock where its admin port is, so that a standby asks the writer there;
-	// without it a standby asks through the journal alone.
+	// without it a standby challenges it in the lock alone.
 	Advertise bool
 	Binary    string
 	LogDir    string

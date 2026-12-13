@@ -30,6 +30,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   A challenge is answered once a read shows the lock of the same holder and term with a higher `seq` and marked `awaited`.
   A higher `seq` alone may be the write that confirmed the term or raised the floor, sent before the holder saw any challenge.
   Until then it is sent again, at once where its deadline cut it or the store refused it, and one `-lock-renew` later where it failed otherwise.
+  For one validity after a question that got no answer, that wait is a twelfth of the validity.
   The watch begins with the answer of the read that showed the challenge, and anew when the version changes.
   It reads the lock every twelfth of the validity, half a second at the defaults, at most half a `-lock-renew` apart, and last when the validity is full.
   The time between two answered reads counts for one `-lock-renew` at most.
@@ -46,9 +47,10 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   While the id and the term it knows answer, and the log ends where its own state does, it sends the journal nothing.
   When the log has grown it reads the new segments and then the lock, until a read of the lock succeeds: the floor may have passed what it has just read.
   It does so a `-lock-renew` after its last read of the lock at the soonest, so under steady writes it costs no more than one that cannot ask.
-  When no answer comes, or another id or term gives one, it reads the lock and challenges at once.
-  It asks again once the holder has answered a challenge, its own or another instance's, and the waits between challenges start over from one validity.
-  For one validity after the first answer that did not come it reads the lock every twelfth of it, so it takes a lock released in order within half a second.
+  When the answers stop, or another id or term gives one, it reads the lock and challenges at once.
+  It asks again once the holder has answered a challenge, its own or another instance's.
+  A question that was answered also starts the waits between challenges over at one validity.
+  For one validity after the first answer that did not come it reads the lock every twelfth of it, so it takes a lock released in order within half a second at the defaults.
   Where the lock has no address, or no answer has come from there since the last challenge, it challenges as above, and tries the address once after each challenge that is answered.
   No answer takes a lock or keeps it: every take waits out a challenge in the journal.
 - **A reader starts over once the floor passes it.**
@@ -130,12 +132,12 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   Kitva compares each side's own monotonic durations, so the holder's window ends before the taker's wait does, by the margin, whatever the wall clocks say.
 - **A lock kept by writing it costs a write every period**, for as long as the cluster exists and whether anybody waits for it or not: at S3 Standard's prices of 2026-12-06 in eu-central-1, $5.40 a million writes and $0.43 a million reads, the defaults' 30 a minute are $7.00 a month in writes and $0.56 in reads.
   What the periodic write told a waiting instance, a challenge tells it when it asks.
-- **An instance that waits and asks over the network costs the journal nothing**, and misses a dead writer within a second instead of at its next challenge:
+- **An instance that waits and asks over the network costs the journal nothing at rest**, and misses a dead writer within a second, at the defaults, instead of at its next challenge:
 
-  | at rest, 30 days at the same prices | requests an hour | cost | takes over after a kill |
+  | at rest and at the defaults, 30 days at the same prices | requests an hour | cost | takes over after a kill |
   |---|---|---|---|
   | the writer | 1,800 reads | $0.56 | |
-  | an instance that asks it | none | $0 | 6 to 6.5 s later, 6.5 to 7 s where the host hangs |
+  | an instance that asks it | none | $0 | 6 to 7 s later, 7.5 s at most where the host hangs |
   | an instance that cannot | 4,300 reads, 118 challenges and their answers | $2.25 | 4 to 38 s later |
 
 - **The holder's window ends before the watch does.**
@@ -160,13 +162,17 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 
 ## Consequences
 
-- **A takeover after a kill waits until a challenge has stood for the validity.**
-  A Kitva that starts after the kill challenges at once, and takes the lock after 6 s at the defaults, 8.5 s where the lock is awaited.
-  One that asked the writer takes it 6 to 7 s after the kill.
+- **A takeover after a kill waits until a challenge has stood for the validity**, 6 s at the defaults, which the times below are for.
+  A Kitva that starts after the kill challenges at once, and takes the lock after 6 s, 8.5 s where the lock is awaited.
+  One that asked the writer takes it 6 to 7 s after the kill, 7.5 s at most where the host hangs.
   One that could not ask takes it 4 to 38 s after the kill: its challenge may stand already, or the next may be 30 s away.
-  A writer that dies soon after a question went unanswered, or soon after it began, is seen at the next challenge: up to 15 s after the kill where the network had failed for a second, and up to 20 s where it had for two.
+  Where the writer had just begun, or the network had failed for a second shortly before the kill, the next challenge may be 8 s away, and the lock is taken 15 s after the kill at most.
+  Where the network had failed for two seconds the next one may be 14 s away, and the lock is taken 20 s after the kill at most.
+  The longer it had failed, the closer this comes to the 38 s above.
 - **An instance that is answered learns that it lost the journal only once the log grows** or the writer falls silent, since it sends the journal nothing before.
-- **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer, 1,200 writes an hour where one question in ten is lost.
+- **A path that loses questions costs writes of the lock**: each answer that fails to come after one that did makes a challenge and its answer.
+  Where one question in ten is lost at random, at the defaults, that is 1,000 writes an hour, and for over a third of the time nobody is asked.
+  A living writer that answers no question for a minute is challenged five times in it, which is ten writes.
 - **`/alive` asks nobody who they are**, like the rest of the admin port, and its answer is not signed.
   Whoever can answer at the address of a dead writer keeps an instance waiting, and can take no lock and change no data.
 - **The lock's validity rests on rule 9 of [the journals' contract](journals.md)**: once a read returned a new lock, no later read returns the old one, also while the answer of the write that made it is still to come.

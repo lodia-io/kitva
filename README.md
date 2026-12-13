@@ -123,8 +123,11 @@ Without them the API is served in plain text; one of them without the other, or 
 TLS 1.2 is the oldest version served, and neither the versions nor the ciphers have flags.
 
 Starting a second `kitva run` on a prefix a first one holds leaves the second waiting.
-Give both `-advertise <host>:<port>`, the address at which other nodes reach their `-admin` port: the second then asks the first there twice a second whether it lives, sends the journal nothing while nothing is written, and takes over 6 to 7 s after the first was killed, or within half a second after it released the lock on a stop in order.
-Without it, or where that address cannot be reached, the second asks in the lock, at its start, after one, two and four `-lock-ttl`s and then every five, and takes over 4 to 38 s after a kill, or within one `-lock-renew` after the release.
+Give both `-advertise <host>:<port>`, the address at which other nodes reach their `-admin` port.
+The second then asks the first there, every twelfth of `-lock-ttl`, whether it lives, and sends the journal nothing while nothing is written.
+At the defaults it takes over 6 to 7 s after the first was killed, or within half a second after it released the lock on a stop in order.
+Without `-advertise`, or where that address cannot be reached, the second challenges the first in the lock, at its start, after one, two and four `-lock-ttl`s and then every five.
+At the defaults it then takes over 4 to 38 s after a kill, or within 2 s after the release.
 
 ## Recipes
 

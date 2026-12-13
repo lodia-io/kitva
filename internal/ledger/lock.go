@@ -93,7 +93,8 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // Once a challenge is answered it asks the holder over the network, if it can. For as long as that answers it challenges
 // nobody, and reads the lock only after a pass over a log that has grown, so that no pass below a floor goes unnoticed. A
 // holder that falls silent is challenged at once, and for a TTL the lock is read every twelfth of that, since the holder
-// may be about to release it. One that never answered is left to the journal until the next challenge is answered.
+// may be about to release it. One that gave no answer since its last challenge is left to the journal until it answers the
+// next one there.
 //
 // A node that no holder has answered yet watches a challenge on an awaited lock for a Renew and a poll longer. A writer
 // that crashed and was started again challenges its own old lock before a node that waits has seen that challenge, and
@@ -105,7 +106,8 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // waiting, which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
 // started reading since the last read that succeeded makes the next Load restore, and takes nothing. A read and a write
 // that were cut get twice as long the next time, four times the first limit at most. A write that was cut is sent again at
-// once; a read that failed, and a write that failed otherwise, wait for a poll, and a challenge for a Renew.
+// once; a read that failed, and a write that failed otherwise, wait for a poll. A challenge that failed otherwise waits for
+// a Renew, and for a twelfth of a TTL within a TTL of a question missed.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	step := min(l.TTL/12, l.Renew/2)
 	reading, writing := l.Deadline, l.Deadline

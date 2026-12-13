@@ -118,7 +118,7 @@ The block above waits for `readyReplicas` of 1 instead.
 
 Each Kitva takes its own pod's address from the downward API and tells it to the other with `-advertise=$(POD_IP):9090`.
 The standby asks the writer there twice a second whether it lives, so it sends the bucket nothing while nothing is written, and misses a dead writer within a second.
-A NetworkPolicy that keeps the two pods from each other's port 9090 takes that away: the standby then asks through the bucket every 30 s, and takes over up to 38 s after a kill ([the lock](../decisions/the-lock.md)).
+A NetworkPolicy that keeps the two pods from each other's port 9090 takes that away: the standby then challenges the writer in the lock, every 30 s in the end, and takes over up to 38 s after a kill ([the lock](../decisions/the-lock.md)).
 On a pod network of IPv6 addresses alone the flag is `-advertise=[$(POD_IP)]:9090`.
 
 ### The probes

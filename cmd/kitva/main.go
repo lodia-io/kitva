@@ -200,7 +200,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
 	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz, /alive and /checkpoint are served")
-	advertise := fs.String("advertise", "", "the host:port at which other nodes reach this one's -admin: a node that waits for the lock asks the writer there whether it lives, and without it asks through the journal and takes over later")
+	advertise := fs.String("advertise", "", "the host:port at which other nodes reach this one's -admin: a node that waits for the lock asks the writer there whether it lives, and without it challenges the writer in the lock and takes over later")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long a challenge in the lock stands unanswered before the node that waits takes it")

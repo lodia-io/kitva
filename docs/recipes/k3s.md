@@ -155,7 +155,7 @@ Kitva keeps a lock in the journal and reads it with one `get` request each time;
 Both counts ran on 2026-12-13 on a Mac without k3s, with an idle Kitva on a directory, which wrote nothing in those three minutes.
 The last column is each row's `-lock-ttl`, the lock's validity ([the lock](../decisions/the-lock.md)), and CI did not time it.
 On the same Mac, at the defaults, a Kitva started right after `kill -9` of the one before it was the writer 6.2 and 6.3 s later, and the 60 s was timed nowhere.
-A Kitva that crashed, was killed or lost its host leaves the lock held, and the one that starts after it asks in the lock whether the holder lives and serves once that has stood unanswered for the lock's validity.
+A Kitva that crashed, was killed or lost its host leaves the lock held, and the one that starts after it challenges the holder in the lock and serves once that has stood unanswered for the lock's validity.
 Until then the API server cannot write.
 A stop in order, as `docker stop` and `docker restart` make it, releases the lock, and the next start takes it at once.
 It takes Kitva up to 7 s: up to 2 s for its streams to end and up to 5 s to release the lock ([node.go](../../internal/server/node.go)).
