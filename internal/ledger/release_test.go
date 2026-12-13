@@ -196,7 +196,7 @@ func TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake(t *testing.T) {
 			take.open()
 			<-answer.reached
 			return func() { h.must(answer.land()) }
-		}, 1, &kitvapb.Lock{Term: 1, Seq: 2}},
+		}, 1, &kitvapb.Lock{Term: 1, Seq: 2, Awaited: true}},
 		{"a take found that carries a floor past where the node read from", func(_ *harness, s *Ledger, sw *wire) func() {
 			sw.on("replace", "t/lock", lose).open()
 			sw.on("get", "t/lock", late, second, meanwhile(func() { s.from = 2 })).open()

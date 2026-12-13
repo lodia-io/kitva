@@ -397,6 +397,8 @@ func TestAnAnswerNeverBringsBackTheTagOfBeforeItsChallenge(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		a, _ := writer(h)
+		h.challenge()
+		time.Sleep(2 * a.Renew)
 		_, before, err := h.mem.Get(h.ctx, "t/lock")
 		h.must(err)
 		h.challenge()
@@ -515,8 +517,144 @@ func TestADeadHoldersLockIsTakenAValidityAfterTheFirstChallengeThatFollows(t *te
 							t.Fatalf("the lock of a holder killed after %v was taken under no challenge", killed)
 						}
 						first := stood[len(stood)-1].at
-						if took := time.Since(first); took > 6*time.Second || time.Since(at) > 38*time.Second {
+						within := 6*time.Second + time.Duration(standbys-1)*renew
+						if took := time.Since(first); took > within || time.Since(at) > 38*time.Second {
 							t.Errorf("the lock of a holder killed after %v was taken %v after the challenge that followed and %v after the kill", killed, took, time.Since(at))
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		awaited, answered bool
+		want              time.Duration
+	}{
+		{"a lock nobody awaits", false, false, 6 * time.Second},
+		{"an awaited lock", true, false, 8500 * time.Millisecond},
+		{"an awaited lock whose holder answered it", true, true, 6 * time.Second},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writerAtTheDefaults(h)
+				if c.awaited {
+					h.challenge()
+					time.Sleep(a.Renew)
+					synctest.Wait()
+				}
+				if !c.answered {
+					a.Abandon()
+				}
+				writes := h.recordLock()
+				_, _, taken := h.standby(defaults)
+				if c.answered {
+					time.Sleep(a.Renew)
+					synctest.Wait()
+					a.Abandon()
+				}
+				h.must(<-taken)
+				challenges := writes.challenges()
+				if got := time.Since(challenges[len(challenges)-1].at); got != c.want {
+					t.Errorf("it took the lock %v after its challenge, want %v", got, c.want)
+				}
+			})
+		})
+	}
+}
+
+func TestALockIsAwaitedFromAnAnsweredChallengeUntilTheNextTake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		awaited := func(when string, want bool) {
+			t.Helper()
+			if lock := h.mem.LockOf("t/"); lock.Awaited != want {
+				t.Errorf("%s the lock is %v, want it awaited: %v", when, lock, want)
+			}
+		}
+		awaited("before a challenge", false)
+		h.challenge()
+		awaited("under its first challenge", false)
+		time.Sleep(a.Renew)
+		synctest.Wait()
+		awaited("after the answer", true)
+		h.must(a.raise(h.ctx, a.done, 3))
+		awaited("after a floor", true)
+		a.Release(h.ctx)
+		awaited("after its release", true)
+		s, _ := h.open()
+		h.must(s.Acquire(h.ctx, func() {}))
+		awaited("after the next take", false)
+	})
+}
+
+func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testing.T) {
+	const trip = 30 * time.Millisecond
+	for _, c := range []struct {
+		name  string
+		again func(crashes int) time.Duration
+	}{
+		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }},
+		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }},
+	} {
+		for _, life := range []time.Duration{5 * time.Second, 10 * time.Second, 40 * time.Second} {
+			t.Run(fmt.Sprintf("%s, each time %v after it serves", c.name, life), func(t *testing.T) {
+				for phase := time.Duration(0); phase < 2*time.Second; phase += 400 * time.Millisecond {
+					synctest.Test(t, func(t *testing.T) {
+						h := newHarness(t)
+						defer h.close()
+						start := func() (l *Ledger, serves chan struct{}, crash func()) {
+							l, w := h.openWith(defaults)
+							w.Journal = &slow{Journal: h.mem, reads: trip, writes: trip}
+							ctx, cancel := context.WithCancel(h.ctx)
+							serves, ended := make(chan struct{}), make(chan struct{})
+							go func() {
+								defer close(ended)
+								state := &recorded{}
+								if l.Acquire(ctx, func() { _ = l.Load(ctx, state) }) == nil && l.Begin(ctx, state) == nil {
+									close(serves)
+								}
+							}()
+							return l, serves, func() {
+								cancel()
+								<-ended
+								l.Abandon()
+							}
+						}
+						_, serves, crash := start()
+						<-serves
+						time.Sleep(phase)
+						standby, took, _ := start()
+						for crashes := 1; ; crashes++ {
+							time.Sleep(life)
+							crash()
+							time.Sleep(c.again(crashes))
+							_, serves, crash = start()
+							select {
+							case <-took:
+							case <-serves:
+								if crashes == 2 {
+									t.Fatalf("with the standby started %v after the writer served, the writer serves again after its second crash", phase)
+								}
+								continue
+							}
+							break
+						}
+						for crashes := range 10 {
+							time.Sleep(life)
+							crash()
+							time.Sleep(c.again(crashes + 1))
+							_, _, crash = start()
+							if !standby.Valid() {
+								t.Fatalf("the standby that took the lock serves no more: the lock is %v", h.mem.LockOf("t/"))
+							}
 						}
 					})
 				}

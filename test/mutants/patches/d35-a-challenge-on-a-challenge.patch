@@ -4,12 +4,12 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -142,7 +142,7 @@
+@@ -164,7 +164,7 @@
  			return nil
- 		case tag == "" || held.Released || held.Challenger != "" && watched >= validity:
+ 		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
  			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
 -		case held.Challenger != "":
 +		case held.Challenger == l.id:
- 			poll = min(step, validity-watched)
- 		case held.Holder != asked.GetHolder() || held.Term != asked.GetTerm() || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
+ 			poll = min(step, watch-watched)
+ 		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
  			next = proto.Clone(held).(*kitvapb.Lock)

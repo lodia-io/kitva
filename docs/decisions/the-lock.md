@@ -5,7 +5,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 
 ## Decision
 
-- **`lock` is one JSON object**: `holder` (a random id made at each start), `term`, `ttlMs`, `released`, `seq`, `floor`, `collected` and `challenger`, the id of an instance that asks whether the holder lives.
+- **`lock` is one JSON object**: `holder` (a random id made at each start), `term`, `ttlMs`, `released`, `seq`, `floor`, `collected`, `challenger`, the id of an instance that asks whether the holder lives, and `awaited`, which says that the holder has answered a challenge in this term.
   Every write of its holder counts `seq` up and carries no challenger; a challenge changes the challenger alone.
   An object store's tag is a digest of the content, so an answer to a challenge that brought back the bytes of before it would let a write sent before the challenge land after the answer; `seq` prevents it.
 - **The floor is at or above every index of the log that a collection has trimmed.**
@@ -31,6 +31,13 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   The watch reads the lock every twelfth of the validity, half a second at the defaults, at most one `-lock-renew` apart, and for the last time when the validity is full.
   It counts from the answer of the read that showed the challenged version; a version that changed starts it anew, and the time between two answered reads counts for one `-lock-renew` at most.
   Between its challenges an instance reads the lock and the log's next index every `-lock-renew`.
+- **An instance that was just started lets one that has waited go first.**
+  The answer to a challenge marks the lock `awaited`, and every later write of its holder keeps the mark; a take makes a lock without it.
+  An instance whose own challenge no holder has answered yet watches a challenge on an awaited lock for one `-lock-renew` and one read of the watch longer than the validity, 8.5 s at the defaults.
+  A writer that crashes and is started again at once challenges its own old lock, and a standby sees that challenge up to one `-lock-renew` later.
+  With equal watches the writer took its lock back after every crash, and nobody served while it waited.
+  A lock that no other instance ever challenged carries no mark, so a lone node starts again as fast as the validity lets it.
+  No rule of safety rests on the mark: it only makes a watch longer.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.
   At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at its next pass, and takes the lock only at a later read.

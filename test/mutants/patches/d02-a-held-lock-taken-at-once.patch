@@ -5,12 +5,12 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -140,7 +140,7 @@
+@@ -162,7 +162,7 @@
  			l.hold(held, tag, sent)
  			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
  			return nil
--		case tag == "" || held.Released || held.Challenger != "" && watched >= validity:
+-		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
 +		case tag == "" || held.Released || held.Challenger != "" && watched >= 0:
  			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
  		case held.Challenger != "":
- 			poll = min(step, validity-watched)
+ 			poll = min(step, watch-watched)

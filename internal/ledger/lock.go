@@ -72,9 +72,11 @@ func (l *Ledger) writeLock(ctx context.Context, limit time.Duration, lock *kitva
 	return newTag, cut, err
 }
 
-// rewritten is what the holder of lock writes next: the same with a higher seq and no challenge.
+// rewritten is what the holder of lock writes next: the same with a higher seq and no challenge. One that answers a
+// challenge says from then on that the lock is awaited.
 func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 	next := proto.Clone(lock).(*kitvapb.Lock)
+	next.Awaited = lock.Awaited || lock.Challenger != ""
 	next.Challenger = ""
 	next.Seq++
 	return next
@@ -86,6 +88,10 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // most, so that a stall which holds up the holder's calls too hands nothing over. It challenges a holder it has not seen
 // before at once and then every Challenge, but never a lock that carries a challenge; a challenge counts once the lock has
 // carried it or the holder has written the lock since, and is sent again until then.
+//
+// A node that no holder has answered yet watches a challenge on an awaited lock for a Renew and a poll longer. A writer
+// that crashed and was started again challenges its own old lock before a node that waits has seen that challenge, and
+// would take the lock back every time.
 //
 // It takes a term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
 // terms, and the floor and how far collections finished from the lock it replaces. A read that finds this ledger's own
@@ -100,6 +106,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	var watched time.Duration
 	var last, challenged time.Time
 	var asked *kitvapb.Lock
+	answered := false
 	note := func(lock *kitvapb.Lock, tag string) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -129,7 +136,12 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		} else if err == nil && tag != l.lockTag {
 			note(nil, "")
 		}
-		validity := time.Duration(held.TtlMs) * time.Millisecond
+		same := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm()
+		answered = answered || same && held.Seq > asked.GetSeq()
+		watch := time.Duration(held.TtlMs) * time.Millisecond
+		if held.Awaited && !answered {
+			watch += l.Renew + step
+		}
 		var next *kitvapb.Lock
 		poll := l.Renew
 		switch {
@@ -150,11 +162,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			l.hold(held, tag, sent)
 			l.Log.InfoContext(ctx, "the lock is taken", "term", held.Term, "settled", true)
 			return nil
-		case tag == "" || held.Released || held.Challenger != "" && watched >= validity:
+		case tag == "" || held.Released || held.Challenger != "" && watched >= watch:
 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected}
 		case held.Challenger != "":
-			poll = min(step, validity-watched)
-		case held.Holder != asked.GetHolder() || held.Term != asked.GetTerm() || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
+			poll = min(step, watch-watched)
+		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
 			next = proto.Clone(held).(*kitvapb.Lock)
 			next.Challenger = l.id
 			asked, challenged = held, time.Now()

@@ -553,7 +553,9 @@ type Lock struct {
 	// first segments and a late append that landed after its index was trimmed.
 	Collected uint64 `protobuf:"varint,7,opt,name=collected,proto3" json:"collected,omitempty"`
 	// challenger is the id of a node that asks whether the holder lives, empty in what the holder writes.
-	Challenger    string `protobuf:"bytes,8,opt,name=challenger,proto3" json:"challenger,omitempty"`
+	Challenger string `protobuf:"bytes,8,opt,name=challenger,proto3" json:"challenger,omitempty"`
+	// awaited says that a node waits for this lock: the holder has answered a challenge in this term.
+	Awaited       bool `protobuf:"varint,10,opt,name=awaited,proto3" json:"awaited,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -642,6 +644,13 @@ func (x *Lock) GetChallenger() string {
 		return x.Challenger
 	}
 	return ""
+}
+
+func (x *Lock) GetAwaited() bool {
+	if x != nil {
+		return x.Awaited
+	}
+	return false
 }
 
 // Root is the object a branch's prefix starts with.
@@ -746,7 +755,7 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
 	"\vterm_starts\x18\x06 \x03(\x04R\n" +
 	"termStarts\x12)\n" +
-	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xcb\x01\n" +
+	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xe5\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -757,7 +766,9 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\tcollected\x18\a \x01(\x04R\tcollected\x12\x1e\n" +
 	"\n" +
 	"challenger\x18\b \x01(\tR\n" +
-	"challenger\"X\n" +
+	"challenger\x12\x18\n" +
+	"\aawaited\x18\n" +
+	" \x01(\bR\aawaited\"X\n" +
 	"\x04Root\x12\x16\n" +
 	"\x06parent\x18\x01 \x01(\tR\x06parent\x12\x1e\n" +
 	"\n" +

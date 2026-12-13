@@ -1,0 +1,14 @@
+A node started again watches no longer: `Acquire` watches a challenge on an awaited lock for the validity alone, so a writer that crashes over and over keeps the lock from a standby
+Fails: ./internal/ledger TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -140,7 +140,7 @@
+ 		answered = answered || same && held.Seq > asked.GetSeq()
+ 		watch := time.Duration(held.TtlMs) * time.Millisecond
+ 		if held.Awaited && !answered {
+-			watch += l.Renew + step
++			watch += 0
+ 		}
+ 		var next *kitvapb.Lock
+ 		poll := l.Renew

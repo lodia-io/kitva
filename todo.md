@@ -13,9 +13,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A prefix is at most 100 bytes, since `kitva fork` names a branch's prefix, less its last slash, in one segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.
   A pin named otherwise would lift it to what a name's 300 bytes leave.
 - `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
-- A node that is killed and started again over and over before it serves can keep the lock from a healthy standby.
-  Each start of it challenges the one before at once, sees that challenge half a second apart and takes the lock when it has stood for the validity; the standby sees it at its next read, up to `-lock-renew` later, so its own watch ends later every time.
-  It takes a node that never serves in its term: one whose appends took 2.5 s and whose writes of the lock were never answered, killed every 9 s and started a second later, left a tenant without a writer for the five minutes of a test beside a standby that lacked nothing.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
