@@ -232,3 +232,77 @@ func TestAnEmptyTagFromAStandbysReadOfTheLockTakesNothing(t *testing.T) {
 		}
 	})
 }
+
+func TestAWaitCountsFromTheAnswerOfTheReadThatFoundTheTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		s, sw := h.open()
+		slow := sw.on("get", "t/lock", hold)
+		taken := h.acquire(s, &recorded{})
+		<-slow.reached
+		time.Sleep(250 * time.Millisecond)
+		aw.mu.Lock()
+		aw.calls = nil
+		aw.mu.Unlock()
+		for len(aw.sent("replace", "t/lock")) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		synctest.Wait()
+		aw.on("replace", "t/lock", fail, every)
+		slow.open()
+		for {
+			select {
+			case err := <-taken:
+				h.must(err)
+				if a.Valid() {
+					t.Errorf("the standby holds the lock while the writer counts its own as valid")
+				}
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	})
+}
+
+func TestAWaitIsAsLongAsTheLockSays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		w := &wire{Journal: h.mem, t: t}
+		s, err := Open(h.ctx, Config{Journal: w, Prefix: "t/", TTL: 60 * time.Millisecond, Renew: 10 * time.Millisecond, Log: h.log})
+		h.must(err)
+		h.ledgers, h.wires = append(h.ledgers, s), append(h.wires, w)
+		aw.on("replace", "t/lock", fail, every)
+		h.must(<-h.acquire(s, &recorded{}))
+		if a.Valid() {
+			t.Errorf("the standby holds the lock while the writer counts its own as valid")
+		}
+	})
+}
+
+func TestTheHoldersWindowEndsASixthBeforeTheValidity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := writer(h)
+		aw.mu.Lock()
+		aw.calls = nil
+		aw.mu.Unlock()
+		for len(aw.sent("replace", "t/lock")) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		synctest.Wait()
+		aw.on("replace", "t/lock", fail, every)
+		time.Sleep(time.Until(aw.sent("replace", "t/lock")[0].at.Add(a.TTL - a.TTL/6 - time.Millisecond)))
+		if !a.Valid() {
+			t.Error("the lock is not valid 1 ms before the end of its window")
+		}
+		time.Sleep(time.Millisecond)
+		if a.Valid() {
+			t.Error("the lock is valid after a sixth of the validity was left")
+		}
+	})
+}

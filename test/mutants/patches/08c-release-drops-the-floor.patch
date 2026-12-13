@@ -1,13 +1,14 @@
 A write of the lock that drops the floor: in `Release`
 Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAStandbyRestoresPastARefillBeforeAFailedRead TestAStandbyRestoresPastARefillBeforeAReadWithAnEmptyTag TestAStandbyRestoresPastARefillInItsFirstLoad TestAStandbyRestoresPastARefillInItsLastPass TestAStandbyWhoseNextIndexWasCollectedRestores TestATakeRightAfterARefusedOneOnABranchRestoresInBegin TestATakeRightAfterARefusedOneRestoresInBegin TestATakeRightAfterARefusedOneWithNoRefillBegins TestEveryWriteOfTheLockCarriesTheFloor
 Fails without -race: ./internal/server TestTwoWriters
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -206,6 +206,7 @@
+@@ -250,6 +250,7 @@
  	tag := l.lockTag
  	l.mu.Unlock()
  	last.Released = true
 +	last.Floor = 0
  	last.Seq++
- 	if _, err := l.writeLock(ctx, last, tag); err != nil {
- 		l.Log.WarnContext(ctx, "the lock was not released", "err", err)
+ 	ctx, cancel := context.WithTimeout(ctx, 5*l.Deadline/2)
+ 	defer cancel()

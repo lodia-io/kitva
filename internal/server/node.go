@@ -145,9 +145,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	}
 	g.Stop()
 	if n.Ledger != nil && !errors.Is(err, ledger.ErrFenced) {
-		release, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		n.Ledger.Release(release)
+		n.Ledger.Release(context.Background())
 	}
 	return err
 }

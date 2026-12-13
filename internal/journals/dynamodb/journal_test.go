@@ -3,8 +3,15 @@ package dynamodb
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
 	"go.kitva.io/kitva/internal/journals/awsclient"
@@ -388,6 +396,68 @@ func TestBodiesWhoseDeletesFailForGoodAreLeftAndEachNamed(t *testing.T) {
 	}
 }
 
+type muteOnce struct {
+	journal.Journal
+	cancel  context.CancelFunc
+	deletes atomic.Int32
+}
+
+func (m *muteOnce) Delete(ctx context.Context, keys ...string) error {
+	m.cancel()
+	if m.deletes.Add(1) == 1 {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.Journal.Delete(ctx, keys...)
+}
+
+func TestADeleteOfABodyOutlivesItsCallAndGivesUpOnABucketThatNeverAnswers(t *testing.T) {
+	var calls sync.WaitGroup
+	for _, c := range []struct {
+		name  string
+		do    func(ctx context.Context, j *Journal, tag string) error
+		want  error
+		after int
+	}{
+		{"a create refused", func(ctx context.Context, j *Journal, _ string) error {
+			_, err := j.Create(ctx, "t/k", big('c'))
+			return err
+		}, journal.ErrRefused, 2},
+		{"a replace", func(ctx context.Context, j *Journal, tag string) error {
+			_, err := j.Replace(ctx, "t/k", []byte("small"), tag)
+			return err
+		}, nil, 1},
+		{"a delete, which tries again", func(ctx context.Context, j *Journal, _ string) error { return j.Delete(ctx, "t/k") }, nil, 0},
+	} {
+		j, _, bucket := open(t)
+		tag, err := j.Create(t.Context(), "t/k", big('b'))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		j.large = &muteOnce{Journal: bucket, cancel: cancel}
+		calls.Go(func() {
+			answered := make(chan error, 1)
+			go func() { answered <- c.do(ctx, j, tag) }()
+			select {
+			case err := <-answered:
+				if !errors.Is(err, c.want) {
+					t.Errorf("%s answered %v, want %v", c.name, err, c.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Errorf("%s is not back after 10 s", c.name)
+				return
+			}
+			if left := bodies(t, bucket); len(left) != c.after {
+				t.Errorf("%s left %v in the bucket, want %d bodies", c.name, left, c.after)
+			}
+		})
+	}
+	calls.Wait()
+}
+
 func TestADeleteItemThatFailsLeavesNoBodyOfTheItemsDeletedBesideIt(t *testing.T) {
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
@@ -719,11 +789,42 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	}
 }
 
-func TestBothClientsSendTheirRequestsThroughPlain(t *testing.T) {
+func TestBothClientsSendTheirRequestsThroughAwsclients(t *testing.T) {
+	want := awsclient.New(awshttp.NewBuildableClient())
 	j, _, _ := open(t)
 	for name, c := range map[string]*awsdynamodb.Client{"the client": j.client, "the client of the trims": j.trims} {
-		if _, ok := c.Options().HTTPClient.(awsclient.Plain); !ok {
-			t.Errorf("%s sends through %T", name, c.Options().HTTPClient)
+		if sends, ok := c.Options().HTTPClient.(awsclient.Plain); !ok || reflect.TypeOf(sends.Next) != reflect.TypeOf(want.Next) {
+			t.Errorf("%s sends through %T", name, sends.Next)
 		}
+	}
+}
+
+func TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle(t *testing.T) {
+	_, f, bucket := open(t)
+	protos := map[string]string{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protos[strings.TrimPrefix(r.Header.Get("X-Amz-Target"), "DynamoDB_20120810.")] = r.Proto
+		f.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CA_BUNDLE", ca)
+	j, err := New(t.Context(), "kitva", srv.URL, "", bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(t.Context(), "t/", 1, []byte("entry")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Trim(t.Context(), "t/", 1); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"PutItem": "HTTP/1.1", "DeleteItem": "HTTP/1.1"}; !maps.Equal(protos, want) {
+		t.Errorf("the table was spoken to in %v, want %v", protos, want)
 	}
 }

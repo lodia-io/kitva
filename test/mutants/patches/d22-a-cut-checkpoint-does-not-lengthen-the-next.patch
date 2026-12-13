@@ -1,0 +1,21 @@
+A cut checkpoint does not lengthen the next: `Checkpoint` gives every write the first limit
+Fails: ./internal/ledger TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -71,14 +71,11 @@
+ 			return err
+ 		}
+ 	}
+-	cut, err := within(ctx, (halfMinute*l.Deadline+sending(buf.Len()))<<l.cuts, func(ctx context.Context) error {
++	_, err := within(ctx, (halfMinute*l.Deadline+sending(buf.Len()))<<l.cuts, func(ctx context.Context) error {
+ 		_, err := l.Journal.Create(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes())
+ 		return err
+ 	})
+ 	if err != nil && !errors.Is(err, journal.ErrRefused) {
+-		if cut {
+-			l.cuts++
+-		}
+ 		return err
+ 	}
+ 	l.cuts = 0

@@ -10,8 +10,8 @@ import (
 )
 
 // Gate returns j as p reaches it: every call waits at the gate for the scheduler, but a call on keys or a log under
-// through, which nothing the schedule decides may touch, such as the probe's <prefix>probe/. The data of a write is
-// copied when the call is made.
+// through, which nothing the schedule decides may touch, such as the probe's <prefix>probe/. A call whose context has no
+// deadline fails the run, one that does not wait too. The data of a write is copied when the call is made.
 func (p *Process) Gate(j journal.Journal, through string) journal.Journal {
 	return &gate{j: j, p: p, through: through}
 }
@@ -22,7 +22,10 @@ type gate struct {
 	through string
 }
 
-func (g *gate) passes(names ...string) bool {
+func (g *gate) passes(ctx context.Context, op string, names ...string) bool {
+	if _, ok := ctx.Deadline(); !ok {
+		g.p.run.Errorf("%s sent %s:%s with no deadline", g.p.name, op, strings.Join(names, "+"))
+	}
 	if g.through == "" {
 		return false
 	}
@@ -37,7 +40,7 @@ func (g *gate) passes(names ...string) bool {
 func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }
 
 func (g *gate) Get(ctx context.Context, key string) ([]byte, string, error) {
-	if g.passes(key) {
+	if g.passes(ctx, "get", key) {
 		return g.j.Get(ctx, key)
 	}
 	a := g.p.send(ctx, "get", key, false, func(ctx context.Context) returned {
@@ -48,7 +51,7 @@ func (g *gate) Get(ctx context.Context, key string) ([]byte, string, error) {
 }
 
 func (g *gate) Create(ctx context.Context, key string, data []byte) (string, error) {
-	if g.passes(key) {
+	if g.passes(ctx, "create", key) {
 		return g.j.Create(ctx, key, data)
 	}
 	data = slices.Clone(data)
@@ -60,7 +63,7 @@ func (g *gate) Create(ctx context.Context, key string, data []byte) (string, err
 }
 
 func (g *gate) Replace(ctx context.Context, key string, data []byte, tag string) (string, error) {
-	if g.passes(key) {
+	if g.passes(ctx, "replace", key) {
 		return g.j.Replace(ctx, key, data, tag)
 	}
 	data = slices.Clone(data)
@@ -72,7 +75,7 @@ func (g *gate) Replace(ctx context.Context, key string, data []byte, tag string)
 }
 
 func (g *gate) List(ctx context.Context, dir string) ([]string, error) {
-	if g.passes(dir) {
+	if g.passes(ctx, "list", dir) {
 		return g.j.List(ctx, dir)
 	}
 	a := g.p.send(ctx, "list", dir, false, func(ctx context.Context) returned {
@@ -83,7 +86,7 @@ func (g *gate) List(ctx context.Context, dir string) ([]string, error) {
 }
 
 func (g *gate) Delete(ctx context.Context, keys ...string) error {
-	if g.passes(keys...) {
+	if g.passes(ctx, "delete", keys...) {
 		return g.j.Delete(ctx, keys...)
 	}
 	keys = slices.Clone(keys)
@@ -93,7 +96,7 @@ func (g *gate) Delete(ctx context.Context, keys ...string) error {
 }
 
 func (g *gate) Append(ctx context.Context, log string, index uint64, data []byte) error {
-	if g.passes(log) {
+	if g.passes(ctx, "append", log) {
 		return g.j.Append(ctx, log, index, data)
 	}
 	data = slices.Clone(data)
@@ -103,7 +106,7 @@ func (g *gate) Append(ctx context.Context, log string, index uint64, data []byte
 }
 
 func (g *gate) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
-	if g.passes(log) {
+	if g.passes(ctx, "read", log) {
 		return g.j.Read(ctx, log, index)
 	}
 	a := g.p.send(ctx, "read", entry(log, index), false, func(ctx context.Context) returned {
@@ -114,7 +117,7 @@ func (g *gate) Read(ctx context.Context, log string, index uint64) ([]byte, erro
 }
 
 func (g *gate) Trim(ctx context.Context, log string, indexes ...uint64) error {
-	if g.passes(log) {
+	if g.passes(ctx, "trim", log) {
 		return g.j.Trim(ctx, log, indexes...)
 	}
 	indexes = slices.Clone(indexes)

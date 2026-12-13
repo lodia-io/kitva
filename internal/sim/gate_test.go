@@ -110,8 +110,10 @@ func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing
 			j := &echo{answer: answer}
 			want := o.call(context.Background(), &echo{answer: answer})
 			var got string
-			res := run(t, Options{}, nil, nil, func(r *Run) {
-				got = o.call(context.Background(), r.Process("A", nil).Gate(j, "t/probe/"))
+			res := run(t, Options{Stall: time.Second}, nil, nil, func(r *Run) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				got = o.call(ctx, r.Process("A", nil).Gate(j, "t/probe/"))
 			})
 			if len(res.failures) > 0 {
 				t.Fatal(res.failures)
@@ -126,9 +128,9 @@ func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing
 			if len(steps) != 1 || steps[0].Call != "A1:"+o.step {
 				t.Fatalf("%s made the steps %v, want one of A1:%s", o.name, steps, o.step)
 			}
-			faults := []choice{{kind: fail}, {kind: hold}, {kind: kill}, {kind: pause}}
+			faults := []choice{{kind: fail}, {kind: hold}, {kind: drop}, {kind: stall}, {kind: kill}, {kind: pause}}
 			if o.write {
-				faults = []choice{{kind: fail}, {kind: lose}, {kind: strand}, {kind: hold}, {kind: kill}, {kind: pause}}
+				faults = []choice{{kind: fail}, {kind: lose}, {kind: strand}, {kind: hold}, {kind: drop}, {kind: stall}, {kind: kill}, {kind: pause}}
 			}
 			if !slices.Equal(steps[0].Choices, faults) {
 				t.Errorf("%s may %v, want %v", o.name, steps[0].Choices, faults)
@@ -143,8 +145,10 @@ func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
 		res := run(t, Options{}, nil, nil, func(r *Run) {
 			j := &echo{}
 			g := r.Process("A", nil).Gate(j, through)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
 			for _, o := range operations(prefix) {
-				_ = o.call(context.Background(), g)
+				_ = o.call(ctx, g)
 			}
 			if calls := j.calls(); len(calls) != 8 {
 				r.Errorf("the journal got %q", calls)
@@ -167,10 +171,25 @@ func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
 		}
 	}
 	res := run(t, Options{}, nil, nil, func(r *Run) {
-		_ = r.Process("A", nil).Gate(&echo{}, "t/probe/").Delete(context.Background(), "t/probe/x", "t/k")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_ = r.Process("A", nil).Gate(&echo{}, "t/probe/").Delete(ctx, "t/probe/x", "t/k")
 	})
 	if got := lines(res); !slices.Equal(got, []string{"1 0s A1:delete:t/probe/x+t/k answer ok"}) {
 		t.Errorf("a delete of a key under the prefix and one outside made %q", got)
+	}
+}
+
+func TestACallWithNoDeadlineFailsTheRun(t *testing.T) {
+	for _, through := range []string{"", "t/"} {
+		for _, o := range operations("t/") {
+			res := run(t, Options{}, nil, nil, func(r *Run) {
+				_ = o.call(context.Background(), r.Process("A", nil).Gate(&echo{}, through))
+			})
+			if len(res.failures) != 1 || !strings.HasPrefix(res.failures[0], "A1 sent "+o.name+":t/") || !strings.HasSuffix(res.failures[0], " with no deadline") {
+				t.Errorf("a %s with no deadline and %q passing failed its run with %q", o.name, through, res.failures)
+			}
+		}
 	}
 }
 

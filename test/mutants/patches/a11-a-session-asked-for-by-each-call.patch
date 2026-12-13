@@ -1,0 +1,14 @@
+Each call of a session's last minute asks S3 Express for the next one
+Fails: ./internal/journals/s3 TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt
+diff --git a/internal/journals/s3/s3.go b/internal/journals/s3/s3.go
+index 42a53d4..e65c437 100644
+--- a/internal/journals/s3/s3.go
++++ b/internal/journals/s3/s3.go
+@@ -51,7 +51,6 @@ func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error)
+ 			return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("SessionTimeout", sessionTimeout), middleware.Before)
+ 		})
+ 	})
+-	client = awss3.New(client.Options(), func(o *awss3.Options) { o.ExpressCredentials = sessions{o.ExpressCredentials} })
+ 	return &Journal{client: client, bucket: bucket}, nil
+ }
+ 

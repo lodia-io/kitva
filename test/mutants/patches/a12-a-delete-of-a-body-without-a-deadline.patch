@@ -1,0 +1,15 @@
+A delete of a body that no item names has no deadline, so a bucket that never answers holds its call
+Fails: ./internal/journals/dynamodb TestADeleteOfABodyOutlivesItsCallAndGivesUpOnABucketThatNeverAnswers
+diff --git a/internal/journals/dynamodb/dynamo.go b/internal/journals/dynamodb/dynamo.go
+index 33d7939..b5a8616 100644
+--- a/internal/journals/dynamodb/dynamo.go
++++ b/internal/journals/dynamodb/dynamo.go
+@@ -203,7 +203,7 @@ func (b *Journal) removeOne(ctx context.Context, client *awsdynamodb.Client, nam
+ 
+ // removeBody deletes a body that no item names, even when its call is cancelled: nothing would find it later.
+ func (b *Journal) removeBody(ctx context.Context, body string) error {
+-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
++	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+ 	defer cancel()
+ 	return b.large.Delete(ctx, body)
+ }

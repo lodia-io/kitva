@@ -3,13 +3,12 @@ Fails: ./internal/ledger TestABranchStandbyRestoresPastARefillInItsSource TestAS
 Fails: ./internal/server TestAFenceThatAStopMeetsEndsTheNodeWithTheFence
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/log.go b/internal/ledger/log.go
-index 3ebec59..db0fc98 100644
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -222,7 +222,7 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
- 		if errors.Is(err, journal.ErrRefused) {
- 			var got []byte
- 			if got, err = l.Journal.Read(ctx, l.Prefix, n); err == nil {
+@@ -239,7 +239,7 @@
+ 				reading = min(2*reading, 4*first)
+ 			}
+ 			if err == nil {
 -				if !bytes.Equal(got, data) {
 +				if !bytes.Equal(got, data) && false {
  					if l.done == nil {

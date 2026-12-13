@@ -125,10 +125,33 @@ func (p *plan) land() error {
 	return nil
 }
 
+type sent struct {
+	op, key string
+	at      time.Time
+	limit   time.Duration
+}
+
 type wire struct {
 	journal.Journal
+	t     *testing.T
 	mu    sync.Mutex
 	plans []*plan
+	calls []sent
+}
+
+func (w *wire) sent(op, key string) []sent {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	p := &plan{op: op, key: key}
+	return slices.DeleteFunc(slices.Clone(w.calls), func(s sent) bool { return !p.matches(s.op, s.key) })
+}
+
+func (w *wire) limits(op, key string) []time.Duration {
+	var limits []time.Duration
+	for _, s := range w.sent(op, key) {
+		limits = append(limits, s.limit)
+	}
+	return limits
 }
 
 func (w *wire) on(op, key string, m mode, opts ...func(*plan)) *plan {
@@ -169,6 +192,13 @@ func (w *wire) openAll() {
 }
 
 func (w *wire) through(ctx context.Context, op, key string, call func() error, late func()) error {
+	ends, ok := ctx.Deadline()
+	if !ok {
+		w.t.Errorf("%s:%s was sent with no deadline", op, key)
+	}
+	w.mu.Lock()
+	w.calls = append(w.calls, sent{op: op, key: key, at: time.Now(), limit: time.Until(ends)})
+	w.mu.Unlock()
 	p := w.pick(op, key)
 	if p == nil {
 		return call()
@@ -212,6 +242,9 @@ func (w *wire) through(ctx context.Context, op, key string, call func() error, l
 		}
 		return errBlank
 	default:
+		if p.answer != nil {
+			return p.answer
+		}
 		return errCut
 	}
 }
@@ -321,7 +354,7 @@ func (h *harness) open() (*Ledger, *wire) {
 
 func (h *harness) openAt(prefix string) (*Ledger, *wire) {
 	h.t.Helper()
-	w := &wire{Journal: h.mem}
+	w := &wire{Journal: h.mem, t: h.t}
 	l, err := Open(h.ctx, Config{Journal: w, Prefix: prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: h.log})
 	if err != nil {
 		h.t.Fatal(err)

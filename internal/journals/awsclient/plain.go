@@ -10,7 +10,7 @@ import (
 
 // Plain sends a request with a body that has only Read and Close.
 //
-// @todo delete the package and its uses once the body smithy-go hands net/http answers WriteTo after Close with no
+// @todo delete it and its uses once the body smithy-go hands net/http answers WriteTo after Close with no
 // error (https://github.com/aws/smithy-go/issues/719 and /751): net/http takes the io.EOF it answers for a failed
 // write and closes the connection under an answer still being read.
 type Plain struct{ Next aws.HTTPClient }

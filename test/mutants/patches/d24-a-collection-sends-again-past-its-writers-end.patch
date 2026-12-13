@@ -1,0 +1,19 @@
+A collection sends again past its writer's end: `uncut` checks that the writer has not ended before the first send alone
+Fails: ./internal/ledger TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore
+diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
+--- a/internal/ledger/checkpoint.go
++++ b/internal/ledger/checkpoint.go
+@@ -218,10 +218,10 @@
+ // run yet, so before each send it checks that the writer has not ended: a collection whose writer is fenced or stopped
+ // deletes and trims nothing more.
+ func (l *Ledger) uncut(ctx context.Context, stopped <-chan struct{}, what string, limit, most time.Duration, call func(context.Context) error) error {
++	if err := l.ended(stopped); err != nil {
++		return err
++	}
+ 	for ; ; limit = min(2*limit, most) {
+-		if err := l.ended(stopped); err != nil {
+-			return err
+-		}
+ 		cut, err := within(ctx, limit, call)
+ 		if !cut {
+ 			return err

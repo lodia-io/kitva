@@ -22,7 +22,7 @@ var ErrBrokenRule = errors.New("ledger: the journal breaks a rule of its contrac
 // returns ErrBrokenRule; any other failure ends the try, and the next one runs under a new id.
 func (l *Ledger) probe(ctx context.Context) error {
 	j := l.Journal
-	p := &prober{ctx: ctx, j: j, sent: map[string][][]byte{}}
+	p := &prober{ctx: ctx, j: j, limit: l.Deadline, sent: map[string][][]byte{}}
 	log := l.Prefix + "probe/" + l.id + "/"
 	dir := log + "objects/"
 	a, missing, lower, upper, big := dir+"a", dir+"missing", dir+"case/k", dir+"case/K", dir+"big"
@@ -36,7 +36,7 @@ func (l *Ledger) probe(ctx context.Context) error {
 	if _, err := p.create(a, []byte("1")); err != nil {
 		return err
 	}
-	if err := p.refused("a second create of "+a, a, []byte("2"), func(data []byte) error {
+	if err := p.refused("a second create of "+a, a, []byte("2"), func(ctx context.Context, data []byte) error {
 		_, err := j.Create(ctx, a, data)
 		return err
 	}); err != nil {
@@ -53,19 +53,19 @@ func (l *Ledger) probe(ctx context.Context) error {
 	if tag, err = p.replace(a, []byte("4"), tag); err != nil {
 		return err
 	}
-	if err := p.refused("a replace of "+a+" under a tag it no longer has", a, []byte("5"), func(data []byte) error {
+	if err := p.refused("a replace of "+a+" under a tag it no longer has", a, []byte("5"), func(ctx context.Context, data []byte) error {
 		_, err := j.Replace(ctx, a, data, old)
 		return err
 	}); err != nil {
 		return err
 	}
-	if err := p.refused("a replace of "+a+` under "0"`, a, []byte("6"), func(data []byte) error {
+	if err := p.refused("a replace of "+a+` under "0"`, a, []byte("6"), func(ctx context.Context, data []byte) error {
 		_, err := j.Replace(ctx, a, data, `"0"`)
 		return err
 	}); err != nil {
 		return err
 	}
-	if err := p.refused("a replace of the missing "+missing, missing, []byte("7"), func(data []byte) error {
+	if err := p.refused("a replace of the missing "+missing, missing, []byte("7"), func(ctx context.Context, data []byte) error {
 		_, err := j.Replace(ctx, missing, data, tag)
 		return err
 	}); err != nil {
@@ -86,7 +86,7 @@ func (l *Ledger) probe(ctx context.Context) error {
 		}
 	}
 	var keys []string
-	if err := p.send("a list of "+dir+"case/", func() (err error) {
+	if err := p.send("a list of "+dir+"case/", func(ctx context.Context) (err error) {
 		keys, err = j.List(ctx, dir+"case/")
 		return err
 	}); err != nil {
@@ -122,14 +122,14 @@ func (l *Ledger) probe(ctx context.Context) error {
 
 	entry := key(log, "log", 1)
 	p.sent[entry] = [][]byte{[]byte("9")}
-	err = p.send("an append of "+entry, func() error { return j.Append(ctx, log, 1, []byte("9")) }, journal.ErrRefused)
+	err = p.send("an append of "+entry, func(ctx context.Context) error { return j.Append(ctx, log, 1, []byte("9")) }, journal.ErrRefused)
 	if errors.Is(err, journal.ErrRefused) {
 		err = p.settle(entry, []byte("9"), func() ([]byte, error) { return p.read(log, 1) })
 	}
 	if err != nil {
 		return err
 	}
-	if err := p.refused("a second append of "+entry, entry, []byte("10"), func(data []byte) error {
+	if err := p.refused("a second append of "+entry, entry, []byte("10"), func(ctx context.Context, data []byte) error {
 		return j.Append(ctx, log, 1, data)
 	}); err != nil {
 		return err
@@ -148,7 +148,7 @@ func (l *Ledger) probe(ctx context.Context) error {
 	} else if !errors.Is(err, journal.ErrNotFound) {
 		return err
 	}
-	if err := p.send("a trim of "+entry, func() error { return j.Trim(ctx, log, 1) }); err != nil {
+	if err := p.send("a trim of "+entry, func(ctx context.Context) error { return j.Trim(ctx, log, 1) }); err != nil {
 		return err
 	}
 	if _, err := p.read(log, 1); err == nil {
@@ -161,25 +161,30 @@ func (l *Ledger) probe(ctx context.Context) error {
 
 // prober runs one try of the probe, and keeps the bytes it sent to each name.
 type prober struct {
-	ctx  context.Context
-	j    journal.Journal
-	sent map[string][][]byte
+	ctx   context.Context
+	j     journal.Journal
+	limit time.Duration
+	sent  map[string][][]byte
 }
 
 func brokenRule(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrBrokenRule, fmt.Sprintf(format, args...))
 }
 
-// send sends call again while its answer is not known, four times at most, and returns its answer. A refusal or
-// not found that the call cannot answer breaks a rule.
-func (p *prober) send(what string, call func() error, answers ...error) error {
+// send sends call again while its answer is not known, four times at most and with twice as long after one that was
+// cut, and returns its answer. A refusal or not found that the call cannot answer breaks a rule.
+func (p *prober) send(what string, call func(context.Context) error, answers ...error) error {
+	limit := p.limit
 	for i, wait := 1, 20*time.Millisecond; ; i, wait = i+1, 2*wait {
-		err := call()
+		cut, err := within(p.ctx, limit, call)
 		if err == nil || slices.ContainsFunc(answers, func(answer error) bool { return errors.Is(err, answer) }) {
 			return err
 		}
 		if errors.Is(err, journal.ErrRefused) || errors.Is(err, journal.ErrNotFound) {
 			return brokenRule("%s answered %v", what, err)
+		}
+		if cut {
+			limit *= 2
 		}
 		if i == 4 {
 			return fmt.Errorf("ledger: probe: %s: %w", what, err)
@@ -193,20 +198,20 @@ func (p *prober) send(what string, call func() error, answers ...error) error {
 }
 
 func (p *prober) delete(key string) error {
-	return p.send("a delete of "+key, func() error { return p.j.Delete(p.ctx, key) })
+	return p.send("a delete of "+key, func(ctx context.Context) error { return p.j.Delete(ctx, key) })
 }
 
 func (p *prober) read(log string, index uint64) (data []byte, err error) {
-	err = p.send("a read of "+key(log, "log", index), func() (err error) {
-		data, err = p.j.Read(p.ctx, log, index)
+	err = p.send("a read of "+key(log, "log", index), func(ctx context.Context) (err error) {
+		data, err = p.j.Read(ctx, log, index)
 		return err
 	}, journal.ErrNotFound)
 	return data, err
 }
 
 func (p *prober) get(key string) (data []byte, tag string, err error) {
-	err = p.send("a get of "+key, func() (err error) {
-		data, tag, err = p.j.Get(p.ctx, key)
+	err = p.send("a get of "+key, func(ctx context.Context) (err error) {
+		data, tag, err = p.j.Get(ctx, key)
 		return err
 	}, journal.ErrNotFound)
 	if err == nil && tag == "" {
@@ -230,11 +235,11 @@ func (p *prober) holds(key string, want []byte) (string, error) {
 }
 
 // write sends a write of data to key that must take effect, and returns its tag.
-func (p *prober) write(key string, data []byte, call func() (string, error)) (string, error) {
+func (p *prober) write(key string, data []byte, call func(context.Context) (string, error)) (string, error) {
 	p.sent[key] = append(p.sent[key], data)
 	var tag string
-	err := p.send("a write of "+key, func() (err error) {
-		tag, err = call()
+	err := p.send("a write of "+key, func(ctx context.Context) (err error) {
+		tag, err = call(ctx)
 		return err
 	}, journal.ErrRefused)
 	if errors.Is(err, journal.ErrRefused) {
@@ -250,11 +255,11 @@ func (p *prober) write(key string, data []byte, call func() (string, error)) (st
 }
 
 func (p *prober) create(key string, data []byte) (string, error) {
-	return p.write(key, data, func() (string, error) { return p.j.Create(p.ctx, key, data) })
+	return p.write(key, data, func(ctx context.Context) (string, error) { return p.j.Create(ctx, key, data) })
 }
 
 func (p *prober) replace(key string, data []byte, tag string) (string, error) {
-	newTag, err := p.write(key, data, func() (string, error) { return p.j.Replace(p.ctx, key, data, tag) })
+	newTag, err := p.write(key, data, func(ctx context.Context) (string, error) { return p.j.Replace(ctx, key, data, tag) })
 	if err == nil && newTag == tag {
 		return "", brokenRule("a replace of %s with other bytes kept its tag", key)
 	}
@@ -280,9 +285,9 @@ func (p *prober) settle(name string, want []byte, read func() ([]byte, error)) e
 }
 
 // refused sends a write of data to name that the journal must refuse.
-func (p *prober) refused(what, name string, data []byte, write func([]byte) error) error {
+func (p *prober) refused(what, name string, data []byte, write func(context.Context, []byte) error) error {
 	p.sent[name] = append(p.sent[name], data)
-	err := p.send(what, func() error { return write(data) }, journal.ErrRefused)
+	err := p.send(what, func(ctx context.Context) error { return write(ctx, data) }, journal.ErrRefused)
 	switch {
 	case err == nil:
 		return brokenRule("%s was accepted", what)

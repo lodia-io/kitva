@@ -42,8 +42,9 @@ func (l *Ledger) start(ctx context.Context, state State) error {
 }
 
 // follow reads the log by index: the next one alone, then windows that double up to 64, 16 reads in flight, each
-// applied in order up to its first absent index. A branch reads its source's log up to through, in windows that
-// end there, since the source writes on past it.
+// applied in order up to its first absent index. A read that was cut is sent again only once every earlier one of its
+// window is in, so one at a time: those cut together, since they share a slow link, would all be cut again. A branch
+// reads its source's log up to through, in windows that end there, since the source writes on past it.
 func (l *Ledger) follow(ctx context.Context, state State) error {
 	for n := uint64(1); ; n = min(2*n, 64) {
 		next := l.loaded.Load() + 1
@@ -53,11 +54,14 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		}
 		segments := make([]*kitvapb.Segment, count)
 		sizes := make([]int, count)
+		done := make([]chan struct{}, count)
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(16)
 		for i := range segments {
+			done[i] = make(chan struct{})
 			g.Go(func() error {
-				data, err := l.read(gctx, log, next+uint64(i))
+				defer close(done[i])
+				data, err := l.read(gctx, log, next+uint64(i), done[:i])
 				if errors.Is(err, journal.ErrNotFound) {
 					return nil
 				}
@@ -116,7 +120,7 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 	default:
 		return nil
 	}
-	data, err := l.get(ctx, k)
+	data, err := l.get(ctx, k, halfMinute*l.Deadline, endless)
 	if err != nil {
 		return fmt.Errorf("ledger: %s: %w", k, err)
 	}
@@ -208,8 +212,23 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 
 var errTaken = errors.New("ledger: the index is taken")
 
+// Stuck says whether an append in flight has not landed for a whole validity past its first deadline. The renewals go
+// on meanwhile, and the append that lands ends it.
+func (l *Ledger) Stuck() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.stuckAt.IsZero() && !time.Now().Before(l.stuckAt)
+}
+
+func (l *Ledger) stuckFrom(at time.Time) {
+	l.mu.Lock()
+	l.stuckAt = at
+	l.mu.Unlock()
+}
+
 // Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
-// segment is there instead, and this ledger must not be used again.
+// segment is there instead, and this ledger must not be used again. An append that was cut, and a read that was as it
+// settled whose segment is there, are sent again with twice as long, four times the first limit at most.
 func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	data, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
 	if err != nil {
@@ -217,11 +236,25 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	}
 	n := l.loaded.Load() + 1
 	k := key(l.Prefix, "log", n)
+	first := l.Deadline + sending(len(data))
+	l.stuckFrom(time.Now().Add(first + l.TTL))
+	defer l.stuckFrom(time.Time{})
+	writing, reading := first, first
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
-		err := l.Journal.Append(ctx, l.Prefix, n, data)
+		cut, err := within(ctx, writing, func(ctx context.Context) error { return l.Journal.Append(ctx, l.Prefix, n, data) })
+		if cut {
+			writing = min(2*writing, 4*first)
+		}
 		if errors.Is(err, journal.ErrRefused) {
 			var got []byte
-			if got, err = l.Journal.Read(ctx, l.Prefix, n); err == nil {
+			cut, err = within(ctx, reading, func(ctx context.Context) (err error) {
+				got, err = l.Journal.Read(ctx, l.Prefix, n)
+				return err
+			})
+			if cut {
+				reading = min(2*reading, 4*first)
+			}
+			if err == nil {
 				if !bytes.Equal(got, data) {
 					if l.done == nil {
 						return errTaken

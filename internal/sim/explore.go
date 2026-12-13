@@ -24,6 +24,8 @@ type Options struct {
 	Depth int
 	// Limit is how long a run may take in the bubble's time, a minute if zero; one that has not ended by then fails.
 	Limit time.Duration
+	// Stall is how long the store answers nobody once it stalls, in whole microseconds; zero offers no stall.
+	Stall time.Duration
 	// All goes on past a failing schedule, where the search stops at the first otherwise; KITVA_SIM_ALL=1 sets it.
 	All bool
 	// Twice runs every schedule twice and fails one whose two traces differ; KITVA_SIM_TWICE=1 sets it.
@@ -273,17 +275,20 @@ func marks(trace []Step) []mark {
 	var h maphash.Hash
 	h.SetSeed(seed)
 	for _, s := range trace {
-		if s.N <= 0 || s.Choices == nil {
+		if s.N < 0 {
 			continue
 		}
 		fmt.Fprintf(&h, "%d %q %q\n", s.At, s.Call, s.Choices)
-		out = append(out, mark{came: h.Sum64(), choices: len(s.Choices)})
+		if s.Choices != nil {
+			out = append(out, mark{came: h.Sum64(), choices: len(s.Choices)})
+		}
 		fmt.Fprintf(&h, "%q %q\n", s.Did, s.Result)
 	}
 	return out
 }
 
-// steps returns the trace without the scenario's notes: the scheduler's steps and what the heal did.
+// steps returns the trace without the scenario's notes: the scheduler's steps and what the heal and the end of a stall
+// did.
 func (res *result) steps() []Step {
 	var out []Step
 	for _, s := range res.trace {
@@ -340,7 +345,7 @@ func (res *result) report(n int) string {
 // run runs scenario under s in a bubble of its own. A run with a parent is checked against it up to its last
 // departure.
 func run(t *testing.T, opts Options, s schedule, parent *result, scenario func(*Run)) *result {
-	r := newRun(s, cmp.Or(opts.Limit, time.Minute))
+	r := newRun(s, cmp.Or(opts.Limit, time.Minute), opts.Stall)
 	name := cmp.Or(s.String(), "the default")
 	defer func() {
 		if v := recover(); v != nil {

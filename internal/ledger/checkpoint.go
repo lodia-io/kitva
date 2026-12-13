@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/protobuf/encoding/protodelim"
@@ -42,7 +43,8 @@ func (l *Ledger) SinceCheckpoint() (segments, size int) {
 	return l.sinceCkptN, l.sinceCkptB
 }
 
-// Checkpoint writes the state as of the segment at index.
+// Checkpoint writes the state as of the segment at index. The write is sent once, with half a minute and a second for
+// each MiB; after one that was cut the next checkpoint gets twice as long, until one lands.
 func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue, segments, size int) error {
 	header.LogIndex, header.Term, header.Keys = at, l.term.Load(), int64(len(kvs))
 	var starts []uint64
@@ -69,9 +71,17 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 			return err
 		}
 	}
-	if _, err := l.Journal.Create(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes()); err != nil && !errors.Is(err, journal.ErrRefused) {
+	cut, err := within(ctx, (halfMinute*l.Deadline+sending(buf.Len()))<<l.cuts, func(ctx context.Context) error {
+		_, err := l.Journal.Create(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes())
+		return err
+	})
+	if err != nil && !errors.Is(err, journal.ErrRefused) {
+		if cut {
+			l.cuts++
+		}
 		return err
 	}
+	l.cuts = 0
 	l.mu.Lock()
 	l.sinceCkptN -= segments
 	l.sinceCkptB -= size
@@ -173,7 +183,7 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
 		}
 		cancel()
 	}()
-	checkpoints, err := list(ctx, l.Journal, l.Prefix+"checkpoint/")
+	checkpoints, err := l.listUncut(ctx, stopped, l.Prefix+"checkpoint/")
 	if err != nil {
 		return err
 	}
@@ -181,15 +191,14 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
 		if err := l.raise(ctx, stopped, l.root.Through); err != nil {
 			return err
 		}
-		if err := l.Journal.Delete(ctx, pinKey(l.root.Parent, l.Prefix)); err != nil {
+		if err := l.deleteUncut(ctx, stopped, pinKey(l.root.Parent, l.Prefix)); err != nil {
 			return err
 		}
 	}
 	return l.collect(ctx, stopped, checkpoints)
 }
 
-// ended returns ErrFenced once the ledger is fenced, else errStopped once stopped is closed. A collection checks it
-// before each write, since the goroutine that cancels the collection's ctx may not have run yet.
+// ended returns ErrFenced once the ledger is fenced, else errStopped once stopped is closed.
 func (l *Ledger) ended(stopped <-chan struct{}) error {
 	select {
 	case <-l.lost:
@@ -202,6 +211,37 @@ func (l *Ledger) ended(stopped <-chan struct{}) error {
 	default:
 		return nil
 	}
+}
+
+// uncut makes a collection's call, and for as long as it is cut makes it again with twice as long, most at most; a call
+// that fails otherwise fails the collection. A journal may ignore ctx, and the goroutine that cancels it may not have
+// run yet, so before each send it checks that the writer has not ended: a collection whose writer is fenced or stopped
+// deletes and trims nothing more.
+func (l *Ledger) uncut(ctx context.Context, stopped <-chan struct{}, what string, limit, most time.Duration, call func(context.Context) error) error {
+	for ; ; limit = min(2*limit, most) {
+		if err := l.ended(stopped); err != nil {
+			return err
+		}
+		cut, err := within(ctx, limit, call)
+		if !cut {
+			return err
+		}
+		l.Log.WarnContext(ctx, "a collection's call was cut", "call", what, "after", limit, "err", err)
+	}
+}
+
+func (l *Ledger) listUncut(ctx context.Context, stopped <-chan struct{}, dir string) (keys []string, err error) {
+	err = l.uncut(ctx, stopped, "list "+dir, l.Deadline, minute*l.Deadline, func(ctx context.Context) (err error) {
+		keys, err = list(ctx, l.Journal, dir)
+		return err
+	})
+	return keys, err
+}
+
+func (l *Ledger) deleteUncut(ctx context.Context, stopped <-chan struct{}, keys ...string) error {
+	return l.uncut(ctx, stopped, "delete "+keys[0], halfMinute*l.Deadline, endless, func(ctx context.Context) error {
+		return l.Journal.Delete(ctx, keys...)
+	})
 }
 
 // raise asks the renewals for floor and returns once the lock as last written carries it: a renewal sent before
@@ -242,13 +282,16 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 		return err
 	}
 	pinned := map[uint64]bool{}
-	pins, err := list(ctx, l.Journal, l.Prefix+"pins/")
+	pins, err := l.listUncut(ctx, stopped, l.Prefix+"pins/")
 	if err != nil {
 		return err
 	}
 	for _, k := range pins {
-		data, _, err := l.Journal.Get(ctx, k)
-		if err != nil {
+		var data []byte
+		if err := l.uncut(ctx, stopped, "get "+k, l.Deadline, minute*l.Deadline, func(ctx context.Context) (err error) {
+			data, _, err = l.Journal.Get(ctx, k)
+			return err
+		}); err != nil {
 			return err
 		}
 		pin := &kitvapb.Root{}
@@ -264,12 +307,8 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 			drop = append(drop, k)
 		}
 	}
-	// A journal may ignore ctx, and a collection whose writer is fenced or stopped deletes and trims nothing more.
-	if err := l.ended(stopped); err != nil {
-		return err
-	}
 	if len(drop) > 0 {
-		if err := l.Journal.Delete(ctx, drop...); err != nil {
+		if err := l.deleteUncut(ctx, stopped, drop...); err != nil {
 			return err
 		}
 	}
@@ -282,9 +321,6 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 	l.Log.InfoContext(ctx, "collecting", "checkpoints", len(drop), "log from", from, "log floor", floor)
 	// Thousands of deletes in one request kept RustFS from answering the lock's renewal for seconds.
 	for lo := from; lo < floor; {
-		if err := l.ended(stopped); err != nil {
-			return err
-		}
 		hi := min(lo+100, floor)
 		var trim []uint64
 		l.mu.Lock()
@@ -295,7 +331,9 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 		}
 		l.mu.Unlock()
 		if len(trim) > 0 {
-			if err := l.Journal.Trim(ctx, l.Prefix, trim...); err != nil {
+			if err := l.uncut(ctx, stopped, "trim "+key(l.Prefix, "log", trim[0]), halfMinute*l.Deadline, endless, func(ctx context.Context) error {
+				return l.Journal.Trim(ctx, l.Prefix, trim...)
+			}); err != nil {
 				return err
 			}
 		}

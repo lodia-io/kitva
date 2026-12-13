@@ -409,7 +409,7 @@ func TestTheProbeRemovesWhatItWroteOnceItsContextHasEnded(t *testing.T) {
 
 func TestTheProbeReturnsWithinTheLocksValidityOnceCancelledOnAJournalThatStopsAnswering(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &wire{Journal: mem.New()}
+		w := &wire{Journal: mem.New(), t: t}
 		defer w.openAll()
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

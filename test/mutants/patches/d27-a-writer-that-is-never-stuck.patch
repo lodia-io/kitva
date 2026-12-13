@@ -1,0 +1,15 @@
+A writer that is never stuck: `Stuck` says no however long an append has not landed
+Fails: ./internal/ledger TestAWriterIsStuckAValidityAfterItsAppendsFirstDeadlineAndUntilItLands
+Fails: ./internal/server TestAStuckWriterTakesNoNewWriteUntilItsAppendLands
+diff --git a/internal/ledger/log.go b/internal/ledger/log.go
+--- a/internal/ledger/log.go
++++ b/internal/ledger/log.go
+@@ -217,7 +217,7 @@
+ func (l *Ledger) Stuck() bool {
+ 	l.mu.Lock()
+ 	defer l.mu.Unlock()
+-	return !l.stuckAt.IsZero() && !time.Now().Before(l.stuckAt)
++	return false
+ }
+ 
+ func (l *Ledger) stuckFrom(at time.Time) {

@@ -236,6 +236,44 @@ func TestAStandbyWhoseNextIndexWasCollectedRestores(t *testing.T) {
 	})
 }
 
+func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		s, sw := h.open()
+		state := &recorded{}
+		h.must(s.Load(h.ctx, state))
+		take := sw.on("replace", "t/lock", hold)
+		taken := h.acquire(s, state)
+		<-take.reached
+
+		h.must(b.Acquire(h.ctx, func() {}))
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 4, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 5, 4)
+		floor := h.mem.LockOf("t/").Floor
+		b.Release(h.ctx)
+		h.must(held.land())
+		sw.on("replace", "t/lock", lose).open()
+		sw.on("get", "t/lock", fail, skip(1))
+		take.open()
+		h.must(<-taken)
+		if len(sw.sent("replace", "t/lock")) != 2 {
+			t.Fatalf("S sent %d takes, want 2", len(sw.sent("replace", "t/lock")))
+		}
+		h.must(s.Begin(h.ctx, state))
+		if got := h.mem.LockOf("t/").Floor; got != floor {
+			t.Errorf("the lock S renewed carries floor %d, want %d", got, floor)
+		}
+		if !state.has(3) {
+			t.Errorf("S serves without the acknowledged revision 3: %s", state)
+		}
+	})
+}
+
 func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)

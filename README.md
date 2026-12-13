@@ -44,9 +44,9 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 56,952 of them, in 16 s on a Mac with 16 cores and 63 s at two of them: a departure delays, fails or reorders a journal call, loses its answer, answers an error while the call is still in flight, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 80,371 of them, in 58 s at four cores of a Mac and 100 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 9.2 million schedules, about an hour on all 16 cores, and peaks at about 19 GB of memory, most of it 1.5 KB a schedule that Go's runtime never frees ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 15 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
 `KITVA_SIM_PART=2/12` runs the second of twelve parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
@@ -104,7 +104,9 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
-`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer) and `POST /checkpoint`, in plain HTTP.
+`:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck) and `POST /checkpoint`, in plain HTTP.
+The writer renews its lock every `-lock-renew`, 2 s by default, and once the last renewal is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one lands; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
+A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:
@@ -190,7 +192,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
 | `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
 | `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
-| `test/mutants` | the patches that break the ledger and the server one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
+| `test/mutants` | the patches that break the ledger, the server and the stores' clients one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
 | `docs/decisions` | the decisions behind the code |
 
 ## Contributing

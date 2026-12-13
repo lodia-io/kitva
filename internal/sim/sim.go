@@ -7,9 +7,11 @@
 // within the process) is let through and answered. A departure makes one other choice at a step: a later pending
 // call through instead; the call fails before it takes effect; a write takes effect and its answer is lost; a write is
 // answered with an error while it stays in flight, to land later, as when a client gives up on a request its store
-// still has; the call is held in flight with its caller waiting, to land later; its process is killed or paused; a
-// held call lands; a paused process resumes. When nothing is pending, time moves to the next timer. Once the scenario
-// heals, every held call lands, every paused process resumes, and the steps after it make no departure.
+// still has; the call is held in flight with its caller waiting, to land later; the call is dropped, so it never takes
+// effect and its caller waits until its own context ends; the store stalls, so that for a time every call pending or
+// arriving stays in flight, and then each lands in the order above; its process is killed or paused; a held call lands;
+// a paused process resumes. When nothing is pending, time moves to the next timer. Once the scenario heals, a stall
+// ends, every held call lands, every paused process resumes, and the steps after it make no departure.
 package sim
 
 import (
@@ -45,6 +47,7 @@ const maxSteps = 10_000
 type Run struct {
 	schedule schedule
 	limit    time.Duration
+	stall    time.Duration
 	// arrived is made in the bubble, so that the scheduler's wait on it is one that lets the bubble's time move.
 	arrived chan struct{}
 
@@ -54,20 +57,32 @@ type Run struct {
 	slots    map[string]int
 	pending  []*call
 	held     []*call
+	caught   []*call
+	stalled  time.Time
+	stalls   int
 	paused   []*Process
 	steps    int
+	stepped  time.Time
+	dropped  bool
 	healing  bool
 	healed   bool
 	trace    []Step
 	failures []string
 }
 
-func newRun(s schedule, limit time.Duration) *Run {
-	return &Run{schedule: slices.Clone(s), limit: limit, slots: map[string]int{}}
+func newRun(s schedule, limit, stall time.Duration) *Run {
+	return &Run{schedule: slices.Clone(s), limit: limit, stall: stall, slots: map[string]int{}}
 }
 
 // Default says whether the run follows the default schedule, with no departure.
 func (r *Run) Default() bool { return len(r.schedule) == 0 }
+
+// Dropped says whether the run has dropped a call, whose caller waits for the whole of its deadline.
+func (r *Run) Dropped() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dropped
+}
 
 // Errorf fails the run; the scenario goes on.
 func (r *Run) Errorf(format string, args ...any) {
@@ -92,8 +107,8 @@ func (r *Run) Observe(f func()) {
 	r.observe = f
 }
 
-// Heal lands every held call and resumes every paused process at the scheduler's next turn; no step after it makes
-// a departure.
+// Heal ends a stall, lands every held call and resumes every paused process at the scheduler's next turn; no step after
+// it makes a departure.
 func (r *Run) Heal() {
 	r.mu.Lock()
 	r.healing = true
@@ -169,7 +184,7 @@ func order(a, b *call) int {
 }
 
 // send waits at the gate until the scheduler decides the call, or until ctx ends: a call still pending then is never
-// sent, and a call held in flight lands when the scheduler lands it.
+// sent, and a call in flight, held or caught by a stall, lands when the scheduler lands it.
 func (p *Process) send(ctx context.Context, op, key string, write bool, do func(context.Context) returned) returned {
 	r := p.run
 	c := &call{p: p, op: op, key: key, write: write, name: p.name + ":" + op + ":" + key, ctx: context.WithoutCancel(ctx), do: do, reply: make(chan returned, 1)}
@@ -180,9 +195,12 @@ func (p *Process) send(ctx context.Context, op, key string, write bool, do func(
 	}
 	p.arrivals++
 	c.seq = p.arrivals
-	if p.paused {
+	switch {
+	case p.paused:
 		p.queue = append(p.queue, c)
-	} else {
+	case time.Now().Before(r.stalled):
+		r.caught = append(r.caught, c)
+	default:
 		r.pending = append(r.pending, c)
 	}
 	r.mu.Unlock()
@@ -206,7 +224,8 @@ func (p *Process) send(ctx context.Context, op, key string, write bool, do func(
 }
 
 // Step is an entry of a run's trace: a numbered step of the scheduler, with the first pending call, what the step
-// did and the choices it had besides the default; an action of the heal (N 0); or a note of the scenario (N -1).
+// did and the choices it had besides the default; an action of the heal or of a stall's end, which Note names (N 0); or
+// a note of the scenario (N -1).
 type Step struct {
 	N       int
 	At      time.Duration
@@ -222,7 +241,7 @@ func (s Step) String() string {
 	case -1:
 		return fmt.Sprintf("     %9v  %s", s.At, s.Note)
 	case 0:
-		return fmt.Sprintf("heal %9v  %s %s %s", s.At, s.Call, s.Did, s.Result)
+		return fmt.Sprintf("%s %9v  %s %s %s", s.Note, s.At, s.Call, s.Did, s.Result)
 	}
 	return fmt.Sprintf("%4d %9v  %s %s %s", s.N, s.At, s.Call, s.Did, s.Result)
 }
@@ -269,12 +288,16 @@ func (r *Run) loop(done <-chan struct{}) {
 			r.Errorf("the run did not end within %d steps", maxSteps)
 			return
 		}
-		if r.heal() || r.step() {
+		if r.heal() || r.unstall() || r.step() {
 			continue
 		}
 		// Nothing is pending, so time moves to the next timer of the bubble; done is open here, since nothing has run
 		// since Wait.
-		idle := time.NewTimer(time.Second)
+		wait := time.Second
+		if left := time.Until(r.stalled); left > 0 {
+			wait = min(wait, left)
+		}
+		idle := time.NewTimer(wait)
 		select {
 		case <-r.arrived:
 		case <-done:
@@ -284,20 +307,19 @@ func (r *Run) loop(done <-chan struct{}) {
 	}
 }
 
-// heal lands the first held call in the fixed order, one a turn so that what its caller does next runs before the
-// next lands, and once none is held resumes every paused process, once the scenario has asked.
+// heal lands the first call in flight in the fixed order, one a turn so that what its caller does next runs before the
+// next lands, and once none is resumes every paused process, once the scenario has asked.
 func (r *Run) heal() bool {
 	r.mu.Lock()
 	if !r.healing || r.healed {
 		r.mu.Unlock()
 		return false
 	}
+	r.held, r.caught, r.stalled = append(r.held, r.caught...), nil, time.Time{}
 	if len(r.held) > 0 {
-		slices.SortFunc(r.held, order)
-		c := r.held[0]
-		r.held = r.held[1:]
+		c := pop(&r.held)
 		r.mu.Unlock()
-		r.record(Step{Call: c.name, Did: choice{kind: land}, Result: r.land(c)})
+		r.record(Step{Note: "heal", Call: c.name, Did: choice{kind: land}, Result: r.land(c)})
 		return true
 	}
 	r.healed = true
@@ -310,9 +332,29 @@ func (r *Run) heal() bool {
 	}
 	r.mu.Unlock()
 	for _, p := range paused {
-		r.record(Step{Did: choice{kind: resume, target: p.name}})
+		r.record(Step{Note: "heal", Did: choice{kind: resume, target: p.name}})
 	}
 	return true
+}
+
+// unstall lands the first call a stall caught in the fixed order, one a turn as heal does, once the stall is over.
+func (r *Run) unstall() bool {
+	r.mu.Lock()
+	if len(r.caught) == 0 || time.Now().Before(r.stalled) {
+		r.mu.Unlock()
+		return false
+	}
+	c := pop(&r.caught)
+	r.mu.Unlock()
+	r.record(Step{Note: "stall", Call: c.name, Did: choice{kind: land}, Result: r.land(c)})
+	return true
+}
+
+func pop(calls *[]*call) *call {
+	slices.SortFunc(*calls, order)
+	c := (*calls)[0]
+	*calls = (*calls)[1:]
+	return c
 }
 
 func (r *Run) land(c *call) string {
@@ -329,8 +371,9 @@ func (r *Run) land(c *call) string {
 
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
 // fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
-// answered with an error is a read that failed, so only a write offers lose and strand.
-func (r *Run) choices(first *call) []choice {
+// answered with an error is a read that failed, so only a write offers lose and strand. Only the first step after time moved
+// offers a stall, to keep the search small: one that begins between two steps of an instant is not searched.
+func (r *Run) choices(first *call, moved bool) []choice {
 	var out []choice
 	seen := map[string]bool{first.name: true}
 	for _, c := range r.pending[1:] {
@@ -343,7 +386,11 @@ func (r *Run) choices(first *call) []choice {
 	if first.write {
 		out = append(out, choice{kind: lose}, choice{kind: strand})
 	}
-	out = append(out, choice{kind: hold}, choice{kind: kill}, choice{kind: pause})
+	out = append(out, choice{kind: hold}, choice{kind: drop})
+	if moved && r.stall > 0 {
+		out = append(out, choice{kind: stall})
+	}
+	out = append(out, choice{kind: kill}, choice{kind: pause})
 	for _, name := range r.heldNames() {
 		out = append(out, choice{kind: land, target: name})
 	}
@@ -379,10 +426,12 @@ func (r *Run) step() bool {
 	slices.SortFunc(r.paused, func(a, b *Process) int { return order(&call{p: a}, &call{p: b}) })
 	first := r.pending[0]
 	r.steps++
+	now := time.Now()
 	s := Step{N: r.steps, Call: first.name, Did: choice{kind: answer}}
 	if !r.healed {
-		s.Choices = r.choices(first)
+		s.Choices = r.choices(first, !now.Equal(r.stepped))
 	}
+	r.stepped = now
 	if d := r.schedule.at(s.N); d != nil {
 		if d.choice.kind == nth {
 			if i, err := strconv.Atoi(d.choice.target); err == nil && i >= 1 && i <= len(s.Choices) {
@@ -417,6 +466,17 @@ func (r *Run) step() bool {
 	case hold:
 		r.pending = r.pending[1:]
 		r.held = append(r.held, first)
+		r.mu.Unlock()
+	case drop:
+		r.pending = r.pending[1:]
+		r.dropped = true
+		r.mu.Unlock()
+	case stall:
+		// The nth stall lasts 2^n ns more than the scenario's time, so that it ends at an instant no timer falls on,
+		// one set since an earlier stall among them.
+		r.stalled = now.Add(r.stall + 1<<r.stalls)
+		r.stalls++
+		r.caught, r.pending = r.pending, nil
 		r.mu.Unlock()
 	case strand:
 		r.pending = r.pending[1:]

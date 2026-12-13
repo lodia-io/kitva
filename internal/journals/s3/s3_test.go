@@ -2,7 +2,9 @@ package s3
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"encoding/pem"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -10,10 +12,17 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 
 	"go.kitva.io/kitva/internal/journals/awsclient"
 	"go.kitva.io/kitva/journal"
@@ -57,13 +66,17 @@ func newFake(t *testing.T) *fake {
 func (f *fake) journal() *Journal {
 	srv := httptest.NewServer(f)
 	f.t.Cleanup(srv.Close)
+	return f.at(srv, "bucket")
+}
+
+func (f *fake) at(srv *httptest.Server, bucket string) *Journal {
 	f.t.Setenv("AWS_ACCESS_KEY_ID", "key")
 	f.t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
 	f.t.Setenv("AWS_REGION", "us-east-1")
 	f.t.Setenv("AWS_PROFILE", "")
 	f.t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	f.t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-	j, err := New(f.t.Context(), srv.URL, "", "bucket")
+	j, err := New(f.t.Context(), srv.URL, "", bucket)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -591,9 +604,123 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	}
 }
 
-func TestTheClientSendsItsRequestsThroughPlain(t *testing.T) {
-	sends := newFake(t).journal().client.Options().HTTPClient
-	if _, ok := sends.(awsclient.Plain); !ok {
-		t.Errorf("the client sends through %T", sends)
+func TestTheClientSendsItsRequestsThroughAwsclients(t *testing.T) {
+	want := awsclient.New(awshttp.NewBuildableClient())
+	sends, ok := newFake(t).journal().client.Options().HTTPClient.(awsclient.Plain)
+	if !ok || reflect.TypeOf(sends.Next) != reflect.TypeOf(want.Next) {
+		t.Errorf("the client sends through %T", sends.Next)
+	}
+}
+
+func TestAStoreThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle(t *testing.T) {
+	f := newFake(t)
+	var protos []string
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protos = append(protos, r.Proto)
+		f.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CA_BUNDLE", ca)
+	if err := f.at(srv, "bucket").Append(t.Context(), "l/", 1, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(protos, []string{"HTTP/1.1"}) {
+		t.Errorf("the store was spoken to in %v", protos)
+	}
+}
+
+func (f *fake) withSessions(bucket string, live func(asked int32, r *http.Request) time.Duration) (*Journal, *atomic.Int32) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !r.URL.Query().Has("session") {
+			f.ServeHTTP(w, r)
+			return
+		}
+		expires := time.Now().Add(live(asked.Add(1), r)).UTC().Format(time.RFC3339)
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprintf(w, `<CreateSessionResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Credentials><SessionToken>token</SessionToken>`+
+			`<SecretAccessKey>secret</SecretAccessKey><AccessKeyId>key</AccessKeyId><Expiration>%s</Expiration></Credentials></CreateSessionResult>`, expires)
+	}))
+	f.t.Cleanup(srv.Close)
+	return f.at(srv, bucket), &asked
+}
+
+const directoryBucket = "kitva--usw2-az1--x-s3"
+
+func TestTheCallsOfASessionsLastMinuteAskForTheNextOnceAndNoneOfThemCutsIt(t *testing.T) {
+	answer, ended := make(chan struct{}), make(chan error, 4)
+	j, asked := newFake(t).withSessions(directoryBucket, func(asked int32, r *http.Request) time.Duration {
+		if asked == 1 {
+			return 30 * time.Second
+		}
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+		ended <- r.Context().Err()
+		return 5 * time.Minute
+	})
+	for index := uint64(1); index <= 4; index++ {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		err := j.Append(ctx, "l/", index, []byte("v"))
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for started := time.Now(); asked.Load() < 2 && time.Since(started) < 5*time.Second; {
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("the refresh ended with its call: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("a session was asked for %d times, want once at the start and once in its last minute", n)
+	}
+	close(answer)
+	if err := <-ended; err != nil {
+		t.Errorf("the refresh was cut: %v", err)
+	}
+}
+
+func TestASessionThatIsNeverAnsweredIsAskedForAgain(t *testing.T) {
+	j, asked := newFake(t).withSessions(directoryBucket, func(asked int32, r *http.Request) time.Duration {
+		if asked == 1 {
+			select {
+			case <-r.Context().Done():
+			case <-t.Context().Done():
+			}
+		}
+		return 5 * time.Minute
+	})
+	for started := time.Now(); ; {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		err := j.Append(ctx, "l/", 1, []byte("v"))
+		cancel()
+		if err == nil {
+			break
+		}
+		if kind(err) != notKnown || time.Since(started) > 10*time.Second {
+			t.Fatalf("after %v and %d requests for a session: %v", time.Since(started), asked.Load(), err)
+		}
+	}
+	if n := asked.Load(); n != 2 {
+		t.Errorf("a session was asked for %d times, want 2", n)
+	}
+}
+
+func TestABucketThatIsNoDirectoryIsAskedForNoSession(t *testing.T) {
+	j, asked := newFake(t).withSessions("bucket", func(int32, *http.Request) time.Duration { return time.Minute })
+	if err := j.Append(t.Context(), "l/", 1, []byte("v")); err != nil || asked.Load() != 0 {
+		t.Errorf("%v after %d requests for a session", err, asked.Load())
 	}
 }

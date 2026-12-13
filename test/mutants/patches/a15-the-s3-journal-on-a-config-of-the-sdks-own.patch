@@ -1,0 +1,23 @@
+The S3 journal loads its config as the SDK does, so its requests for credentials have no deadline and its calls go out over HTTP/2
+Fails: ./internal/journals/s3 TestAStoreThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle
+diff --git a/internal/journals/s3/s3.go b/internal/journals/s3/s3.go
+index 42a53d4..907ee5d 100644
+--- a/internal/journals/s3/s3.go
++++ b/internal/journals/s3/s3.go
+@@ -14,6 +14,7 @@ import (
+ 	"time"
+ 
+ 	"github.com/aws/aws-sdk-go-v2/aws"
++	"github.com/aws/aws-sdk-go-v2/config"
+ 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+ 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+ 	"github.com/aws/smithy-go"
+@@ -34,7 +35,7 @@ type Journal struct {
+ // New reads credentials and the region as the AWS SDK does, unless region is set; endpoint, when set, names an
+ // S3-compatible store, which is reached by path style.
+ func New(ctx context.Context, endpoint, region, bucket string) (*Journal, error) {
+-	cfg, err := awsclient.Load(ctx, region)
++	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+ 	if err != nil {
+ 		return nil, err
+ 	}

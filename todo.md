@@ -21,6 +21,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `-lock-ttl` and `-lock-renew` take any duration: with a validity of zero or less no node ever serves, and the probe's cleanup is sent under a context that has ended, so it removes nothing where the journal looks at its context; the directory journal does not.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
+- A node whose writes of the lock land and are never answered, while its reads, its refusals and its appends are, holds the lock and has it valid a quarter of the time: each renewal is settled only after its deadline, 3 s, and no standby sees the same tag for a whole validity.
+  Only a store or a path that loses successes alone does it.
 
 ## The server
 
@@ -37,6 +39,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `Compact` at revision 0 on a store never compacted is refused as compacted, where etcd, whose compacted revision starts at -1, accepts it; neither Kubernetes nor etcd's robustness traffic sends 0.
 - The header of a `Txn`'s answer, and so of unary `Put`'s and `DeleteRange`'s, and of a watch response that carries events as they commit, has no `raft_term`, which etcd sets in every answer's header.
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
+- `LeaseTimeToLive`, `LeaseLeases` and `LeaseKeepAlive` answer from the state as evaluated and not as durable: while a revoke's or a grant's append is in flight they show its outcome, and if the writer dies and the append never lands, the next writer holds the lease they said was gone, or not the one they showed.
 
 ## The probe
 
@@ -48,7 +51,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - `awsclient.Plain` in `internal/journals/awsclient` hides the `WriteTo` of every request body the S3 and DynamoDB journals send, since `safeWriteToReadCloser.WriteTo` of `github.com/aws/smithy-go` v1.28.11 returns `io.EOF` once the body is closed ([smithy-go#719](https://github.com/aws/smithy-go/issues/719), [smithy-go#751](https://github.com/aws/smithy-go/issues/751)).
   `net/http` drains a body after it has sent it, takes that `io.EOF` for a failed write and closes the connection: when the store's answer has begun before the drain, the rest of it is lost, and a call that needs it ends not known, with `use of closed network connection`.
-  Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): move `go.mod` to it, see `TestABodyDrainedAfterItsCloseIsNoError` pass with the wrapping in `Plain.Do` removed, delete the package, its three uses, the two tests that name it and this item, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
+  Undo it once a release of smithy-go returns no error there ([smithy-go#741](https://github.com/aws/smithy-go/pull/741) and [smithy-go#752](https://github.com/aws/smithy-go/pull/752) are open): move `go.mod` to it, see `TestABodyDrainedAfterItsCloseIsNoError` pass with the wrapping in `Plain.Do` removed, delete `Plain`, its two tests and this item, have `New` return its client itself and the two journals' tests look for that, and run `TestAValueOfItemMaxUnderTheLongestKeyIsAnItemAndOneByteMoreIsABody` on Linux 36,000 times with no failure.
+- A `credential_process` whose child outlives it stops every later call of the S3 and DynamoDB journals for good: the SDK's `processcreds` kills the process after a minute and then waits for its output to close, which the child still holds.
+  Every source of credentials that is asked over HTTP has 5 s a request.
 
 ## The S3 journal
 
@@ -67,7 +72,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   Nothing sweeps `large/`.
 - A 2xx with no body from something that is not the store reads as the store's answer: an absent item, an empty listing, and a write that landed.
 - A run of the kit leaves in the bucket the bodies its cancelled writes staged, 96 MiB on the fake.
-- A body's delete that runs after its call was cancelled has no deadline of its own, so a bucket that takes the request and never answers holds the call.
 - The lab's `bucket_list` in `lab/run.py` reads the table's items by attribute name, unchecked against the layout of an entry's item, and the lab runs on DynamoDB only in AWS.
 
 ## The directory journal

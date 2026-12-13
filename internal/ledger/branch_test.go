@@ -71,7 +71,7 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 		for rev := int64(3); rev <= 5; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
 		}
-		fw := &wire{Journal: h.mem}
+		fw := &wire{Journal: h.mem, t: t}
 		pin := fw.on("create", "t/pins/*", hold)
 		forked := make(chan error, 1)
 		go func() {
@@ -186,7 +186,7 @@ func TestABranchWhoseRootReadFailsOnceIsStillABranch(t *testing.T) {
 		_, err := Fork(h.ctx, h.mem, "t/", "x/")
 		h.must(err)
 
-		w := &wire{Journal: h.mem}
+		w := &wire{Journal: h.mem, t: t}
 		w.on("get", "x/root", fail)
 		x, err := Open(h.ctx, Config{Journal: w, Prefix: "x/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
 		h.must(err)
@@ -434,7 +434,7 @@ func TestAForkThatCannotReadItsSourcesLogFails(t *testing.T) {
 		h.checkpoint(a, 2, 2)
 		h.must(a.Append(h.ctx, txn(3)))
 		h.must(a.Append(h.ctx, txn(4)))
-		fw := &wire{Journal: h.mem}
+		fw := &wire{Journal: h.mem, t: t}
 		fw.on("read", key("t/", "log", 4), fail)
 		root, err := Fork(h.ctx, fw, "t/", "x/")
 		t.Logf("Fork with its read of 4 failing: %v, %v; pins %v", root, err, h.list("t/pins/"))
@@ -452,7 +452,7 @@ func TestAForkThatCannotReadItsSourcesLockFails(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		h.sourceUpToA()
-		fw := &wire{Journal: h.mem}
+		fw := &wire{Journal: h.mem, t: t}
 		fw.on("get", "t/lock", fail)
 		root, err := Fork(h.ctx, fw, "t/", "x/")
 		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
@@ -468,7 +468,7 @@ func TestAForkWhosePinIsNotWrittenFails(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		h.sourceUpToA()
-		fw := &wire{Journal: h.mem}
+		fw := &wire{Journal: h.mem, t: t}
 		fw.on("create", "t/pins/x", fail)
 		root, err := Fork(h.ctx, fw, "t/", "x/")
 		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
@@ -509,7 +509,7 @@ func TestAForkThatCannotReadTheBranchsLockFailsAndWritesNothing(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		h.sourceUpToA()
-		fw := &wire{Journal: h.mem}
+		fw := &wire{Journal: h.mem, t: t}
 		fw.on("get", "x/lock", fail)
 		root, err := Fork(h.ctx, fw, "t/", "x/")
 		pins := h.list("t/pins/")

@@ -36,16 +36,19 @@ const (
 	simPace        = 30 * time.Millisecond
 	simPoll        = 20 * time.Millisecond
 	simRestart     = 150 * time.Millisecond
+	simStall       = 500 * time.Millisecond
+	simDeadline    = 200 * time.Millisecond
 	simApart       = 100 * time.Microsecond
 	simWorkload    = 3*time.Second + simApart/2
 	simHeal        = 2 * time.Second
+	simHealDropped = 4 * time.Second
 	simHealPace    = simPace + 7*time.Microsecond
 	simUnanswered  = math.MaxInt64 / 2
 	simOrderBits   = 20
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Steps: 90, Schedules: []int{1, 250, 45_000, 6_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 90, Schedules: []int{1, 300, 65_000, 11_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -194,12 +197,12 @@ func (s *slot) up() (*instance, *Node) {
 	return in, n
 }
 
-func (s *slot) serving() (*instance, *Node) {
-	in, n := s.up()
+func (s *slot) serving() *Node {
+	_, n := s.up()
 	if n == nil || !n.Serving() {
-		return nil, nil
+		return nil
 	}
-	return in, n
+	return n
 }
 
 type quietListener struct {
@@ -240,7 +243,7 @@ func (w *world) start(s *slot) bool {
 	in.p = w.r.Process(s.name, in.kill)
 	s.current = in
 	s.mu.Unlock()
-	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
 	if err != nil {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true
@@ -305,13 +308,19 @@ func (w *world) client(id int, s *slot) {
 		if over {
 			return
 		}
-		in, n := s.serving()
+		in, n := s.up()
 		if n == nil {
 			time.Sleep(simPoll)
 			continue
 		}
 		acked := 0
-		if v, rev, ok := w.read(id, n); ok {
+		v, rev, err := w.read(id, n)
+		if noLeader(err) {
+			w.mu.Lock()
+			v, rev, err = int(w.last[0]), w.last[1], nil
+			w.mu.Unlock()
+		}
+		if err == nil {
 			acked = w.cas(id, n, v, rev)
 		}
 		if acked == 0 {
@@ -334,7 +343,7 @@ func (w *world) reader(id int, s *slot) {
 	defer w.readers.Done()
 	for {
 		if _, n := s.up(); n != nil {
-			w.read(id, n)
+			_, _, _ = w.read(id, n)
 		}
 		select {
 		case <-s.done:
@@ -344,12 +353,12 @@ func (w *world) reader(id int, s *slot) {
 	}
 }
 
-func (w *world) read(id int, n *Node) (int, int64, bool) {
+func (w *world) read(id int, n *Node) (int, int64, error) {
 	call := w.now()
 	got, err := (&kvServer{Server: n.Server}).Range(context.Background(), &pb.RangeRequest{Key: []byte("/counter")})
 	ret := w.now()
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, err
 	}
 	value, rev := 0, int64(0)
 	if len(got.Kvs) > 0 {
@@ -362,7 +371,7 @@ func (w *world) read(id int, n *Node) (int, int64, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.history = append(w.history, porcupine.Operation{ClientId: id, Input: regIn{}, Call: call, Output: regOut{value: value}, Return: ret})
-	return value, rev, true
+	return value, rev, nil
 }
 
 func (w *world) cas(id int, n *Node, old int, rev int64) int {
@@ -384,6 +393,8 @@ func (w *world) cas(id int, n *Node, old int, rev int64) int {
 	acked := 0
 	op := porcupine.Operation{ClientId: id, Input: in, Call: call, Output: regOut{ok: err == nil && got.Succeeded}, Return: ret}
 	switch {
+	case noLeader(err):
+		return 0
 	case err != nil:
 		w.unknown[value] = true
 		op.Output, op.Return = regOut{unknown: true}, simUnanswered
@@ -404,20 +415,24 @@ func (w *world) heal() {
 	if held := w.store.Indexes("t/"); len(held) > 0 {
 		end = held[len(held)-1]
 	}
-	bound := time.NewTimer(simHeal)
+	within := simHeal
+	if w.r.Dropped() {
+		within = simHealDropped
+	}
+	bound := time.NewTimer(within)
 	defer bound.Stop()
 	w.r.Heal()
-	go w.recover(end, bound)
+	go w.recover(end, bound, within)
 	select {
 	case <-w.recovered:
 	case <-bound.C:
 		w.mu.Lock()
-		w.r.Errorf("%v after %s", simHeal, w.lacks)
+		w.r.Errorf("%v after %s", within, w.lacks)
 		w.mu.Unlock()
 	}
 }
 
-func (w *world) recover(end uint64, bound *time.Timer) {
+func (w *world) recover(end uint64, bound *time.Timer, within time.Duration) {
 	defer close(w.recovered)
 	w.clients.Wait()
 	w.lack("the heal no process has served a write and a read")
@@ -433,15 +448,15 @@ func (w *world) recover(end uint64, bound *time.Timer) {
 		w.log.mu.Lock()
 		trimmed := w.log.trimmed
 		w.log.mu.Unlock()
-		if w.hasEnded() || served && trimmed > end && w.handOver(bound) {
+		if w.hasEnded() || served && trimmed > end && w.handOver(bound, within) {
 			return
 		}
 	}
 }
 
-func (w *world) handOver(bound *time.Timer) bool {
+func (w *world) handOver(bound *time.Timer, within time.Duration) bool {
 	i := slices.IndexFunc(w.slots, func(s *slot) bool {
-		_, n := s.serving()
+		n := s.serving()
 		return n != nil
 	})
 	if i < 0 {
@@ -450,7 +465,7 @@ func (w *world) handOver(bound *time.Timer) bool {
 	}
 	stopped, other := w.slots[i], w.slots[1-i]
 	stopped.end()
-	bound.Reset(simHeal)
+	bound.Reset(within)
 	w.lack(fmt.Sprintf("%s was stopped in order %s has not served a write and a read", stopped.name, other.name))
 	for !w.serve([]*slot{other}) && !w.hasEnded() {
 		time.Sleep(simHealPace)
@@ -473,12 +488,12 @@ func (w *world) lack(what string) {
 func (w *world) serve(slots []*slot) bool {
 	id := len(w.slots)
 	for _, s := range slots {
-		_, n := s.serving()
+		n := s.serving()
 		if n == nil {
 			continue
 		}
-		if v, rev, ok := w.read(id, n); ok && w.cas(id, n, v, rev) > 0 {
-			if _, _, ok := w.read(id, n); ok {
+		if v, rev, err := w.read(id, n); err == nil && w.cas(id, n, v, rev) > 0 {
+			if _, _, err := w.read(id, n); err == nil {
 				return true
 			}
 		}
@@ -499,7 +514,7 @@ func (w *world) end() {
 }
 
 func (w *world) checkStart() {
-	led, err := ledger.Open(context.Background(), ledger.Config{Journal: w.log, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: testLog()})
+	led, err := ledger.Open(context.Background(), ledger.Config{Journal: w.log, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
 	if err != nil {
 		w.r.Errorf("a third process does not open: %v", err)
 		return

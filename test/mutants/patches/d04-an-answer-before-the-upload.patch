@@ -1,11 +1,10 @@
 An answer before the upload: a batch's proposals are answered before its append, and a failure of the append answers no one again
-Fails: ./internal/server TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure TestAWriteInFlightAtATakeoverIsNotAcknowledged TestAWriterThatWakesAfterATakeoverWritesNothing
+Fails: ./internal/server TestAReadAfterAnotherWritersAcknowledgedWriteIsRefused TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure TestAWriteInFlightAtATakeoverIsNotAcknowledged TestAWriterThatWakesAfterATakeoverWritesNothing
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/server/server.go b/internal/server/server.go
-index 7be15fc..f0accb0 100644
 --- a/internal/server/server.go
 +++ b/internal/server/server.go
-@@ -264,6 +264,11 @@ func (s *Server) Run(ctx context.Context) error {
+@@ -279,6 +279,11 @@
  		if err := s.commit(ctx, batch); err != nil {
  			if ledger.Canceled(ctx, err) {
  				for _, p := range batch {
@@ -17,17 +16,20 @@ index 7be15fc..f0accb0 100644
  					p.err = errStopped
  					close(p.done)
  				}
-@@ -287,6 +292,9 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
- 	}
- 	last := s.kv.Rev()
- 	s.mu.Unlock()
+@@ -311,7 +316,11 @@
+ 				p.err = err
+ 			}
+ 		}
+-	} else if s.Ledger != nil {
++	}
 +	for _, p := range batch {
 +		close(p.done)
 +	}
- 	if len(records) > 0 && s.Ledger != nil {
++	if len(records) > 0 && s.Ledger != nil {
  		if err := s.Ledger.Append(ctx, records); err != nil {
  			return err
-@@ -308,9 +316,6 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+ 		}
+@@ -332,9 +341,6 @@
  		s.compacting = 0
  	}
  	s.mu.Unlock()
@@ -37,7 +39,7 @@ index 7be15fc..f0accb0 100644
  	return nil
  }
  
-@@ -318,6 +323,11 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) error {
+@@ -342,6 +348,11 @@
  func (s *Server) fail(batch []*proposal) {
  	s.dead.Store(true)
  	for _, p := range batch {
