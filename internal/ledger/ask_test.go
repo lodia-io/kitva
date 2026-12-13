@@ -463,6 +463,72 @@ func TestAStandbyThatSawTheHolderAnswerAnotherAsksItAgain(t *testing.T) {
 	})
 }
 
+func TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		plan func(h *harness, s *answeredStandby)
+	}{
+		{"its first challenge of it is answered", func(*harness, *answeredStandby) {}},
+		{"the answer to that challenge is lost", func(_ *harness, s *answeredStandby) { s.wire.on("replace", "t/lock", lose).open() }},
+		{"that challenge had landed and is refused", func(h *harness, s *answeredStandby) {
+			s.wire.on("replace", "t/lock", lose, meanwhile(func() {
+				h.rewriteLock(func(lock *kitvapb.Lock) { lock.Challenger = s.ID() })
+			}))
+		}},
+		{"another's lands before it", func(h *harness, s *answeredStandby) {
+			s.wire.on("replace", "t/lock", lose, meanwhile(h.challenge))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				n, writes := h.network(), h.recordLock()
+				a, _ := h.writerAt("a:9090", n)
+				s := h.answeredStandby(n)
+				time.Sleep(time.Minute + 250*time.Millisecond)
+				c.plan(h, s)
+				a.Release(h.ctx)
+				d, _ := h.openWith(defaults)
+				h.must(d.Acquire(h.ctx, func() {}))
+				h.must(d.Begin(h.ctx, &recorded{}))
+				time.Sleep(time.Minute)
+				from := time.Now()
+				time.Sleep(time.Hour)
+				challenges := writes.challenges()
+				if got := len(slices.DeleteFunc(challenges, func(w lockWrite) bool { return w.at.Before(from) })); got < 115 {
+					t.Errorf("it challenged the holder it cannot ask %d times in an hour, want once every 30s", got)
+				}
+				d.Abandon()
+				h.must(s.takes())
+			})
+		})
+	}
+}
+
+func TestAChallengeWhoseAnswerIsLostHasTheHolderAskedAgainOnceItAnsweredIt(t *testing.T) {
+	for missed := time.Duration(0); missed < 2*time.Second; missed += 100 * time.Millisecond {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness(t)
+			defer h.close()
+			n, writes := h.network(), h.recordLock()
+			_, _ = h.writerAt("a:9090", n)
+			time.Sleep(missed)
+			s := h.answeredStandby(n)
+			time.Sleep(time.Minute + 100*time.Millisecond)
+			s.wire.on("replace", "t/lock", lose).open()
+			from := time.Now()
+			n.answer(noAnswer)
+			time.Sleep(500 * time.Millisecond)
+			n.answer(nil)
+			time.Sleep(time.Hour)
+			if got := len(slices.DeleteFunc(writes.challenges(), func(w lockWrite) bool { return w.at.Before(from) })); got != 1 {
+				t.Errorf("one question missed took %d challenges", got)
+			}
+		})
+	}
+}
+
 func TestAStandbyIsQuietOnlyOnceItsChallengeMadeTheLockAwaited(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)

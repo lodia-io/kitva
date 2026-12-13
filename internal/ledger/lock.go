@@ -182,6 +182,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			next = proto.Clone(held).(*kitvapb.Lock)
 			next.Challenger = l.id
 			asked, challenged = held, time.Now()
+			voice.heard, voice.silent = false, false
 		case l.Ask != nil && held.Address != "" && !voice.silent:
 			if !l.listen(ctx, held, &voice) {
 				if ctx.Err() != nil {
@@ -206,10 +207,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				l.hold(next, newTag, sent)
 				l.Log.InfoContext(ctx, "the lock is taken", "term", next.Term, "after", held.Holder, "released", held.Released)
 				return nil
-			case err == nil:
-				voice.heard, voice.silent = false, false
-				continue
-			case errors.Is(err, journal.ErrRefused):
+			case err == nil || errors.Is(err, journal.ErrRefused):
 				continue
 			}
 			if !Canceled(ctx, err) {

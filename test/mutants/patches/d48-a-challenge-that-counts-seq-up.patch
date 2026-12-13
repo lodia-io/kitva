@@ -10,5 +10,5 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
  			next.Challenger = l.id
 +			next.Seq++
  			asked, challenged = held, time.Now()
+ 			voice.heard, voice.silent = false, false
  		case l.Ask != nil && held.Address != "" && !voice.silent:
- 			if !l.listen(ctx, held, &voice) {

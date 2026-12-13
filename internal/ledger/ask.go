@@ -18,7 +18,7 @@ type Sign struct {
 // Sign is this ledger's. It makes no claim that the lock is this ledger's still, which Valid says.
 func (l *Ledger) Sign() Sign { return Sign{Holder: l.id, Term: l.term.Load(), End: l.loaded.Load()} }
 
-// voice is what a node that waits has heard of the lock's holder over the network since its last challenge landed.
+// voice is what a node that waits has heard of the lock's holder over the network since its last challenge went out.
 type voice struct {
 	// heard says that the holder has answered, and silent that it did not answer the last question.
 	heard, silent bool
