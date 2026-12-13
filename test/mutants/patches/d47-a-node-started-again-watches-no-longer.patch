@@ -4,7 +4,7 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
 @@ -140,7 +140,7 @@
- 		answered = answered || same && held.Seq > asked.GetSeq()
+ 		answered = answered || replied
  		watch := time.Duration(held.TtlMs) * time.Millisecond
  		if held.Awaited && !answered {
 -			watch += l.Renew + step

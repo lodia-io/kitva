@@ -247,8 +247,13 @@ func TestAStandbyChallengesAHolderOrATermNewToItAtOnce(t *testing.T) {
 	}
 }
 
-func TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince(t *testing.T) {
+func TestAChallengeCountsOnceItsHolderHasWrittenTheLockSinceAndTheLockIsAwaited(t *testing.T) {
 	const renew, period = 100 * time.Millisecond, 3 * time.Second
+	meets := func(h *harness, sw *wire) {
+		sw.on("replace", "t/lock", fail, answering(journal.ErrRefused), meanwhile(func() {
+			h.rewriteLock(func(lock *kitvapb.Lock) { lock.Seq++ })
+		}))
+	}
 	for _, c := range []struct {
 		name string
 		plan func(h *harness, sw *wire)
@@ -261,10 +266,12 @@ func TestAChallengeCountsOnceTheLockShowsItOrItsHolderHasWrittenItSince(t *testi
 			sw.on("replace", "t/lock", fail)
 		}, []time.Duration{0, renew, 2 * renew, 2*renew + period}},
 		{"it is cut", func(_ *harness, sw *wire) { sw.on("replace", "t/lock", hold) }, []time.Duration{0, 2 * time.Second, 2*time.Second + period}},
-		{"the holder writes the lock before it lands", func(h *harness, sw *wire) {
-			sw.on("replace", "t/lock", fail, answering(journal.ErrRefused), meanwhile(func() {
-				h.rewriteLock(func(lock *kitvapb.Lock) { lock.Seq++ })
-			}))
+		{"the holder writes the lock before it lands", meets, []time.Duration{0, 0, period}},
+		{"the holder writes an awaited lock before it lands", func(h *harness, sw *wire) {
+			h.challenge()
+			time.Sleep(renew)
+			synctest.Wait()
+			meets(h, sw)
 		}, []time.Duration{0, period}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -338,6 +345,24 @@ func TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts(t *
 			t.Errorf("the lock is %v, and valid: %v", lock, b.Valid())
 		}
 		h.must(b.Begin(h.ctx, &recorded{}))
+	})
+}
+
+func TestAnAnswerToAChallengeOnATakeThatFailedIsSentAgainATwelfthOfTheValidityLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		b, bw := h.openWith(defaults)
+		bw.on("create", "t/lock", lose)
+		bw.on("replace", "t/lock", fail)
+		taken := h.acquire(b, &recorded{})
+		time.Sleep(time.Second)
+		h.challenge()
+		h.must(<-taken)
+		sends := bw.sent("replace", "t/lock")
+		if len(sends) != 2 || sends[1].at.Sub(sends[0].at) != b.TTL/12 {
+			t.Errorf("it was sent at %v, want twice and %v apart", after(sends, sends[0].at), b.TTL/12)
+		}
 	})
 }
 
@@ -572,6 +597,38 @@ func TestANodeNoHolderAnsweredWatchesAnAwaitedLockAPeriodAndAPollLonger(t *testi
 	}
 }
 
+func TestAnAnswerOfAnotherHolderOrTermToAnotherNodeIsNone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		next func(*kitvapb.Lock)
+	}{
+		{"another holder", func(l *kitvapb.Lock) { l.Holder = "b" }},
+		{"the same holder's next term", func(l *kitvapb.Lock) { l.Term++ }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writerAtTheDefaults(h)
+				a.Abandon()
+				writes := h.recordLock()
+				_, _, taken := h.standby(defaults)
+				time.Sleep(time.Second)
+				h.rewriteLock(func(l *kitvapb.Lock) {
+					c.next(l)
+					l.Seq, l.Challenger, l.Awaited = l.Seq+1, "", true
+				})
+				h.must(<-taken)
+				challenges := writes.challenges()
+				if got := time.Since(challenges[len(challenges)-1].at); len(challenges) != 2 || got != 8500*time.Millisecond {
+					t.Errorf("it took the lock %v after challenge number %d, want 8.5s after its second, which nobody answered", got, len(challenges))
+				}
+				h.mem.Excuse("t/lock")
+			})
+		})
+	}
+}
+
 func TestALockIsAwaitedFromAnAnsweredChallengeUntilTheNextTake(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -601,16 +658,20 @@ func TestALockIsAwaitedFromAnAnsweredChallengeUntilTheNextTake(t *testing.T) {
 
 func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testing.T) {
 	const trip = 30 * time.Millisecond
+	lives := []time.Duration{3 * time.Second, 5 * time.Second, 10 * time.Second, 40 * time.Second}
 	for _, c := range []struct {
-		name  string
-		again func(crashes int) time.Duration
+		name           string
+		again          func(crashes int) time.Duration
+		lives          []time.Duration
+		from, to, step time.Duration
 	}{
-		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }},
-		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }},
+		{"started again after 100ms", func(int) time.Duration { return 100 * time.Millisecond }, lives, 0, 2 * time.Second, 400 * time.Millisecond},
+		{"started again after twice as long each time", func(crashes int) time.Duration { return 50 * time.Millisecond << crashes }, lives, 0, 2 * time.Second, 400 * time.Millisecond},
+		{"started again after 1s beside a standby that starts between two crashes", func(int) time.Duration { return time.Second }, lives[:1], 3900 * time.Millisecond, 4400 * time.Millisecond, 10 * time.Millisecond},
 	} {
-		for _, life := range []time.Duration{5 * time.Second, 10 * time.Second, 40 * time.Second} {
+		for _, life := range c.lives {
 			t.Run(fmt.Sprintf("%s, each time %v after it serves", c.name, life), func(t *testing.T) {
-				for phase := time.Duration(0); phase < 2*time.Second; phase += 400 * time.Millisecond {
+				for phase := c.from; phase < c.to; phase += c.step {
 					synctest.Test(t, func(t *testing.T) {
 						h := newHarness(t)
 						defer h.close()
@@ -634,8 +695,18 @@ func TestAWriterThatCrashesOverAndOverLeavesTheLockToTheStandbyBesideIt(t *testi
 						}
 						_, serves, crash := start()
 						<-serves
-						time.Sleep(phase)
-						standby, took, _ := start()
+						var standby *Ledger
+						took := make(chan struct{})
+						go func() {
+							time.Sleep(phase)
+							l, serves, _ := start()
+							select {
+							case <-serves:
+								standby = l
+								close(took)
+							case <-h.ctx.Done():
+							}
+						}()
 						for crashes := 1; ; crashes++ {
 							time.Sleep(life)
 							crash()

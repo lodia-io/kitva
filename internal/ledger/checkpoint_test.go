@@ -69,6 +69,7 @@ func TestAStaleCreateMeetsAKeptTermStart(t *testing.T) {
 
 		aw.on("replace", "t/lock", hold, every)
 		aw.on("append", key("t/", "log", 3), strand, meanwhile(func() {
+			time.Sleep(a.Renew / 4)
 			b, _ := h.open()
 			h.must(b.Acquire(h.ctx, func() {}))
 			h.must(b.Begin(h.ctx, &recorded{}))

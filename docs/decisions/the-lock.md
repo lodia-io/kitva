@@ -27,7 +27,8 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   An instance challenges a holder or a term new to it at once, and then every five validities, 30 s at the defaults (`ledger.Config.Challenge`, and no flag).
   In between it reads the lock and the log's next index every `-lock-renew`.
   It never challenges a lock that carries a challenge, and watches another instance's as its own.
-  A challenge counts once a read shows it, or a higher `seq` in the same term.
+  A challenge is answered once a read shows the lock of the same holder and term with a higher `seq` and marked `awaited`.
+  A higher `seq` alone may be the write that confirmed the term or raised the floor, sent before the holder saw any challenge.
   Until then it is sent again, at once where its deadline cut it or the store refused it, and one `-lock-renew` later where it failed otherwise.
   The watch begins with the answer of the read that showed the challenge, and anew when the version changes.
   It reads the lock every twelfth of the validity, half a second at the defaults, at most half a `-lock-renew` apart, and last when the validity is full.
@@ -36,7 +37,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   The answer to a challenge marks the lock `awaited` for the rest of the term; a take makes a lock without the mark.
   An instance whose own challenge no holder has answered yet watches one on an awaited lock for a `-lock-renew` and a read of the watch longer, 8.5 s at the defaults.
   Otherwise a writer that crashes and is started again at once would take its lock back every time: it challenges its own old lock, and a standby sees that challenge up to one `-lock-renew` later.
-  A lone node finds no mark and waits no longer.
+  A lone node finds no mark and waits no longer, unless another waited beside it in that term.
   The mark only makes a watch longer, so no rule of safety rests on it.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.

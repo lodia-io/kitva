@@ -5,11 +5,27 @@ Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/ledger/checkpoint.go b/internal/ledger/checkpoint.go
 --- a/internal/ledger/checkpoint.go
 +++ b/internal/ledger/checkpoint.go
-@@ -254,7 +254,7 @@
- 	case l.raised <- struct{}{}:
- 	default:
- 	}
+@@ -247,14 +247,16 @@
+ // raise asks for floor in the lock and returns once a version of the lock that carries it is known to have been in the
+ // journal: one on its way since before the floor was asked for does not.
+ func (l *Ledger) raise(ctx context.Context, stopped <-chan struct{}, floor uint64) error {
+-	l.mu.Lock()
+-	l.want = max(l.want, floor)
+-	l.mu.Unlock()
+-	select {
+-	case l.raised <- struct{}{}:
+-	default:
+-	}
 -	return l.await(ctx, stopped, func() bool { return l.lock.Floor >= floor })
++	time.AfterFunc(time.Millisecond, func() {
++		l.mu.Lock()
++		l.want = max(l.want, floor)
++		l.mu.Unlock()
++		select {
++		case l.raised <- struct{}{}:
++		default:
++		}
++	})
 +	return nil
  }
  

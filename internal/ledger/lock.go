@@ -86,8 +86,9 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // held only under a challenge, its own or another node's, that it has watched unanswered for as long as the lock says it
 // is valid. A version that changes starts the watch anew, and the time between two answered reads counts for one Renew at
 // most, so that a stall which holds up the holder's calls too hands nothing over. It challenges a holder it has not seen
-// before at once and then every Challenge, but never a lock that carries a challenge; a challenge counts once the lock has
-// carried it or the holder has written the lock since, and is sent again until then.
+// before at once and then every Challenge, but never a lock that carries a challenge. A challenge is answered once the
+// holder has written the lock since and the lock is awaited, and is sent again until then: the write that confirms the
+// term may land before it, and is no answer.
 //
 // A node that no holder has answered yet watches a challenge on an awaited lock for a Renew and a poll longer. A writer
 // that crashed and was started again challenges its own old lock before a node that waits has seen that challenge, and
@@ -98,8 +99,8 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // lock finds a take whose answer did not come, and settles it, once a challenge on it is answered. While it waits it calls
 // waiting, which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
 // started reading since the last read that succeeded makes the next Load restore, and takes nothing. A read and a write
-// that were cut are sent again at once with twice as long, four times the first limit at most. What failed otherwise waits
-// for a poll, and a challenge for a Renew.
+// that were cut get twice as long the next time, four times the first limit at most. A write that was cut is sent again at
+// once; a read that failed, and a write that failed otherwise, wait for a poll, and a challenge for a Renew.
 func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 	step := min(l.TTL/12, l.Renew/2)
 	reading, writing := l.Deadline, l.Deadline
@@ -137,8 +138,8 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 		} else if err == nil && tag != l.lockTag {
 			note(nil, "")
 		}
-		same := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm()
-		answered = answered || same && held.Seq > asked.GetSeq()
+		replied := held.Holder == asked.GetHolder() && held.Term == asked.GetTerm() && held.Seq > asked.GetSeq() && held.Awaited
+		answered = answered || replied
 		watch := time.Duration(held.TtlMs) * time.Millisecond
 		if held.Awaited && !answered {
 			watch += l.Renew + step
@@ -167,7 +168,7 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 			next = &kitvapb.Lock{Holder: l.id, Term: max(held.Term, l.seen) + 1, TtlMs: l.TTL.Milliseconds(), Floor: held.Floor, Collected: held.Collected, Address: l.Address}
 		case held.Challenger != "":
 			poll = min(step, watch-watched)
-		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
+		case !replied || time.Since(challenged) >= l.Challenge:
 			next = proto.Clone(held).(*kitvapb.Lock)
 			next.Challenger = l.id
 			asked, challenged = held, time.Now()

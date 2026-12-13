@@ -5,7 +5,7 @@ diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
 @@ -170,6 +170,7 @@
- 		case !same || held.Seq <= asked.GetSeq() || time.Since(challenged) >= l.Challenge:
+ 		case !replied || time.Since(challenged) >= l.Challenge:
  			next = proto.Clone(held).(*kitvapb.Lock)
  			next.Challenger = l.id
 +			next.Seq++

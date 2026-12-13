@@ -146,50 +146,57 @@ func TestAReleaseLeavesALockThatIsNotThisNodes(t *testing.T) {
 func TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		meets func(h *harness, s *Ledger, sw *wire) (lands func())
+		meets func(h *harness, s *Ledger, sw *wire, acquire func()) (lands func())
 		sends int
 		want  *kitvapb.Lock
 	}{
-		{"a take cut short that lands after the release", func(_ *harness, _ *Ledger, sw *wire) func() {
+		{"a take cut short that lands after the release", func(_ *harness, _ *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("create", "t/lock", hold)
+			acquire()
 			<-take.reached
 			return take.open
 		}, 1, &kitvapb.Lock{Term: 1, Seq: 1}},
-		{"a take of a released lock that lands after the release", func(h *harness, _ *Ledger, sw *wire) func() {
+		{"a take of a released lock that lands after the release", func(h *harness, _ *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("replace", "t/lock", strand)
+			acquire()
 			<-take.reached
 			return func() { h.must(take.land()) }
 		}, 1, &kitvapb.Lock{Term: 2, Seq: 1, Floor: 3, Collected: 2}},
-		{"a take that lands after a release that failed at first", func(h *harness, _ *Ledger, sw *wire) func() {
+		{"a take that lands after a release that failed at first", func(h *harness, _ *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("create", "t/lock", strand)
 			sw.on("create", "t/lock", fail)
+			acquire()
 			<-take.reached
 			return func() { h.must(take.land()) }
 		}, 2, &kitvapb.Lock{Term: 1, Seq: 1}},
-		{"a take after which the lock could not be read", func(h *harness, s *Ledger, sw *wire) func() {
+		{"a take after which the lock could not be read", func(h *harness, s *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("replace", "t/lock", strand)
 			sw.on("get", "t/lock", fail, second)
+			acquire()
 			<-take.reached
 			time.Sleep(s.TTL / 12)
 			synctest.Wait()
 			return func() { h.must(take.land()) }
 		}, 1, &kitvapb.Lock{Term: 2, Seq: 1, Floor: 3, Collected: 2}},
-		{"a take after which the node fell behind the floor", func(h *harness, s *Ledger, sw *wire) func() {
+		{"a take after which the node fell behind the floor", func(h *harness, s *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("replace", "t/lock", strand)
 			sw.on("get", "t/lock", late, second, meanwhile(func() { s.from = 2 })).open()
+			acquire()
 			<-take.reached
 			time.Sleep(s.TTL / 12)
 			synctest.Wait()
 			return func() { h.must(take.land()) }
 		}, 1, &kitvapb.Lock{Term: 2, Seq: 1, Floor: 3, Collected: 2}},
-		{"a take that landed and whose answer did not come", func(_ *harness, _ *Ledger, sw *wire) func() {
+		{"a take that landed and whose answer did not come", func(_ *harness, _ *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("create", "t/lock", lose)
+			acquire()
 			<-take.reached
 			return func() {}
 		}, 2, &kitvapb.Lock{Term: 1, Seq: 1}},
-		{"the answer to a challenge on a take", func(h *harness, _ *Ledger, sw *wire) func() {
+		{"the answer to a challenge on a take", func(h *harness, _ *Ledger, sw *wire, acquire func()) func() {
 			take := sw.on("create", "t/lock", lose)
 			answer := sw.on("replace", "t/lock", strand)
+			acquire()
 			<-take.reached
 			synctest.Wait()
 			h.challenge()
@@ -197,9 +204,10 @@ func TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake(t *testing.T) {
 			<-answer.reached
 			return func() { h.must(answer.land()) }
 		}, 1, &kitvapb.Lock{Term: 1, Seq: 2, Awaited: true}},
-		{"a take found that carries a floor past where the node read from", func(_ *harness, s *Ledger, sw *wire) func() {
+		{"a take found that carries a floor past where the node read from", func(_ *harness, s *Ledger, sw *wire, acquire func()) func() {
 			sw.on("replace", "t/lock", lose).open()
 			sw.on("get", "t/lock", late, second, meanwhile(func() { s.from = 2 })).open()
+			acquire()
 			time.Sleep(s.TTL/12 + time.Millisecond)
 			synctest.Wait()
 			return func() {}
@@ -220,8 +228,7 @@ func TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake(t *testing.T) {
 				s, sw := h.open()
 				ctx, cancel := context.WithCancel(h.ctx)
 				taken := make(chan error, 1)
-				go func() { taken <- s.Acquire(ctx, func() {}) }()
-				lands := c.meets(h, s, sw)
+				lands := c.meets(h, s, sw, func() { go func() { taken <- s.Acquire(ctx, func() {}) }() })
 				cancel()
 				if err := <-taken; !errors.Is(err, context.Canceled) {
 					t.Fatalf("Acquire returned %v", err)
