@@ -6,7 +6,7 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 ## Decision
 
 - **A segment is one entry of the log**, at an index from 1: the records of one group commit.
-  A journal keeps it where it suits the store; the S3 and directory journals as the object `<prefix>log/<20 digits>`.
+  A journal keeps it where it suits the store: the S3 journal as the object `<prefix>log/<20 digits>`, the directory journal as a record in one of the files `<prefix>log/<20 digits>.log`.
   A record is what a transaction did (its revision and its events, as `mvccpb.Event` without `prev_kv`), a lease granted, a lease revoked, a compaction accepted, or the start of a term.
   A batch's records keep the order in which its proposals were evaluated, a compaction's among them ([watch and compaction](watch-and-compaction.md)).
   The log is the watch stream, stored.

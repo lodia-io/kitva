@@ -116,7 +116,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   The holder's read of its lock has twice as long as the last one answered or cut took, 2 s at least and 8 s at most, since the next is sent before it ends.
   Its write of the lock has five sixths of the validity, as long as it could make the lock valid, and a release 5 s in all.
   A call of `kitva fork` has half a minute and is sent once, and one of the probe is sent four times at most.
-  The directory journal looks at no context, so a disk that hangs still holds its call, and a stop waits for an append that it holds before it ends its clients' streams.
+  The directory journal looks at a context only until a call has its turn on the log, so a disk that hangs still holds the call it has, and a stop waits for an append that it holds before it ends its clients' streams.
 - **The probe** runs at every start, before Kitva trusts the journal, on objects and a log of its own under `<prefix>probe/<id>/` ([journals](journals.md) lists its requests).
   It proves the conditions the lock and the log lean on: a create and an append are refused when their key or index exists, a replace is refused under an old tag, under `"0"` and for a missing key, a tag changes with the bytes and is never empty, and what was written is read back.
   A call whose answer is not known is sent again, four sends at most, and a refusal where success was due is settled by reading, since it may be the probe's own write whose answer was lost.
