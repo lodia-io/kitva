@@ -1,6 +1,7 @@
 bin/
 lab/.work/
 lab/kwok/.work/
+lab/kwok/__pycache__/
 lab/results/
 lab/.srl
 *.kubeconfig
