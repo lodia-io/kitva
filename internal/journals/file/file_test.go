@@ -39,6 +39,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	case "caller":
+		fmt.Fprintln(os.Stderr, caller())
+		os.Exit(1)
 	}
 	os.Exit(m.Run())
 }
@@ -395,7 +398,7 @@ func TestAGetOrAReadOfAFileThatCannotBeOpenedIsNotKnown(t *testing.T) {
 	if err := j.Append(ctx, "t1/", 1, []byte("1")); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{filepath.Join(root, "t1", "a"), filepath.Join(root, "t1", "log", "00000000000000000001")} {
+	for _, p := range []string{filepath.Join(root, "t1", "a"), filepath.Join(root, "t1", "log", "00000000000000000001.log")} {
 		if err := os.Chmod(p, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -403,8 +406,8 @@ func TestAGetOrAReadOfAFileThatCannotBeOpenedIsNotKnown(t *testing.T) {
 	if _, _, err := j.Get(ctx, "t1/a"); !unknown(err) {
 		t.Errorf("a get of an object that cannot be opened answered %v", err)
 	}
-	if _, err := j.Read(ctx, "t1/", 1); !unknown(err) {
-		t.Errorf("a read of an entry that cannot be opened answered %v", err)
+	if _, err := open(t, root).Read(ctx, "t1/", 1); !unknown(err) {
+		t.Errorf("a read of a log whose file cannot be opened answered %v", err)
 	}
 }
 
@@ -441,6 +444,10 @@ func TestADeleteOrATrimThatCannotRemoveItsFileReportsIt(t *testing.T) {
 	if err := j.Append(ctx, "t1/", 1, []byte("1")); err != nil {
 		t.Fatal(err)
 	}
+	another := open(t, root)
+	if err := another.Append(ctx, "t1/", 2, []byte("2")); err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{filepath.Join(root, "t1"), filepath.Join(root, "t1", "log")} {
 		if err := os.Chmod(dir, 0o500); err != nil {
 			t.Fatal(err)
@@ -450,8 +457,8 @@ func TestADeleteOrATrimThatCannotRemoveItsFileReportsIt(t *testing.T) {
 	if err := j.Delete(ctx, "t1/a"); !unknown(err) {
 		t.Errorf("a delete the directory's mode forbids answered %v", err)
 	}
-	if err := j.Trim(ctx, "t1/", 1); !unknown(err) {
-		t.Errorf("a trim the directory's mode forbids answered %v", err)
+	if err := another.Trim(ctx, "t1/", 1); !unknown(err) {
+		t.Errorf("a trim that empties a file the directory's mode keeps answered %v", err)
 	}
 }
 
@@ -871,6 +878,7 @@ func counter() error {
 }
 
 func TestACounterRaisedByReplaceThroughTwoRootsOfOneDirectoryEndsExact(t *testing.T) {
+	t.Parallel()
 	d := t.TempDir()
 	if err := os.Mkdir(filepath.Join(d, "t1"), 0o700); err != nil {
 		t.Fatal(err)
@@ -955,6 +963,7 @@ func waits(t *testing.T, dir, what string, call func() error) {
 }
 
 func TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEitherRoot(t *testing.T) {
+	t.Parallel()
 	for _, nested := range []bool{false, true} {
 		d := t.TempDir()
 		t1 := filepath.Join(d, "t1")
@@ -984,6 +993,7 @@ func TestAReplaceADeleteAndATrimWaitForTheLockOnTheirKeysOwnDirectoryThroughEith
 }
 
 func TestTheKitPassesOnADirectory(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	journaltest.Run(t, func() journal.Journal {
 		j, err := file.New(root)
