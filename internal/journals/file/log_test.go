@@ -85,6 +85,7 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 		binary.LittleEndian.PutUint32(b, headerSum(b, 1, at))
 		return string(b)
 	}
+	const eightBytesWithTheSumOfZeros, fourBytesWithTheSumOfNothing = "abcd\xf6A\xaf\xda", "\xab\x9b\xe0\x9b"
 	const everyCall, callsUnderTheLock = -1, -2
 	for _, c := range []struct {
 		name           string
@@ -114,10 +115,9 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 		{name: "a byte of the last header, written since the log was read", log: inOneFile, askedHasReadIt: true, hurt: flip(end + 8), fails: everyCall, says: "1.log is damaged at byte 4608",
 			then: appending(value(450))},
 		{name: "the last byte of the last header", log: inOneFile, hurt: clearing(entry7+headerSize-1, entry7+headerSize), fails: everyCall, says: "1.log is damaged at byte 4096"},
-		{name: "the last byte of the last record, whose sums are right", log: inOneFile, hurt: clearing(end-1, end)},
 		{name: "a sector of zeros where a record begins, and records behind it", log: inOneFile, hurt: clearing(entry2, entry3), fails: everyCall, says: "1.log is damaged at byte 512"},
-		{name: "a sector of zeros where a record begins, and one behind it in the middle of a sector", log: inOneFile, hurt: clearing(end, end+sectorSize), fails: everyCall, says: "1.log is damaged at byte 4608",
-			then: appending(value(600), value(100))},
+		{name: "a sector of zeros where a large record begins, and one behind it in the middle of a sector", log: inOneFile, hurt: clearing(end, end+sectorSize), fails: everyCall, says: "1.log is damaged at byte 4608",
+			then: appending(value(2<<20), value(100))},
 		{name: "a record of zeros, written with one behind it since the log was read", log: inOneFile, askedHasReadIt: true, hurt: clearing(end, end+512), fails: callsUnderTheLock, says: "1.log is damaged at byte 4608",
 			then: appending(value(450), value(450))},
 		{name: "a record of zeros, with one behind it in a file begun since the log was read", log: inOneFile, askedHasReadIt: true, hurtPart: 2, hurt: clearing(1088, 1600), fails: everyCall, says: "2.log is damaged at byte 1088",
@@ -128,6 +128,9 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 			hurt: func(b []byte) []byte {
 				return clearing(entry6, entry7)(clearing(entry5+sectorSize, entry5+2*sectorSize)(b))
 			}},
+		{name: "a record of zeros with only a trim behind it", log: inOneFile, hurt: clearing(entry7, end), fails: everyCall, says: "1.log is damaged at byte 4096",
+			then: func(t *testing.T, _ *simDisk, writer *Journal) { trims(t, writer, 2) }},
+		{name: "a byte of the last entry, which ends its file", log: inThreeFiles, hurtPart: 3, hurt: flip(576 + 100), fails: everyCall, says: "3.log is damaged at byte 576"},
 		{name: "a record where another belongs", log: inOneFile, fails: everyCall, says: "1.log is damaged at byte 512",
 			hurt: func(b []byte) []byte { copy(b[entry2:entry3], b[entry3:trimOf1]); return b }},
 		{name: "a record of a kind that is not known", log: inOneFile, fails: everyCall, says: "1.log is damaged at byte 4096",
@@ -143,6 +146,15 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 				return b
 			}},
 		{name: "a file cut short before the next one", log: inThreeFiles, hurt: func(b []byte) []byte { return b[:entry2] }, fails: everyCall, says: "1.log is damaged at byte 512"},
+		{name: "a file cut short behind the header of its last entry, whose body has the sum of nothing", hurt: func(b []byte) []byte { return b[:entry3+headerSize] }, fails: 3, says: "1.log is damaged at byte 1024",
+			log: func(t *testing.T, d *simDisk) *Journal {
+				d.partMost = entry3 + 2*headerSize
+				j := d.open("", nil)
+				for i, v := range []string{value(400), value(450), fourBytesWithTheSumOfNothing, value(450), value(450)} {
+					appends(t, j, uint64(i+1), v)
+				}
+				return j
+			}},
 		{name: "a file that is gone", log: inThreeFiles, hurtPart: 2, hurt: func([]byte) []byte { return nil }, fails: everyCall, says: "t/log misses the file behind t/log/00000000000000000001.log"},
 		{name: "a file that holds what another does", log: inThreeFiles, hurtPart: 2, fails: everyCall, says: "2.log is damaged at byte 0",
 			hurt: func([]byte) []byte { return newRecord(kindFile, entry3, nil).appendTo(nil, 3, 0) }},
@@ -155,9 +167,10 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 		{name: "the last record cut in its body, at the file's end", log: inOneFile, hurt: func(b []byte) []byte { return b[:entry7+200] }, isNone: 7},
 		{name: "the last record cut in its body, which holds bytes with a header's sum", log: inOneFile, hurt: clearing(end+200, end+1088), isNone: 8,
 			then: appending(value(32) + withARightSumAt(end+headerSize+32) + value(970))},
-		{name: "the last record without its last byte", log: inOneFile, hurt: func(b []byte) []byte { b[end-2], b[end-1] = 0, 0; return b }},
-		{name: "the last record without one of its sectors", log: inOneFile, hurt: clearing(end+sectorSize, end+2*sectorSize), isNone: 8,
-			then: appending(value(1480))},
+		{name: "the last record cut in its body, whose lost end has the sum of zeros", log: inOneFile, hurt: clearing(end+headerSize+100, end+headerSize+128), isNone: 8,
+			then: appending(value(100) + eightBytesWithTheSumOfZeros)},
+		{name: "the last record without one of its sectors, which has the sum of zeros", log: inOneFile, hurt: clearing(end+sectorSize, end+2*sectorSize), isNone: 8,
+			then: appending(value(sectorSize-headerSize) + eightBytesWithTheSumOfZeros + strings.Repeat("\x00", sectorSize-8) + value(488))},
 		{name: "the last record without the sector of its header", log: inOneFile, hurt: clearing(end, end+sectorSize), isNone: 8,
 			then: appending(value(1480))},
 	} {
@@ -622,6 +635,7 @@ func TestAnotherCallHasItsTurnBetweenTwoRemovals(t *testing.T) {
 				go func() { appended <- j.Append(t.Context(), "t/", 100, []byte("100")) }()
 				synctest.Wait()
 			case 3:
+				synctest.Wait()
 				select {
 				case err := <-appended:
 					if err != nil {
@@ -746,6 +760,28 @@ func TestAFileThatIsNotBegunLeavesNoStagedNameAndItsCallNotKnown(t *testing.T) {
 		}
 		noStagedName("a file that was begun")
 	}
+}
+
+func TestAnEntryThatTheDiskCannotReadFailsItsOwnReadAndNothingElse(t *testing.T) {
+	d := newDisk(t)
+	writer := d.open("", nil)
+	for index := uint64(1); index <= 4; index++ {
+		appends(t, writer, index, strings.Repeat("x", 2000))
+	}
+	unreadable := writer.logs["t/log"].at[2].at + 1000
+	j := d.open("", func(call sysCall) error {
+		if call.op == "read" && call.at <= unreadable && unreadable < call.at+call.n {
+			return syscall.EIO
+		}
+		return nil
+	})
+	for index := uint64(1); index <= 4; index++ {
+		if _, err := j.Read(t.Context(), "t/", index); (err != nil) != (index == 2) {
+			t.Errorf("a read of %d answered %v", index, err)
+		}
+	}
+	appends(t, j, 5, "5")
+	trims(t, j, 1)
 }
 
 func TestAnErrorWhereTheLogsEndIsJudgedIsNotTakenForItsEnd(t *testing.T) {

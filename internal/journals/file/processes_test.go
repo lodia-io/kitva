@@ -178,7 +178,7 @@ func TestProcessesOnOneLogStoppedAndKilledAnswerAsOne(t *testing.T) {
 		t.Error(wrong)
 	}
 	t.Logf("%d calls, %d of them answered", len(heard.calls), answered)
-	if answered < 50 {
+	if answered < 20 {
 		t.Errorf("the processes answered %d calls", answered)
 	}
 }

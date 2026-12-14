@@ -625,6 +625,7 @@ func TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds(t
 	calls["trim"] = j.Trim(ctx, "t1/", 1)
 	_, calls["read in a log that the root renamed away holds too"] = j.Read(ctx, "t3/", 2)
 	calls["trim in a log that the root renamed away holds too"] = j.Trim(ctx, "t3/", 2)
+	calls["trim of an entry that the root renamed away holds and of one that it does not"] = j.Trim(ctx, "t3/", 1, 2)
 	for call, err := range calls {
 		if !unknown(err) {
 			t.Errorf("a %s through the root renamed away answered %v", call, err)

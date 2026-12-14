@@ -37,6 +37,12 @@ func (h header) whole() int64 { return headerSize + (int64(h.size)/headerSize+1)
 
 func (h header) isEntryOrTrim() bool { return h.kind == kindEntry || h.kind == kindTrim }
 
+// complete reports whether b, read from at on, holds the record of h to its end and without the loss of a sector.
+func (h header) complete(b []byte, at int64) bool {
+	whole := h.whole()
+	return int64(len(b)) >= whole && b[whole-1] != 0 && zeroSectors(b[:whole], at) <= h.zeros
+}
+
 func (h header) holds(body []byte) bool {
 	return len(body) == int(h.size) && crc32.Checksum(body, castagnoli) == h.sum
 }
@@ -131,8 +137,7 @@ func cutShort(b []byte, seq uint64, at int64) bool {
 	if !ok {
 		return len(b) < headerSize || zero(b[headerSize-1:]) || zero(b[:headerSize])
 	}
-	whole := h.whole()
-	return whole > int64(len(b)) || b[whole-1] == 0 || zeroSectors(b[:whole], at) > h.zeros
+	return !h.complete(b, at)
 }
 
 // zeroSectors counts the sectors, or the parts of one, that hold nothing but zeros in the record b at at, its header

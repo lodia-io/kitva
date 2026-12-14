@@ -386,17 +386,17 @@ func (v *view) read(h header) error {
 }
 
 func (v *view) readLast(h header, locked bool) error {
-	body, err := readAt(v.tail, v.end+headerSize, int64(h.size))
+	b, err := readAt(v.tail, v.end, h.whole())
 	if err != nil {
 		return err
 	}
-	if !h.holds(body) {
+	if !h.complete(b, v.end) || !h.holds(b[headerSize:headerSize+int64(h.size)]) {
 		return v.judge(v.end, locked)
 	}
 	if err := v.judge(v.end+h.whole(), locked); err != nil {
 		return err
 	}
-	v.doubt = &record{h, body}
+	v.doubt = &record{h, b[headerSize : headerSize+int64(h.size)]}
 	return nil
 }
 
