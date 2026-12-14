@@ -9,7 +9,6 @@ on:
       - .github/workflows/nightly-simulation.yml
       - internal/sim/**
       - internal/server/twowriters_test.go
-      - internal/journals/file/**
 
 permissions:
   contents: read

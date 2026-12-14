@@ -183,7 +183,7 @@ A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and 
 - **An append** takes the lock, reads what is new, checks its index and writes, and syncs after it has let the lock go.
   The calls of one process on one log take turns, each until its sync has answered, and a call whose context ends before its turn does nothing.
   An append that uses up the zeros ahead of the records writes the next ones behind its own, up to 1 MiB, since a sync that changes a file's size takes two flushes; a file is left at 16 MiB.
-- **A read takes no lock**, but to settle a record in doubt or to judge what is not whole.
+- **A read takes no lock**, but to settle a record in doubt, to judge what is not whole, or where the directory holds no file yet.
   It looks for the next file first and then whether the last one still has its name, which a file loses only after a later one is there.
 - **A trim is a record**, and then the files it has gone past are removed, the oldest first and each removal durable before the next, so that no trim is lost while its entry is kept.
   What still lives in them is first written again to a new file; the last file stays, so that no number is used twice.

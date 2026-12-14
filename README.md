@@ -73,7 +73,7 @@ A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the two simulations, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
 The robustness, conformance, mutants and bench workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in twenty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it, the simulation or the directory journal, and every night.
+The workflow `nightly-simulation.yml` runs three departures in twenty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 

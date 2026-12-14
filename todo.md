@@ -82,7 +82,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
   A process that waits for it ends at SIGKILL and not at SIGTERM alone.
 - One changed byte of a record's header, of a trim or of a log's last record stops every call on the log, where of any other entry it stops that entry's read.
   A header or a trim does so also where it is of no use any more, until its file is gone, and nothing mends it.
-- An entry made for it, whose body holds headers right for their places, stops the log when its writer is killed in the middle of that write.
+- An entry whose bytes are made to be a header right for its place, or happen to be one, stops the log when its writer is killed in the middle of that write.
+- What a process of root makes other than a log's files, an object or a directory, stays root's: after a `kitva fork` by root the server of another user fails every collection of the source's log until someone runs `chown` on the source's `pins/`.
 - A server that starts, `kitva fork` and a standby's poll begin a file of the log when they read its last entry, and a writer beside them then another.
   Beside a writer that writes little that is two files an entry, and a collection removes each of them with a sync of the directory.
 - On a full disk a trim needs room for a new file after any write that failed there, and so does a read of the last entry by a process that did not write it, such as a start.
