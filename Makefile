@@ -59,7 +59,7 @@ mutants:
 	$(call passed,TestMutants,mutants)
 
 KITVA_BENCH ?= all
-KITVA_BENCH_TIMEOUT ?= 15m
+KITVA_BENCH_TIMEOUT ?= 25m
 KITVA_BENCH_OUT ?= work/bench
 
 bench:

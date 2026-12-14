@@ -61,7 +61,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 - **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, then its bounds, or the first line of the error it ended with; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
   When a workload ends, its table is printed to the test's log and appended to the job's step summary, and `work/bench/report.md` and `rounds.json` are written again, so that a run that ends in a timeout keeps what it measured.
   The commit is the pull request's head, which the workflow passes, since the runner checks out a merge of it, and `git rev-parse HEAD` otherwise.
-- **`make bench` reads** `KITVA_BENCH`, `all` or workload names separated by commas; `KITVA_BENCH_NIGHTLY=1`, five rounds, ten minutes of rest and `crowd`; `KITVA_BENCH_ROUNDS`, the rounds of a workload that is measured, over three or five; `KITVA_BENCH_DIR`, where the servers' data lives, a temporary directory by default; `KITVA_BENCH_OUT`, where the report goes, `work/bench`; `KITVA_BENCH_COMMIT`, the commit the report names; and `KITVA_BENCH_TIMEOUT`, the timeout of `go test`, 15 minutes.
+- **`make bench` reads** `KITVA_BENCH`, `all` or workload names separated by commas; `KITVA_BENCH_NIGHTLY=1`, five rounds, ten minutes of rest and `crowd`; `KITVA_BENCH_ROUNDS`, the rounds of a workload that is measured, over three or five; `KITVA_BENCH_DIR`, where the servers' data lives, a temporary directory by default; `KITVA_BENCH_OUT`, where the report goes, `work/bench`; `KITVA_BENCH_COMMIT`, the commit the report names; and `KITVA_BENCH_TIMEOUT`, the timeout of `go test`, 25 minutes.
   The test also appends to the file `GITHUB_STEP_SUMMARY` names, when the runner sets one.
 - **`kitva run -pprof`** serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, off by default as etcd's `--enable-pprof` is, so that a running Kitva can be profiled.
 
@@ -78,33 +78,28 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
 ## Consequences
 
-- **The factors come from one run of the job on GitHub's runner**, where the rounds of one run differ by 1 to 2 %.
-  The ratio is Kitva's median over etcd's; the container's figures are the lowest and highest of six runs of `software` of three rounds each on 2026-12-14, in a container of four CPUs on a Mac, which is what a runner has.
+- **The factors come from two runs on GitHub's runner**, a pull request's and a night's, on machines of different speed; most rounds of a run lie within 2 % of their median, and the furthest 14 % from it.
+  Kitva's median over etcd's was
 
-| figure | `-memory` runner | `-memory` container | `mem://` runner | `mem://` container |
-|---|---|---|---|---|
-| CPU a put, 1 client | 0.58 | 0.52 to 0.75 | 0.69 | 0.62 to 0.82 |
-| CPU a put, 32 clients | 0.51 | 0.42 to 0.51 | 0.89 | 0.63 to 0.94 |
-| CPU a get, 1 client | 0.61 | 0.57 to 0.84 | 0.69 | 0.49 to 0.81 |
-| CPU a get, 32 clients | 0.55 | 0.40 to 0.56 | 0.56 | 0.40 to 0.47 |
-| puts a second, 1 client | 1.49 | 1.06 to 2.55 | 1.33 | 1.19 to 2.19 |
-| puts a second, 32 clients | 1.71 | 1.83 to 2.24 | 1.10 | 1.20 to 1.72 |
-| gets a second, 1 client | 1.39 | 0.92 to 1.33 | 1.34 | 1.08 to 1.50 |
-| gets a second, 32 clients | 1.52 | 1.10 to 1.84 | 1.50 | 1.78 to 2.01 |
+| figure | `-memory` | `mem://` |
+|---|---|---|
+| CPU a put, 1 client | 0.58, 0.51 | 0.69, 0.62 |
+| CPU a put, 32 clients | 0.51, 0.50 | 0.89, 0.90 |
+| CPU a get, 1 client | 0.61, 0.53 | 0.69, 0.56 |
+| CPU a get, 32 clients | 0.55, 0.49 | 0.56, 0.49 |
+| puts a second, 1 client | 1.49, 1.68 | 1.33, 1.47 |
+| puts a second, 32 clients | 1.71, 1.75 | 1.10, 1.07 |
+| gets a second, 1 client | 1.39, 1.52 | 1.34, 1.50 |
+| gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
-  Each bound stands about a quarter from the runner's ratio, for another runner and for honest change.
-  The tightest is puts a second from 32 clients on `mem://`, 10 % from the runner's ratio, and then the CPU of a put from 32 clients there, 12 %, which is where the second set of rounds is what keeps noise from failing a pull request.
-- **`tenant`** ends with Kitva at 0.56 to 0.60 of etcd's resident memory on the runner, in each of the four figures.
-  In the container Kitva is at 75 MiB after the writes and etcd at 123, and after the compaction Kitva is still at 75 and etcd is at 128.
-  etcd's resident memory counts its database file where it is mapped, about 33 MiB of its 126.
-  Kitva on `file://` uses 0.99 s of CPU for the writes and etcd 0.77 s, where `-memory` uses 0.27 s; no bound holds that figure, since it is the journal's.
-- **`disk`** is where Kitva is behind: 1,258 puts a second from one client against etcd's 3,707, and 18,478 against 21,343 from 32, on Linux in a container.
+  Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
+- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory there, in each of the four figures: 70 to 75 MiB against 124 to 127.
+  etcd's counts its database file where it is mapped, about 33 MiB.
+- **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
-- **A run of the job takes about 5 minutes in that container with the caches empty**: 50 s for the module's own tests, 27 s to build, 41 s for `software`, 19 s for `disk`, 2 minutes for `tenant` and 1 for `rest`.
-  A failing bound doubles the rounds of its workload, `rest` excepted.
-- **A night's run takes 19 minutes on the runner**: 42 s to build, 142 s for `software`, 37 s for `disk`, 210 s for `tenant`, 601 s for `rest` in its one round and about 105 s for `crowd` in five.
-  Every workload but `rest` measured again would add 8 minutes, so the job `bench-nightly` is allowed 60 minutes and its test 45.
+- **The job takes about 10 minutes and a night's run 19**, 10 of them the rest.
+  A broken bound doubles the rounds of its workload, so the test of the job `bench` is allowed 25 minutes and that of `bench-nightly` 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.
 
