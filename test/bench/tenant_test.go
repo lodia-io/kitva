@@ -225,11 +225,22 @@ func TestTheWatchesAreArrivedOnlyWhenEveryOneHasExactlyItsEventsInOrder(t *testi
 	}
 }
 
+type refusedWatcher struct{ clientv3.Watcher }
+
+func (refusedWatcher) Watch(context.Context, string, ...clientv3.OpOption) clientv3.WatchChan {
+	ch := make(chan clientv3.WatchResponse, 1)
+	ch <- clientv3.WatchResponse{Canceled: true, CompactRevision: 7}
+	close(ch)
+	return ch
+}
+
 func TestAWatchThatFailedIsAnErrorEvenWhenTheCountsAreRight(t *testing.T) {
-	w := newWatches()
-	msg := "the watch on /registry/pods/: etcdserver: mvcc: required revision has been compacted"
-	w.bad.Store(&msg)
-	err := w.arrived(context.Background(), make([][]event, len(resources)), time.Second)
+	w, err := watch(t.Context(), refusedWatcher{}, 1, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.wg.Wait()
+	err = w.arrived(t.Context(), make([][]event, len(resources)), time.Second)
 	if err == nil || !strings.Contains(err.Error(), "compacted") {
 		t.Errorf("got %v", err)
 	}

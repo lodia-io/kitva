@@ -95,7 +95,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 123 to 125.
+- **`tenant`** ends with Kitva at 0.57 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 123 to 125.
   etcd's counts its database file where it is mapped, about 33 MiB.
   10 s after the compaction, in a Linux container of four CPUs and in two runs of three rounds, `-memory` ends at 39 to 42 MiB and `file://` at 41 to 43, 0.32 to 0.34 of etcd's, which ends at 122 to 130, and 1.6 to 1.8 times their own when empty, at 22 to 27 MiB; before memory was given back they stayed at 72 and 74.
 - **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
