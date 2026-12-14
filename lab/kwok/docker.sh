@@ -31,6 +31,7 @@ IMAGE=golang:$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' "$REPO/g
 TMP=
 STARTED=
 cleanup() {
+  trap '' INT TERM HUP
   local pid
   if [ -z "$STARTED" ]; then
     for pid in $(jobs -p); do
@@ -45,8 +46,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 TMP=$(mktemp -d) || exit 1
-mkdir -p "$WORK"
+mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || exit 1
 
 # The client runs in a process group of its own, so that a signal to ours does not cut it between Docker's creating the
 # container and its writing the id, and the cleanup waits for it, whenever the signal came, before it removes what it made.

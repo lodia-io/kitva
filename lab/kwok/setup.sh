@@ -8,6 +8,8 @@ set -euo pipefail
 LAB=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$LAB/../.." && pwd)
 WORK=${WORK:-$LAB/.work}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
 BIN=$WORK/bin
 PKI=$WORK/pki
 K8S=v1.37.4
