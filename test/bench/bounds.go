@@ -68,6 +68,7 @@ var Bounds = []Bound{
 	{"mem://: puts a second from 32 clients at least 1 of etcd's", "software", "kitva-mem", "put32_rps", AtLeast, etcd("put32_rps", 1)},
 	{"mem://: gets a second from 1 client at least 1.1 of etcd's", "software", "kitva-mem", "get1_rps", AtLeast, etcd("get1_rps", 1.1)},
 	{"mem://: gets a second from 32 clients at least 1.2 of etcd's", "software", "kitva-mem", "get32_rps", AtLeast, etcd("get32_rps", 1.2)},
+	{"file://: puts a second from 1 client at least 0.75 of etcd's", "disk", "kitva-file", "put1_rps", AtLeast, etcd("put1_rps", 0.75)},
 	{"-memory: resident memory after the writes at most 0.75 of etcd's", "tenant", "kitva-memory", "rss_writes_mib", AtMost, etcd("rss_writes_mib", 0.75)},
 	{"-memory: resident memory after the compaction at most 0.75 of etcd's", "tenant", "kitva-memory", "rss_compact_mib", AtMost, etcd("rss_compact_mib", 0.75)},
 	{"file://: resident memory after the writes at most 0.75 of etcd's", "tenant", "kitva-file", "rss_writes_mib", AtMost, etcd("rss_writes_mib", 0.75)},
