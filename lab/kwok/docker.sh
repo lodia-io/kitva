@@ -1,8 +1,8 @@
 #!/bin/bash
 # setup.sh and run.sh in a Linux container of its own, for a Mac, and then report.py on the run. The container, named
 # kitva-kwok-<name>, gets CPUS cores and MEMORY, the repository read-only at /src and the work directory at /work, and
-# is removed when the run ends, fails or is interrupted. A file:// journal belongs on the container's own disk, which a
-# bind mount from a Mac is not: file:///tmp/<name>.
+# is removed when the run ends, fails or is interrupted. A file:// journal goes on the container's own disk, as etcd's
+# data directory does, so that both stores write to the same kind of disk: file:///tmp/<name>.
 # usage: docker.sh <name> etcd|<journal URL>
 #   CPUS (default 4), MEMORY (default 8g), WORK, and STEPS and QUIET as for run.sh
 set -u
