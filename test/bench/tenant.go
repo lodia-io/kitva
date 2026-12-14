@@ -264,7 +264,7 @@ func expected(ops []tenantOp) []int {
 	return want
 }
 
-func tenantRun(parent context.Context, _ *env, s *server) (map[string]float64, error) {
+func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[string]float64, error) {
 	t := theTenant()
 	m, err := newMeter(s.pid)
 	if err != nil {

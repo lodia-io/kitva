@@ -74,6 +74,20 @@ func getArgs(s *server, key string, clients, conns, total int) []string {
 	}
 }
 
+// loadSpec is one run of etcd's benchmark: total puts or, with get, gets of one key, from clients clients on conns connections.
+type loadSpec struct {
+	name                  string
+	get                   bool
+	clients, conns, total int
+}
+
+func (l loadSpec) args(s *server) []string {
+	if l.get {
+		return getArgs(s, getKey, l.clients, l.conns, l.total)
+	}
+	return putArgs(s, l.clients, l.conns, l.total)
+}
+
 // load returns the requests a second the benchmark reports for args, which send total requests, and the server's CPU in microseconds a request.
 func (e *env) load(ctx context.Context, s *server, m meter, total int, args []string) (rps, cpuUS float64, err error) {
 	before, err := m.cpu()

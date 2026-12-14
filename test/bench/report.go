@@ -16,6 +16,7 @@ type result struct {
 	workload workload
 	rounds   []Round
 	verdicts []Verdict
+	err      error
 }
 
 func num(v float64) string {

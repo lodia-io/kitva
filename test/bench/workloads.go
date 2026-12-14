@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 )
 
 type env struct {
-	bins binaries
-	cfg  config
-	dir  string
-	logf func(format string, args ...any)
+	bins  binaries
+	cfg   config
+	dir   string
+	logf  func(format string, args ...any)
+	begin func(ctx context.Context, key string, k kind) (*server, error)
 }
 
 type figure struct {
@@ -28,7 +30,8 @@ type workload struct {
 	Name    string
 	Servers []serverSpec
 	Figures []figure
-	Run     func(ctx context.Context, e *env, s *server) (map[string]float64, error)
+	Loads   []loadSpec
+	Run     func(ctx context.Context, e *env, w workload, s *server) (map[string]float64, error)
 	// Count is set when the bounds count requests, where one is a fault: one round decides, and a broken bound is not measured again.
 	Count bool
 }
@@ -39,6 +42,16 @@ func (w workload) plan(cfg config) (rounds int, again bool) {
 		return 1, false
 	}
 	return cfg.rounds, true
+}
+
+func newEnv(cfg config, bins binaries) (*env, error) {
+	dir, err := os.MkdirTemp(cfg.dir, "kitva-bench-")
+	if err != nil {
+		return nil, err
+	}
+	e := &env{bins: bins, cfg: cfg, dir: dir}
+	e.begin = func(ctx context.Context, key string, k kind) (*server, error) { return start(ctx, bins, dir, key, k) }
+	return e, nil
 }
 
 func (w workload) keys() []string {
@@ -95,7 +108,8 @@ func workloads() []workload {
 				{"get1_rps", "gets a second, 1 client", "/s"}, {"get1_cpu_us", "server CPU a get, 1 client", "µs"},
 				{"get32_rps", "gets a second, 32 clients", "/s"}, {"get32_cpu_us", "server CPU a get, 32 clients", "µs"},
 			},
-			Run: softwareRun,
+			Loads: []loadSpec{{"put1", false, 1, 1, putsFromOne}, {"put32", false, 32, 32, putsFromMany}, {"get1", true, 1, 1, getsFromOne}, {"get32", true, 32, 32, getsFromMany}},
+			Run:   loadsRun,
 		},
 		{
 			Name:    "disk",
@@ -104,7 +118,8 @@ func workloads() []workload {
 				{"put1_rps", "puts a second, 1 client", "/s"}, {"put1_cpu_us", "server CPU a put, 1 client", "µs"},
 				{"put32_rps", "puts a second, 32 clients", "/s"}, {"put32_cpu_us", "server CPU a put, 32 clients", "µs"},
 			},
-			Run: diskRun,
+			Loads: []loadSpec{{"put1", false, 1, 1, diskPutsOne}, {"put32", false, 32, 32, diskPutsMany}},
+			Run:   loadsRun,
 		},
 		{
 			Name:    "tenant",
@@ -126,6 +141,7 @@ func workloads() []workload {
 				{"puts", "puts before the rest", ""}, {"appends", "appends after them", ""},
 				{"other_requests", "journal requests but gets while it rests", ""}, {"gets", "gets while it rests", ""}, {"gets_allowed", "gets allowed: one every -lock-renew and two over", ""},
 			},
+			Loads: []loadSpec{{"puts", false, 1, 1, restPuts}},
 			Run:   restRun,
 			Count: true,
 		},
@@ -136,7 +152,8 @@ func workloads() []workload {
 				{"put_rps", "puts a second, 1,000 clients", "/s"}, {"put_cpu_us", "server CPU a put", "µs"},
 				{"get_rps", "gets a second, 1,000 clients", "/s"}, {"get_cpu_us", "server CPU a get", "µs"},
 			},
-			Run: crowdRun,
+			Loads: []loadSpec{{"put", false, crowdClients, crowdConns, crowdPuts}, {"get", true, crowdClients, crowdConns, crowdGets}},
+			Run:   loadsRun,
 		},
 	}
 }
@@ -154,71 +171,37 @@ func seedGetKey(ctx context.Context, s *server) error {
 	return nil
 }
 
-func (e *env) loads(ctx context.Context, s *server, f map[string]float64, name string, total int, args []string) error {
+func (e *env) loads(ctx context.Context, s *server, f map[string]float64, l loadSpec) error {
 	m, err := newMeter(s.pid)
 	if err != nil {
 		return err
 	}
-	rps, cpu, err := e.load(ctx, s, m, total, args)
+	rps, cpu, err := e.load(ctx, s, m, l.total, l.args(s))
 	if err != nil {
 		return err
 	}
-	f[name+"_rps"], f[name+"_cpu_us"] = rps, cpu
+	f[l.name+"_rps"], f[l.name+"_cpu_us"] = rps, cpu
 	return nil
 }
 
-func softwareRun(ctx context.Context, e *env, s *server) (map[string]float64, error) {
+func loadsRun(ctx context.Context, e *env, w workload, s *server) (map[string]float64, error) {
 	f := map[string]float64{}
-	for _, l := range []struct {
-		name           string
-		clients, total int
-	}{{"put1", 1, putsFromOne}, {"put32", 32, putsFromMany}} {
-		if err := e.loads(ctx, s, f, l.name, l.total, putArgs(s, l.clients, l.clients, l.total)); err != nil {
-			return nil, err
+	seeded := false
+	for _, l := range w.Loads {
+		if l.get && !seeded {
+			if err := seedGetKey(ctx, s); err != nil {
+				return nil, err
+			}
+			seeded = true
 		}
-	}
-	if err := seedGetKey(ctx, s); err != nil {
-		return nil, err
-	}
-	for _, l := range []struct {
-		name           string
-		clients, total int
-	}{{"get1", 1, getsFromOne}, {"get32", 32, getsFromMany}} {
-		if err := e.loads(ctx, s, f, l.name, l.total, getArgs(s, getKey, l.clients, l.clients, l.total)); err != nil {
+		if err := e.loads(ctx, s, f, l); err != nil {
 			return nil, err
 		}
 	}
 	return f, s.alive()
 }
 
-func diskRun(ctx context.Context, e *env, s *server) (map[string]float64, error) {
-	f := map[string]float64{}
-	for _, l := range []struct {
-		name           string
-		clients, total int
-	}{{"put1", 1, diskPutsOne}, {"put32", 32, diskPutsMany}} {
-		if err := e.loads(ctx, s, f, l.name, l.total, putArgs(s, l.clients, l.clients, l.total)); err != nil {
-			return nil, err
-		}
-	}
-	return f, s.alive()
-}
-
-func crowdRun(ctx context.Context, e *env, s *server) (map[string]float64, error) {
-	f := map[string]float64{}
-	if err := e.loads(ctx, s, f, "put", crowdPuts, putArgs(s, crowdClients, crowdConns, crowdPuts)); err != nil {
-		return nil, err
-	}
-	if err := seedGetKey(ctx, s); err != nil {
-		return nil, err
-	}
-	if err := e.loads(ctx, s, f, "get", crowdGets, getArgs(s, getKey, crowdClients, crowdConns, crowdGets)); err != nil {
-		return nil, err
-	}
-	return f, s.alive()
-}
-
-func restRun(ctx context.Context, e *env, s *server) (map[string]float64, error) {
+func restRun(ctx context.Context, e *env, w workload, s *server) (map[string]float64, error) {
 	m, err := newMeter(s.pid)
 	if err != nil {
 		return nil, err
@@ -227,7 +210,7 @@ func restRun(ctx context.Context, e *env, s *server) (map[string]float64, error)
 	if err != nil {
 		return nil, s.failure(err)
 	}
-	if _, _, err := e.load(ctx, s, m, restPuts, putArgs(s, 1, 1, restPuts)); err != nil {
+	if _, _, err := e.load(ctx, s, m, w.Loads[0].total, w.Loads[0].args(s)); err != nil {
 		return nil, err
 	}
 	before, err := journalRequests(ctx, s.admin)
@@ -267,11 +250,11 @@ func (e *env) runRound(ctx context.Context, w workload, index int) (Round, error
 	r := Round{Workload: w.Name, Index: index, Order: rotate(w.keys(), index), Figures: map[string]map[string]float64{}}
 	for _, key := range r.Order {
 		spec := w.spec(key)
-		s, err := start(ctx, e.bins, e.dir, key, spec.Kind)
+		s, err := e.begin(ctx, key, spec.Kind)
 		if err != nil {
 			return r, fmt.Errorf("%s, round %d: %w", w.Name, index, err)
 		}
-		f, err := w.Run(ctx, e, s)
+		f, err := w.Run(ctx, e, w, s)
 		if err := errors.Join(err, s.stop()); err != nil {
 			return r, fmt.Errorf("%s, round %d: %w", w.Name, index, err)
 		}
@@ -279,6 +262,15 @@ func (e *env) runRound(ctx context.Context, w workload, index int) (Round, error
 		e.logf("%s, round %d: %s: %s", w.Name, index, spec.Label, summary(f))
 	}
 	return r, nil
+}
+
+func (e *env) measure(ctx context.Context, w workload, bounds []Bound) result {
+	res := result{workload: w}
+	rounds, retry := w.plan(e.cfg)
+	res.rounds, res.verdicts, res.err = settle(w.Name, bounds, rounds, retry, func(from, n int) ([]Round, error) {
+		return e.runRounds(ctx, w, from, n)
+	})
+	return res
 }
 
 func (e *env) runRounds(ctx context.Context, w workload, from, n int) ([]Round, error) {

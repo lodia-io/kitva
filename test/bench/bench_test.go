@@ -29,30 +29,25 @@ func TestBench(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("built Kitva, etcd and its benchmark in %v", time.Since(built).Round(time.Second))
-	dir, err := os.MkdirTemp(cfg.dir, "kitva-bench-")
+	e, err := newEnv(cfg, bins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	t.Cleanup(func() { _ = os.RemoveAll(e.dir) })
 
-	e := &env{bins: bins, cfg: cfg, dir: dir}
 	var results []result
 	for _, w := range workloads() {
 		if !slices.Contains(cfg.workloads, w.Name) {
 			continue
 		}
-		res := result{workload: w}
+		var res result
 		t.Run(w.Name, func(t *testing.T) {
 			e.logf = t.Logf
 			start := time.Now()
-			var err error
-			rounds, again := w.plan(cfg)
-			res.rounds, res.verdicts, err = settle(w.Name, Bounds, rounds, again, func(from, n int) ([]Round, error) {
-				return e.runRounds(t.Context(), w, from, n)
-			})
+			res = e.measure(t.Context(), w, Bounds)
 			t.Logf("%s took %v", w.Name, time.Since(start).Round(time.Second))
-			if err != nil {
-				t.Fatal(err)
+			if res.err != nil {
+				t.Fatal(res.err)
 			}
 			for _, v := range res.verdicts {
 				if v.Held {

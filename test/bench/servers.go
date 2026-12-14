@@ -62,45 +62,59 @@ type server struct {
 	exit     error
 }
 
-func start(ctx context.Context, bins binaries, dir, key string, k kind) (*server, error) {
-	root, err := os.MkdirTemp(dir, key+"-")
-	if err != nil {
-		return nil, err
-	}
-	addrs, err := freeAddrs(2)
-	if err != nil {
-		return nil, err
-	}
-	s := &server{key: key, endpoint: addrs[0], dir: root, log: filepath.Join(root, "log"), done: make(chan struct{})}
-	data := filepath.Join(root, "data")
-	var bin string
-	var args []string
-	kitva := []string{"run", "-listen", s.endpoint, "-admin", addrs[1]}
+// command returns the binary and the arguments that start a server of kind k, which listens on endpoint and, for another port it needs, on other: Kitva's admin port, etcd's peer port.
+func command(bins binaries, k kind, endpoint, other, data string) (bin string, args []string) {
+	kitva := []string{"run", "-listen", endpoint, "-admin", other}
 	switch k {
 	case kitvaMemory:
-		bin, s.admin, args = bins.kitva, addrs[1], slices.Concat(kitva, []string{"-memory"})
+		return bins.kitva, slices.Concat(kitva, []string{"-memory"})
 	case kitvaMem:
-		bin, s.admin, s.journal = bins.kitva, addrs[1], true
-		args = slices.Concat(kitva, []string{"-journal", "mem://?prefix=bench/", "-lock-renew", restRenew.String()})
+		return bins.kitva, slices.Concat(kitva, []string{"-journal", "mem://?prefix=bench/", "-lock-renew", restRenew.String()})
 	case kitvaFile:
-		bin, s.admin, s.journal = bins.kitva, addrs[1], true
-		if err := os.Mkdir(data, 0o700); err != nil {
-			return nil, err
-		}
-		args = slices.Concat(kitva, []string{"-journal", "file://" + data + "?prefix=bench/"})
-	case etcdNoFsync, etcdFsync:
-		s.reraises = true
-		peer := addrs[1]
-		bin = bins.etcd
+		return bins.kitva, slices.Concat(kitva, []string{"-journal", "file://" + data + "?prefix=bench/"})
+	default:
 		args = []string{
 			"--name", "bench", "--data-dir", data, "--log-level", "error",
-			"--listen-client-urls", "http://" + s.endpoint, "--advertise-client-urls", "http://" + s.endpoint,
-			"--listen-peer-urls", "http://" + peer, "--initial-advertise-peer-urls", "http://" + peer, "--initial-cluster", "bench=http://" + peer,
+			"--listen-client-urls", "http://" + endpoint, "--advertise-client-urls", "http://" + endpoint,
+			"--listen-peer-urls", "http://" + other, "--initial-advertise-peer-urls", "http://" + other, "--initial-cluster", "bench=http://" + other,
 			"--quota-backend-bytes", strconv.Itoa(8 << 30),
 		}
 		if k == etcdNoFsync {
 			args = append(args, "--unsafe-no-fsync")
 		}
+		return bins.etcd, args
+	}
+}
+
+func prepare(bins binaries, dir, key string, k kind) (s *server, bin string, args []string, err error) {
+	root, err := os.MkdirTemp(dir, key+"-")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	addrs, err := freeAddrs(2)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	s = &server{key: key, endpoint: addrs[0], dir: root, log: filepath.Join(root, "log"), done: make(chan struct{})}
+	s.journal = k == kitvaMem || k == kitvaFile
+	s.reraises = k == etcdNoFsync || k == etcdFsync
+	if !s.reraises {
+		s.admin = addrs[1]
+	}
+	data := filepath.Join(root, "data")
+	if k == kitvaFile {
+		if err := os.Mkdir(data, 0o700); err != nil {
+			return nil, "", nil, err
+		}
+	}
+	bin, args = command(bins, k, addrs[0], addrs[1], data)
+	return s, bin, args, nil
+}
+
+func start(ctx context.Context, bins binaries, dir, key string, k kind) (*server, error) {
+	s, bin, args, err := prepare(bins, dir, key, k)
+	if err != nil {
+		return nil, err
 	}
 	if err := s.launch(bin, args); err != nil {
 		return nil, err

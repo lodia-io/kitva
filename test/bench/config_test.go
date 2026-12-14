@@ -95,3 +95,10 @@ func TestTheNamesOfTheWorkloadsAreTheOnesThatRun(t *testing.T) {
 		t.Errorf("workloads() are %v, workloadNames(true) %v", names, want)
 	}
 }
+
+func TestKitvaBenchDirAndOutAreTheDirectoriesOfTheServersAndTheReport(t *testing.T) {
+	cfg, _, err := configFrom(environ("KITVA_BENCH", "all", "KITVA_BENCH_DIR", "/fast", "KITVA_BENCH_OUT", "/report"))
+	if err != nil || cfg.dir != "/fast" || cfg.out != "/report" {
+		t.Errorf("got %+v, %v", cfg, err)
+	}
+}
