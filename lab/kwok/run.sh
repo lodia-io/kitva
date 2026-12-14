@@ -17,8 +17,14 @@
 # It listens on 127.0.0.1, ports 27960 to 27964, and refuses to start when one is in use.
 set -u -o pipefail
 
+die() {
+  echo "run.sh: $*" >&2
+  exit 1
+}
+
 LAB=$(cd "$(dirname "$0")" && pwd)
-WORK=${WORK:-$LAB/.work}
+dir=${WORK:-$LAB/.work}
+WORK=$(cd "$dir" 2> /dev/null && pwd) || die "$dir is not a directory: run setup.sh"
 BIN=$WORK/bin
 PKI=$WORK/pki
 STEPS=${STEPS:-100:3000}
@@ -28,11 +34,6 @@ ADMIN_PORT=27961
 PEER_PORT=27962
 API_PORT=27963
 KWOK_PORT=27964
-
-die() {
-  echo "run.sh: $*" >&2
-  exit 1
-}
 
 [ $# -eq 2 ] || die "usage: run.sh <name> etcd|<journal URL>"
 NAME=$1
@@ -93,13 +94,13 @@ STEP=-
 
 say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$RUN/run.log"; }
 record() {
-  [ -n "$2" ] || fail "no value for $1"
+  [ -n "$2" ] || { check; fail "no value for $1"; }
   printf '%s\t%s\t%s\n' "$STEP" "$1" "$2" >> "$RUN/result.tsv"
   say "$STEP $1 $2"
 }
 # end <status> <message>: the run is over, and result.tsv says how.
 end() {
-  trap '' INT TERM
+  trap '' INT TERM HUP
   say "$2"
   printf '%s\t%s\t%s\n' "$STEP" failed "$2" >> "$RUN/result.tsv"
   exit "$1"
@@ -107,7 +108,8 @@ end() {
 fail() { end 1 "$*"; }
 now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}'; }
-kc() { "$BIN/kubectl" --kubeconfig "$KUBECONFIG" --request-timeout=20s "$@"; }
+KUBECTL=("$BIN/kubectl" --kubeconfig "$KUBECONFIG" --request-timeout=20s)
+kc() { "${KUBECTL[@]}" "$@"; }
 store_curl() { curl -s --max-time 5 --cacert "$PKI/ca.crt" --cert "$PKI/etcd-client.crt" --key "$PKI/etcd-client.key" "$@"; }
 admin() { curl -s --max-time 5 "http://127.0.0.1:$ADMIN_PORT$1" "${@:2}"; }
 
@@ -136,17 +138,18 @@ forget() {
   PIDS=("${pids[@]}")
   NAMES=("${names[@]}")
 }
-# halt <pid> [limit s]: SIGTERM, SIGKILL after the limit (60 s), and waits until it is gone.
+# halt <pid> [limit s]: SIGTERM, SIGKILL after the limit (60 s), and waits until it is gone; returns 1 if it sent SIGKILL.
 halt() {
-  local i
+  local i status=0
   kill -TERM "$1" 2> /dev/null
   for ((i = 0; i < ${2:-60} * 10; i++)); do
     kill -0 "$1" 2> /dev/null || break
     sleep 0.1
   done
+  ! kill -0 "$1" 2> /dev/null || status=1
   kill -KILL "$1" 2> /dev/null
   wait "$1" 2> /dev/null
-  return 0
+  return "$status"
 }
 check() {
   local i
@@ -174,7 +177,7 @@ bounded() {
 }
 finish() {
   local code=$? i
-  trap '' INT TERM
+  trap '' INT TERM HUP
   trap - EXIT
   [ -z "$JOB" ] || halt "$JOB" 10
   for ((i = ${#PIDS[@]} - 1; i >= 0; i--)); do
@@ -189,6 +192,7 @@ finish() {
 trap finish EXIT
 trap 'end 130 "interrupted by SIGINT"' INT
 trap 'end 143 "interrupted by SIGTERM"' TERM
+trap 'end 129 "interrupted by SIGHUP"' HUP
 
 # wait_for <function> <target> <limit s> <interval s>: until the function prints at least target.
 wait_for() {
@@ -210,7 +214,9 @@ nap() {
 }
 ready_nodes() { kc get nodes --no-headers 2> /dev/null | awk '$2=="Ready"' | wc -l; }
 available() { kc get deploy -n load -o jsonpath='{range .items[*]}{.status.availableReplicas}{"\n"}{end}' 2> /dev/null | awk '{s+=$1} END{print s+0}'; }
-rss_mib() { echo $(($(ps -o rss= -p "$1") / 1024)); }
+rss_mib() { local kb; kb=$(ps -o rss= -p "$1") && [ -n "$kb" ] && echo $((kb / 1024)); }
+# not_ready <nodes>: of that many, those not Ready, or nothing when the nodes could not be read.
+not_ready() { local nodes; nodes=$(kc get nodes --no-headers) && echo $(($1 - $(awk '$2=="Ready"' <<< "$nodes" | wc -l))); }
 
 store_start() {
   if [ "$KIND" = etcd ]; then
@@ -233,17 +239,24 @@ store_serving() {
   fi
 }
 store_bytes() {
+  local metrics
   if [ "$KIND" = etcd ]; then
-    store_curl "https://127.0.0.1:$STORE_PORT/metrics" | awk '$1=="etcd_mvcc_db_total_size_in_bytes"{print $2}'
+    metrics=$(store_curl "https://127.0.0.1:$STORE_PORT/metrics") || return 1
+    awk '$1=="etcd_mvcc_db_total_size_in_bytes"{print $2}' <<< "$metrics"
   else
-    admin /metrics | awk '$1=="kitva_live_bytes"{print $2}'
+    metrics=$(admin /metrics) || return 1
+    awk '$1=="kitva_live_bytes"{print $2}' <<< "$metrics"
   fi
 }
 requests() {
-  admin /metrics | sed -n 's/^kitva_bucket_requests_total{op="\([a-z]*\)"} \(.*\)$/\1 \2/p'
+  local metrics
+  metrics=$(admin /metrics) || return 1
+  sed -n 's/^kitva_bucket_requests_total{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' <<< "$metrics"
 }
 apiserver_ready() { kc get --raw /readyz > /dev/null 2>&1 && echo 1 || echo 0; }
 
+# By default the controller manager and the scheduler exit once the store is away for 10 s; these outlast its restart.
+LEASE=(--leader-elect-lease-duration=400s --leader-elect-renew-deadline=390s)
 control_plane_start() {
   cat > "$KUBECONFIG" << EOF
 apiVersion: v1
@@ -281,12 +294,13 @@ EOF
   APISERVER_PID=$PID
   wait_for apiserver_ready 1 120 1 || fail "the API server was not ready in 120 s"
   spawn kcm "$BIN/kube-controller-manager" --kubeconfig="$KUBECONFIG" --service-account-private-key-file="$PKI/sa.key" \
-    --root-ca-file="$PKI/ca.crt" --kube-api-qps=5000 --kube-api-burst=10000 --secure-port=0
-  spawn scheduler "$BIN/kube-scheduler" --kubeconfig="$KUBECONFIG" --kube-api-qps=5000 --kube-api-burst=10000 --secure-port=0
+    --root-ca-file="$PKI/ca.crt" --kube-api-qps=5000 --kube-api-burst=10000 --secure-port=0 "${LEASE[@]}"
+  spawn scheduler "$BIN/kube-scheduler" --kubeconfig="$KUBECONFIG" --kube-api-qps=5000 --kube-api-burst=10000 --secure-port=0 "${LEASE[@]}"
   spawn kwok "$BIN/kwok" --kubeconfig="$KUBECONFIG" --config="$RUN/kwok.yaml" --manage-all-nodes=false \
     --manage-nodes-with-annotation-selector=kwok.x-k8s.io/node=fake --node-lease-duration-seconds=40 \
     --server-address="127.0.0.1:$KWOK_PORT"
-  kc create namespace load > /dev/null || fail "the namespace load was not created"
+  bounded 30 "the namespace load" "$RUN/namespace.txt" "${KUBECTL[@]}" create namespace load ||
+    fail "the namespace load was not created: $(tail -n 1 "$RUN/namespace.txt")"
 }
 
 say "store $JOURNAL, steps $STEPS"
@@ -306,18 +320,22 @@ for step in "${STEP_LIST[@]}"; do
   p=${step##*:}
   poll=$((1 + n / 1000))
   t0=$(now)
-  python3 -I "$LAB/load.py" nodes "$have_n" "$n" | kc create -f - > /dev/null || fail "the nodes were not created"
+  python3 -I "$LAB/load.py" nodes "$have_n" "$n" > "$RUN/nodes-$n.json" || fail "load.py did not list the nodes"
+  bounded 900 "the creation of the nodes" "$RUN/create-nodes-$n.txt" "${KUBECTL[@]}" create -f "$RUN/nodes-$n.json" ||
+    fail "the nodes were not created: $(tail -n 1 "$RUN/create-nodes-$n.txt")"
   wait_for ready_nodes "$n" 900 "$poll" || fail "$(ready_nodes) of $n nodes Ready after 900 s"
   record nodes_ready_s "$(since "$t0")"
   t0=$(now)
-  python3 -I "$LAB/load.py" deployments "$have_d" $((p / 100)) | kc create -f - > /dev/null || fail "the deployments were not created"
+  python3 -I "$LAB/load.py" deployments "$have_d" $((p / 100)) > "$RUN/deployments-$n.json" || fail "load.py did not list the deployments"
+  bounded 900 "the creation of the deployments" "$RUN/create-deployments-$n.txt" "${KUBECTL[@]}" create -f "$RUN/deployments-$n.json" ||
+    fail "the deployments were not created: $(tail -n 1 "$RUN/create-deployments-$n.txt")"
   have_n=$n
   have_d=$((p / 100))
   wait_for available "$p" 2400 "$poll" || fail "$(available) of $p pods available after 2400 s"
   record pods_available_s "$(since "$t0")"
   nap 60
 
-  record nodes_not_ready "$((n - $(ready_nodes)))"
+  record nodes_not_ready "$(not_ready "$n")"
   record store_rss_mib "$(rss_mib "$STORE_PID")"
   record apiserver_rss_mib "$(rss_mib "$APISERVER_PID")"
   record store_bytes "$(store_bytes)"
@@ -337,7 +355,7 @@ for step in "${STEP_LIST[@]}"; do
     t0=$(now)
     nap "$QUIET"
     after=$(requests)
-    [ -n "$before" ] && [ -n "$after" ] || fail "the store's request counters could not be read"
+    [ -n "$before" ] && [ -n "$after" ] || { check; fail "the store's request counters could not be read"; }
     record quiet_s "$(since "$t0")"
     while read -r op count; do
       record "requests_$op" "$count"
@@ -351,7 +369,7 @@ for step in "${STEP_LIST[@]}"; do
   fi
   forget "$STORE_PID"
   t0=$(now)
-  halt "$STORE_PID"
+  halt "$STORE_PID" || fail "the store did not stop in 60 s"
   record stop_s "$(since "$t0")"
   t0=$(now)
   store_start
