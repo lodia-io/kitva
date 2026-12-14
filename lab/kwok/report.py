@@ -76,6 +76,10 @@ def load(directory):
         steps.setdefault(step, {})[key] = value
     if "store" not in steps.get("-", {}):
         raise ValueError(f"{path} does not say which store the run used")
+    try:
+        store_kind(steps["-"]["store"])
+    except ValueError as e:
+        raise ValueError(f"{path} names a store that is no URL: {e}") from e
     return steps
 
 

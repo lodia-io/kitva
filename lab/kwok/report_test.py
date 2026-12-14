@@ -2,6 +2,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import report
@@ -224,6 +225,29 @@ class ReportTest(unittest.TestCase):
         for value in ("", "x", "nan", "inf", "-inf", "1e999", "12 s", "6,0"):
             with self.subTest(value=value):
                 self.refused(f"-\tstore\tetcd\n100:3000\tstore_rss_mib\t{value}\n")
+
+    def test_a_store_that_is_no_url_refuses_its_directory(self):
+        self.refused("-\tstore\ts3://[bucket]?prefix=p/\n-\tfailed\tstore exited\n")
+
+    def test_a_file_that_cannot_be_opened_refuses_its_directory(self):
+        bad = run(self.dir.name, "bad", "etcd")
+        with unittest.mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            self.assertEqual(report.read([bad]), ([], ["report.py: denied"]))
+
+    def test_no_table_when_no_directory_can_be_read(self):
+        done = subprocess.run([sys.executable, "-I", report.__file__, str(Path(self.dir.name) / "missing")], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+
+    def test_the_line_under_the_header_has_a_cell_for_each_column(self):
+        lines = render([run(self.dir.name, "a", "etcd"), run(self.dir.name, "b", "mem://")]).splitlines()
+        self.assertEqual(lines[1], "|---|---|---|")
+
+    def test_a_kind_of_request_that_no_run_sent_has_no_row(self):
+        steps = {"-": {"store": ""}, "100:3000": {"quiet_s": "100", "requests_append": "10", "requests_trim": "0", "store_bytes": "0"}}
+        table = self.table(steps, a="mem://", b="file:///j")
+        self.assertIn("append requests a second at rest", table)
+        self.assertNotIn("trim requests a second at rest", table)
+        self.assertNotIn("get requests a second at rest", table)
 
     def test_a_store_and_a_failure_are_text(self):
         directory = tempfile.mkdtemp(dir=self.dir.name)
