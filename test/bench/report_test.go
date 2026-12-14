@@ -2,6 +2,7 @@ package bench
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -60,17 +61,25 @@ func TestAWorkloadWithoutBoundsSaysSo(t *testing.T) {
 	}
 }
 
-func TestTheReportIsWrittenAsMarkdownAndJSONAndAppendedToTheStepSummary(t *testing.T) {
-	dir, summary := filepath.Join(t.TempDir(), "bench"), filepath.Join(t.TempDir(), "summary.md")
-	if err := os.WriteFile(summary, []byte("earlier\n"), 0o644); err != nil {
-		t.Fatal(err)
+func TestAWorkloadThatEndedWithAnErrorSaysSoAndNotNoBoundYet(t *testing.T) {
+	r := madeUp()
+	r.verdicts, r.err = nil, errors.New("kitva-mem: ended: exit status 2\nthe end of its log:\npanic: x")
+	text := markdown([]result{r})
+	if !strings.Contains(text, "The workload ended with an error: kitva-mem: ended: exit status 2\n") {
+		t.Errorf("the report does not say it ended with an error:\n%s", text)
 	}
-	text, err := writeReport(dir, summary, "0f98b3a", true, []result{madeUp()})
-	if err != nil {
+	if strings.Contains(text, "No bound yet.") || strings.Contains(text, "panic: x") {
+		t.Errorf("the report says there is no bound, or holds the server's log:\n%s", text)
+	}
+}
+
+func TestTheReportIsWrittenAsMarkdownAndJSON(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bench")
+	if err := writeReport(dir, "0f98b3a", true, []result{madeUp()}); err != nil {
 		t.Fatal(err)
 	}
 	md, err := os.ReadFile(filepath.Join(dir, "report.md"))
-	if err != nil || string(md) != text {
+	if err != nil || string(md) != markdown([]result{madeUp()}) {
 		t.Errorf("report.md is %q, %v, want the report", md, err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "rounds.json"))
@@ -87,15 +96,53 @@ func TestTheReportIsWrittenAsMarkdownAndJSONAndAppendedToTheStepSummary(t *testi
 	if got := doc.Rounds[1]; got.Index != 1 || got.Order[0] != "etcd" || got.Figures["kitva"]["cpu"] != 60 || got.Figures["etcd"]["rss"] != 112 {
 		t.Errorf("round 1 is %+v", got)
 	}
-	appended, err := os.ReadFile(summary)
-	if err != nil || !strings.HasPrefix(string(appended), "earlier\n## Benchmark\n\n### w") || !strings.HasSuffix(string(appended), text) {
-		t.Errorf("the step summary is %q, %v", appended, err)
+}
+
+func TestEachWorkloadIsInTheReportAndTheStepSummaryAsSoonAsItEnds(t *testing.T) {
+	dir, summary := filepath.Join(t.TempDir(), "bench"), filepath.Join(t.TempDir(), "summary.md")
+	if err := os.WriteFile(summary, []byte("earlier\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first, second := madeUp(), madeUp()
+	second.workload.Name = "v"
+	read := func(name string) string {
+		t.Helper()
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+
+	if err := publish(dir, summary, "x", false, []result{first}); err != nil {
+		t.Fatal(err)
+	}
+	if report := read(filepath.Join(dir, "report.md")); !strings.Contains(report, "### w") || strings.Contains(report, "### v") {
+		t.Errorf("after the first workload the report is:\n%s", report)
+	}
+	if got := read(summary); !strings.HasPrefix(got, "earlier\n## Benchmark\n\n### w") || strings.Contains(got, "### v") {
+		t.Errorf("after the first workload the step summary is:\n%s", got)
+	}
+
+	if err := publish(dir, summary, "x", false, []result{first, second}); err != nil {
+		t.Fatal(err)
+	}
+	report, got := read(filepath.Join(dir, "report.md")), read(summary)
+	if !strings.Contains(report, "### w") || !strings.Contains(report, "### v") {
+		t.Errorf("after the second workload the report is:\n%s", report)
+	}
+	if got != "earlier\n## Benchmark\n\n"+markdown([]result{first})+markdown([]result{second}) {
+		t.Errorf("after the second workload the step summary is:\n%s", got)
+	}
+	var doc document
+	if err := json.Unmarshal([]byte(read(filepath.Join(dir, "rounds.json"))), &doc); err != nil || len(doc.Rounds) != 6 {
+		t.Errorf("rounds.json holds %d rounds, %v", len(doc.Rounds), err)
 	}
 }
 
 func TestWithoutAStepSummaryNothingIsAppended(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := writeReport(dir, "", "x", false, []result{madeUp()}); err != nil {
+	if err := publish(dir, "", "x", false, []result{madeUp()}); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(dir)

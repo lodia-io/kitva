@@ -72,6 +72,10 @@ func markdown(results []result) string {
 			}
 		}
 		b.WriteString("\n")
+		if r.err != nil {
+			fmt.Fprintf(&b, "The workload ended with an error: %s\n\n", firstLine(r.err))
+			continue
+		}
 		if len(r.verdicts) == 0 {
 			b.WriteString("No bound yet.\n\n")
 			continue
@@ -89,6 +93,11 @@ func markdown(results []result) string {
 	return b.String()
 }
 
+func firstLine(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	return line
+}
+
 type document struct {
 	Commit  string  `json:"commit"`
 	Cores   int     `json:"cores"`
@@ -98,33 +107,41 @@ type document struct {
 	Rounds  []Round `json:"rounds"`
 }
 
-func writeReport(dir, stepSummary, commit string, nightly bool, results []result) (string, error) {
-	text := markdown(results)
+// publish writes the report of the results so far and appends the last of them to the step summary, so that a run that ends before its last workload keeps what it measured.
+func publish(dir, stepSummary, commit string, nightly bool, results []result) error {
+	if err := writeReport(dir, commit, nightly, results); err != nil {
+		return err
+	}
+	if stepSummary == "" {
+		return nil
+	}
+	f, err := os.OpenFile(stepSummary, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) //nolint:gosec // GITHUB_STEP_SUMMARY names a file of the runner
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	text := markdown(results[len(results)-1:])
+	if len(results) == 1 {
+		text = "## Benchmark\n\n" + text
+	}
+	_, err = f.WriteString(text)
+	return err
+}
+
+func writeReport(dir, commit string, nightly bool, results []result) error {
 	doc := document{Commit: commit, Cores: runtime.NumCPU(), OS: runtime.GOOS, Arch: runtime.GOARCH, Nightly: nightly}
 	for _, r := range results {
 		doc.Rounds = append(doc.Rounds, r.rounds...)
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return text, err
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return text, err
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(text), 0o600); err != nil {
-		return text, err
+	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(markdown(results)), 0o600); err != nil {
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "rounds.json"), append(raw, '\n'), 0o600); err != nil {
-		return text, err
-	}
-	if stepSummary == "" {
-		return text, nil
-	}
-	f, err := os.OpenFile(stepSummary, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600) //nolint:gosec // GITHUB_STEP_SUMMARY names a file of the runner
-	if err != nil {
-		return text, err
-	}
-	defer f.Close()
-	_, err = f.WriteString("## Benchmark\n\n" + text)
-	return text, err
+	return os.WriteFile(filepath.Join(dir, "rounds.json"), append(raw, '\n'), 0o600)
 }

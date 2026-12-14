@@ -2,10 +2,8 @@ package bench
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -19,9 +17,9 @@ func TestBench(t *testing.T) {
 		t.Skip("KITVA_BENCH names the workloads to run, or all; make bench sets it")
 	}
 	repo := filepath.Join("..", "..")
-	commit, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	commit, err := commitOf(cfg, repo)
 	if err != nil {
-		t.Fatalf("git rev-parse HEAD: %v", err)
+		t.Fatal(err)
 	}
 	built := time.Now()
 	bins, err := build(t.Context(), repo, t.TempDir())
@@ -40,12 +38,16 @@ func TestBench(t *testing.T) {
 		if !slices.Contains(cfg.workloads, w.Name) {
 			continue
 		}
-		var res result
 		t.Run(w.Name, func(t *testing.T) {
 			e.logf = t.Logf
 			start := time.Now()
-			res = e.measure(t.Context(), w, Bounds)
+			res := e.measure(t.Context(), w, Bounds)
 			t.Logf("%s took %v", w.Name, time.Since(start).Round(time.Second))
+			results = append(results, res)
+			t.Logf("\n%s", markdown(results[len(results)-1:]))
+			if err := publish(cfg.out, os.Getenv("GITHUB_STEP_SUMMARY"), commit, cfg.nightly, results); err != nil {
+				t.Error(err)
+			}
 			if res.err != nil {
 				t.Fatal(res.err)
 			}
@@ -57,11 +59,5 @@ func TestBench(t *testing.T) {
 				}
 			}
 		})
-		results = append(results, res)
-	}
-	text, err := writeReport(cfg.out, os.Getenv("GITHUB_STEP_SUMMARY"), strings.TrimSpace(string(commit)), cfg.nightly, results)
-	t.Logf("\n%s", text)
-	if err != nil {
-		t.Fatal(err)
 	}
 }

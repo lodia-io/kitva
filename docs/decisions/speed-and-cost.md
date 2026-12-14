@@ -57,7 +57,9 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   `tenant`: resident memory after the writes, and 10 s after the compaction, for `-memory` and for `file://`, each at most 0.75 of etcd's.
   `rest`, for `mem://`: no journal request but a get; no more gets than one every `-lock-renew` and two over; exactly one append for each of the 2,000 puts.
   The `disk` workload has no bound yet: the journal on a directory syncs the staged file and then the directory for each commit, and the bound comes when it pays fewer.
-- **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, printed to the test's log, written to `work/bench/report.md` and appended to `$GITHUB_STEP_SUMMARY`; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
+- **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, then its bounds, or the first line of the error it ended with; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
+  When a workload ends, its table is printed to the test's log and appended to `$GITHUB_STEP_SUMMARY`, and `work/bench/report.md` and `rounds.json` are written again, so that a run that ends in a timeout keeps what it measured.
+  The commit is the pull request's head, which the workflow passes in `KITVA_BENCH_COMMIT`, since the runner checks out a merge of it, and `git rev-parse HEAD` otherwise.
 - **`kitva run -pprof`** serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, off by default as etcd's `--enable-pprof` is, so that a running Kitva can be profiled.
 
 ## Why

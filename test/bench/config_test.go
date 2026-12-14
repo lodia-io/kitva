@@ -1,6 +1,8 @@
 package bench
 
 import (
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -93,6 +95,23 @@ func TestTheNamesOfTheWorkloadsAreTheOnesThatRun(t *testing.T) {
 	}
 	if want := workloadNames(true); !slices.Equal(names, want) {
 		t.Errorf("workloads() are %v, workloadNames(true) %v", names, want)
+	}
+}
+
+func TestTheReportNamesTheCommitTheWorkflowPassesAndOtherwiseTheCheckedOutOne(t *testing.T) {
+	cfg, _, err := configFrom(environ("KITVA_BENCH", "all", "KITVA_BENCH_COMMIT", "abc123"))
+	if err != nil || cfg.commit != "abc123" {
+		t.Fatalf("got %+v, %v", cfg, err)
+	}
+	if got, err := commitOf(cfg, filepath.Join(t.TempDir(), "no git here")); got != "abc123" || err != nil {
+		t.Errorf("with a commit passed: got %q, %v", got, err)
+	}
+	got, err := commitOf(config{}, filepath.Join("..", ".."))
+	if err != nil || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(got) {
+		t.Errorf("without one: got %q, %v", got, err)
+	}
+	if got, err := commitOf(config{}, t.TempDir()); err == nil {
+		t.Errorf("outside a repository: got %q with no error", got)
 	}
 }
 

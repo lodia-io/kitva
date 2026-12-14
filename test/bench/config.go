@@ -2,6 +2,7 @@ package bench
 
 import (
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ type config struct {
 	workloads []string
 	dir       string
 	out       string
+	commit    string
 }
 
 // restRenew is the -lock-renew the idle Kitva runs with, which the rest workload's allowance of gets counts in.
@@ -26,7 +28,7 @@ func configFrom(getenv func(string) string) (cfg config, run bool, err error) {
 	if names == "" {
 		return cfg, false, nil
 	}
-	cfg = config{rounds: 3, restFor: time.Minute, dir: getenv("KITVA_BENCH_DIR"), out: getenv("KITVA_BENCH_OUT")}
+	cfg = config{rounds: 3, restFor: time.Minute, dir: getenv("KITVA_BENCH_DIR"), out: getenv("KITVA_BENCH_OUT"), commit: getenv("KITVA_BENCH_COMMIT")}
 	switch v := getenv("KITVA_BENCH_NIGHTLY"); v {
 	case "", "0":
 	case "1":
@@ -62,6 +64,18 @@ func configFrom(getenv func(string) string) (cfg config, run bool, err error) {
 		return cfg, true, fmt.Errorf("KITVA_BENCH names %q twice", dup)
 	}
 	return cfg, true, nil
+}
+
+// commitOf is the commit the report names: the pull request's head, which the workflow passes, since the runner checks out a merge of it.
+func commitOf(cfg config, repo string) (string, error) {
+	if cfg.commit != "" {
+		return cfg.commit, nil
+	}
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output() //nolint:gosec // repo is the checkout this run was started in
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func duplicate(names []string) string {
