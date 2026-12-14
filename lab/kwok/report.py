@@ -8,6 +8,7 @@ A journal with no price below gets its requests and no price.
 A directory that cannot be read is named on stderr, leaves the others in the table and makes the exit status 1.
 """
 import math
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -46,6 +47,15 @@ AFTER = (
     ("whole_s", "the cluster whole again after the store served (s)", "{:.1f}", 1),
 )
 MONEY = ("requests at rest, a month ($)", "checkpoints, a month ($)", "together, a month ($)")
+STEP = re.compile(r"-|[1-9][0-9]*:[1-9][0-9]*")
+TEXT = ("store", "failed")
+
+
+def finite(value):
+    try:
+        return math.isfinite(float(value))
+    except ValueError:
+        return False
 
 
 def load(directory):
@@ -58,7 +68,12 @@ def load(directory):
         parts = line.split("\t", 2)
         if len(parts) != 3:
             raise ValueError(f"{path} has a line that is not a step, a figure and a value: {line!r}")
-        steps.setdefault(parts[0], {})[parts[1]] = parts[2]
+        step, key, value = parts
+        if not STEP.fullmatch(step):
+            raise ValueError(f"{path} has the step {step!r}, which is neither - nor NODES:PODS")
+        if key not in TEXT and not finite(value):
+            raise ValueError(f"{path} has {key} {value!r} at step {step}, which is not a number")
+        steps.setdefault(step, {})[key] = value
     if "store" not in steps.get("-", {}):
         raise ValueError(f"{path} does not say which store the run used")
     return steps
