@@ -71,7 +71,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   The promise is "no dearer than etcd", and a bound against etcd cannot creep: a pull request that costs 3 % more passes against its base every time, and thirty of them double a figure.
   The cost is that a bound is as loose as the gap to etcd, which today is 1.1 to 2 times in CPU, less the quarter each bound leaves for another runner and for honest change; a bound is made tighter only by what the runner shows.
 - **Memory after a compaction is held to the server's own when empty as well**, since etcd's stays at 122 to 130 MiB there and a Kitva that gave nothing back, at 72 and 74 MiB, was far under 0.75 of it.
-  Memory is given back once a compaction has dropped 1 MiB ([watch and compaction](watch-and-compaction.md)), which brings the tenant to 1.6 to 1.8 times its own when empty; the bound stands at 2, about 9 % above the highest round.
+  Memory is given back once a compaction has dropped 1 MiB ([watch and compaction](watch-and-compaction.md)), which brings the tenant to 1.6 to 1.8 times its own when empty; the bound stands at 2, about a tenth above the highest round.
 - **How others do it.**
   [bbolt](https://github.com/etcd-io/bbolt/blob/main/.github/workflows/benchmark-template.yaml)'s workflow fails when the geometric mean of its benchmarks is more than 5 % off the base's, and its [script](https://github.com/etcd-io/bbolt/blob/main/scripts/compare_benchmarks.sh) runs all ten rounds of the pull request and then all ten of the base on one machine, and measures nothing again.
   [CockroachDB](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/config/pull-request-suite.yml)'s config has 15 iterations and a threshold for each metric, and `retries: 3`, which [its loop](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/run.go) takes as three attempts in all, two more than the first, each running the new and the old binary alternately, and a further one only while a metric keeps the same change.
@@ -95,9 +95,9 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.57 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 123 to 125.
+- **`tenant`** ends with Kitva at 0.57 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 122 to 125.
   etcd's counts its database file where it is mapped, about 33 MiB.
-  10 s after the compaction, in a Linux container of four CPUs and in two runs of three rounds, `-memory` ends at 39 to 42 MiB and `file://` at 41 to 43, 0.32 to 0.34 of etcd's, which ends at 122 to 130, and 1.6 to 1.8 times their own when empty, at 22 to 27 MiB; before memory was given back they stayed at 72 and 74.
+  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 37 to 42 MiB and `file://` at 43 to 44, 0.29 to 0.35 of etcd's 123 to 128, and 1.6 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
 - **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.

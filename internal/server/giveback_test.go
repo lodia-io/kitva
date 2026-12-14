@@ -29,7 +29,9 @@ func runMemoryServer(t *testing.T) *kvServer {
 	go func() { done <- s.Run(ctx) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
 	})
 	return &kvServer{Server: s}
 }
