@@ -41,7 +41,7 @@ var cpuAtMost100 = []Bound{{"cpu", "w", "kitva", "cpu", AtMost, constant(100)}}
 
 func TestARoundsetThatHoldsIsNotMeasuredAgain(t *testing.T) {
 	s := &script{values: func(int) float64 { return 90 }}
-	rounds, verdicts, err := settle("w", cpuAtMost100, 3, s.run)
+	rounds, verdicts, err := settle("w", cpuAtMost100, 3, true, s.run)
 	if err != nil || len(rounds) != 3 || len(verdicts) != 1 || !verdicts[0].Held {
 		t.Fatalf("got %d rounds, %+v, %v", len(rounds), verdicts, err)
 	}
@@ -57,7 +57,7 @@ func TestABrokenBoundIsMeasuredOverAsManyRoundsMoreAndHoldsIfTheMedianOfAllDoes(
 		}
 		return 80
 	}}
-	rounds, verdicts, err := settle("w", cpuAtMost100, 3, s.run)
+	rounds, verdicts, err := settle("w", cpuAtMost100, 3, true, s.run)
 	if err != nil || len(rounds) != 6 {
 		t.Fatalf("got %d rounds, %v", len(rounds), err)
 	}
@@ -71,7 +71,7 @@ func TestABrokenBoundIsMeasuredOverAsManyRoundsMoreAndHoldsIfTheMedianOfAllDoes(
 
 func TestABoundBrokenByTheMedianOfAllTheRoundsIsBroken(t *testing.T) {
 	s := &script{values: func(int) float64 { return 120 }}
-	_, verdicts, err := settle("w", cpuAtMost100, 3, s.run)
+	_, verdicts, err := settle("w", cpuAtMost100, 3, true, s.run)
 	if err != nil || verdicts[0].Held || verdicts[0].Rounds != 6 {
 		t.Errorf("got %+v, %v", verdicts, err)
 	}
@@ -93,7 +93,7 @@ func TestABoundThatHeldIsNotBrokenByTheRoundsMeasuredForAnother(t *testing.T) {
 		}
 		return rounds, nil
 	}
-	_, verdicts, err := settle("w", bounds, 3, run)
+	_, verdicts, err := settle("w", bounds, 3, true, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestABoundThatHeldIsNotBrokenByTheRoundsMeasuredForAnother(t *testing.T) {
 func TestAFailedRunStopsTheMeasureWithItsError(t *testing.T) {
 	boom := errors.New("a server died")
 	s := &script{err: boom}
-	_, _, err := settle("w", cpuAtMost100, 3, s.run)
+	_, _, err := settle("w", cpuAtMost100, 3, true, s.run)
 	if !errors.Is(err, boom) || len(s.calls) != 1 {
 		t.Errorf("got %v after %v", err, s.calls)
 	}
@@ -120,7 +120,18 @@ func TestAFailedRunStopsTheMeasureWithItsError(t *testing.T) {
 		}
 		return second.run(from, n)
 	}
-	if _, _, err := settle("w", cpuAtMost100, 3, failing); !errors.Is(err, boom) {
+	if _, _, err := settle("w", cpuAtMost100, 3, true, failing); !errors.Is(err, boom) {
 		t.Errorf("an error of the second set was lost: %v", err)
+	}
+}
+
+func TestABoundThatCountsIsJudgedOnItsOneRoundAndNotMeasuredAgain(t *testing.T) {
+	s := &script{values: func(int) float64 { return 120 }}
+	rounds, verdicts, err := settle("w", cpuAtMost100, 1, false, s.run)
+	if err != nil || len(rounds) != 1 || verdicts[0].Held || verdicts[0].Rounds != 1 {
+		t.Errorf("got %d rounds, %+v, %v", len(rounds), verdicts, err)
+	}
+	if !slices.Equal(s.calls, [][2]int{{0, 1}}) {
+		t.Errorf("run was called %v", s.calls)
 	}
 }

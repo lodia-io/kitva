@@ -46,7 +46,8 @@ func TestBench(t *testing.T) {
 			e.logf = t.Logf
 			start := time.Now()
 			var err error
-			res.rounds, res.verdicts, err = settle(w.Name, Bounds, cfg.rounds, func(from, n int) ([]Round, error) {
+			rounds, again := w.plan(cfg)
+			res.rounds, res.verdicts, err = settle(w.Name, Bounds, rounds, again, func(from, n int) ([]Round, error) {
 				return e.runRounds(t.Context(), w, from, n)
 			})
 			t.Logf("%s took %v", w.Name, time.Since(start).Round(time.Second))

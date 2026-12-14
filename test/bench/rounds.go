@@ -18,15 +18,15 @@ func rotate(servers []string, n int) []string {
 }
 
 // settle checks the bounds on the medians of rounds rounds.
-// A bound that is broken is measured again over as many rounds more, and stays broken only if the median of all the rounds breaks it too, as CockroachDB's gate retries.
+// With retry, a bound that is broken is measured again over as many rounds more, and stays broken only if the median of all the rounds breaks it too, as CockroachDB's gate retries.
 // run runs n rounds, the first numbered from.
-func settle(workload string, bounds []Bound, rounds int, run func(from, n int) ([]Round, error)) ([]Round, []Verdict, error) {
+func settle(workload string, bounds []Bound, rounds int, retry bool, run func(from, n int) ([]Round, error)) ([]Round, []Verdict, error) {
 	all, err := run(0, rounds)
 	if err != nil {
 		return all, nil, err
 	}
 	first, err := Evaluate(workload, bounds, all)
-	if err != nil || len(broken(first)) == 0 {
+	if err != nil || !retry || len(broken(first)) == 0 {
 		return all, first, err
 	}
 	more, err := run(rounds, rounds)

@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -62,5 +63,34 @@ func TestEveryBoundNamesAWorkloadAServerAndAFigureThatExist(t *testing.T) {
 			t.Errorf("two bounds are named %q", b.Name)
 		}
 		names[b.Name] = true
+	}
+}
+
+func TestTheRestRunsOneRoundWhateverTheConfigurationAndTheOthersRunItsRounds(t *testing.T) {
+	for name, env := range map[string]func(string) string{
+		"a pull request": environ("KITVA_BENCH", "all"),
+		"a night":        environ("KITVA_BENCH", "all", "KITVA_BENCH_NIGHTLY", "1"),
+		"rounds named":   environ("KITVA_BENCH", "all", "KITVA_BENCH_ROUNDS", "7"),
+	} {
+		cfg, _, err := configFrom(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var counting []string
+		for _, w := range workloads() {
+			rounds, again := w.plan(cfg)
+			switch {
+			case w.Count && (rounds != 1 || again):
+				t.Errorf("%s, %s: counts and runs %d rounds, measures again %v", name, w.Name, rounds, again)
+			case !w.Count && (rounds != cfg.rounds || !again):
+				t.Errorf("%s, %s: runs %d rounds of %d, measures again %v", name, w.Name, rounds, cfg.rounds, again)
+			}
+			if w.Count {
+				counting = append(counting, w.Name)
+			}
+		}
+		if !slices.Equal(counting, []string{"rest"}) {
+			t.Errorf("%s: the workloads that count are %v, want rest", name, counting)
+		}
 	}
 }

@@ -29,6 +29,16 @@ type workload struct {
 	Servers []serverSpec
 	Figures []figure
 	Run     func(ctx context.Context, e *env, s *server) (map[string]float64, error)
+	// Count is set when the bounds count requests, where one is a fault: one round decides, and a broken bound is not measured again.
+	Count bool
+}
+
+// plan returns the rounds the workload runs and whether a broken bound is measured again.
+func (w workload) plan(cfg config) (rounds int, again bool) {
+	if w.Count {
+		return 1, false
+	}
+	return cfg.rounds, true
 }
 
 func (w workload) keys() []string {
@@ -116,7 +126,8 @@ func workloads() []workload {
 				{"puts", "puts before the rest", ""}, {"appends", "appends after them", ""},
 				{"other_requests", "journal requests but gets while it rests", ""}, {"gets", "gets while it rests", ""}, {"gets_allowed", "gets allowed: one every -lock-renew and two over", ""},
 			},
-			Run: restRun,
+			Run:   restRun,
+			Count: true,
 		},
 		{
 			Name:    "crowd",
