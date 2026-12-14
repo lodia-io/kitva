@@ -90,7 +90,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `kitva fork` on this journal can make its pin and the branch's `root` durable over a checkpoint of the source that a power loss then loses, on a filesystem that does not order directory syncs.
   The branch then never starts and its pin holds the source's log; suspected, not shown, and btrfs and APFS are the ones not shown to order them.
 - A failed directory sync fails only the later calls of the same journal value: a call in flight beside it, and other processes on the directory, do not learn of it.
-  For an object the test of it makes the directory unopenable by its mode and does not make `fsync` fail, and a first use of a directory that syncs no parent has no test.
+  For an object the test of it makes the directory unopenable by its mode and does not make `fsync` fail.
 
 ## Providers and the kit
 

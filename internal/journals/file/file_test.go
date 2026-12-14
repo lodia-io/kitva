@@ -594,6 +594,9 @@ func TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds(t
 	if _, err := j.Create(ctx, "t1/a", []byte("1")); err != nil {
 		t.Fatal(err)
 	}
+	if err := j.Append(ctx, "t3/", 1, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
 	moved := filepath.Join(parent, "moved")
 	if err := os.Rename(root, moved); err != nil {
 		t.Fatal(err)
@@ -620,6 +623,8 @@ func TestARootRenamedAwayAnswersNothingAsMissingThatTheDirectoryAtItsPathHolds(t
 	calls["delete"] = j.Delete(ctx, "t1/b")
 	_, calls["read"] = j.Read(ctx, "t1/", 1)
 	calls["trim"] = j.Trim(ctx, "t1/", 1)
+	_, calls["read in a log that the root renamed away holds too"] = j.Read(ctx, "t3/", 2)
+	calls["trim in a log that the root renamed away holds too"] = j.Trim(ctx, "t3/", 2)
 	for call, err := range calls {
 		if !unknown(err) {
 			t.Errorf("a %s through the root renamed away answered %v", call, err)

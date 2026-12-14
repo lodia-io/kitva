@@ -46,7 +46,7 @@ func TestACrashAtAnyStepLeavesWhatWasAnsweredAndALogThatGoesOn(t *testing.T) {
 }
 
 func crashAtEveryStep(t *testing.T, seed uint64) {
-	const calls, last = 20, 20
+	const calls, last = 20, 21
 	r := rand.New(rand.NewPCG(seed, 1))
 	d := newSimDisk(t, rand.New(rand.NewPCG(seed, 2)), 8<<10, 2<<10)
 	crashes, landed := 0, 0

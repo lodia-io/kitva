@@ -103,15 +103,27 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 		{name: "a byte of a trim", log: inOneFile, hurt: flip(trimOf1 + headerSize), fails: everyCall, says: "1.log is damaged at byte 1536"},
 		{name: "a byte of a trim that is the last record", log: inOneFile, hurt: flip(end + headerSize), fails: everyCall, says: "1.log is damaged at byte 4608",
 			then: func(t *testing.T, _ *simDisk, writer *Journal) { trims(t, writer, 2) }},
+		{name: "a byte of a trim in a file that has a next one", log: inOneFile, hurt: flip(trimOf1 + headerSize), fails: everyCall, says: "1.log is damaged at byte 1536",
+			then: func(t *testing.T, d *simDisk, _ *Journal) { appends(t, d.open("", nil), 8, value(450)) }},
 		{name: "a byte of an entry with others behind it", log: inOneFile, hurt: flip(entry3 + 100), fails: 3, says: "1.log is damaged at byte 1024"},
 		{name: "a byte of the last entry", log: inOneFile, hurt: flip(entry7 + 100), fails: everyCall, says: "1.log is damaged at byte 4096"},
 		{name: "a byte of the last entry, which holds sectors of zeros", log: inOneFile, hurt: flip(end + headerSize + 100 + 2*sectorSize + 50), fails: everyCall, says: "1.log is damaged at byte 4608",
 			then: appending(withZeros)},
+		{name: "a byte of the last header, before a body with zeros where a short record would end", log: inOneFile, hurt: flip(end + 8), fails: everyCall, says: "1.log is damaged at byte 4608",
+			then: appending(value(20) + strings.Repeat("\x00", 20) + value(100))},
+		{name: "a byte of the last header, written since the log was read", log: inOneFile, askedHasReadIt: true, hurt: flip(end + 8), fails: everyCall, says: "1.log is damaged at byte 4608",
+			then: appending(value(450))},
 		{name: "the last byte of the last header", log: inOneFile, hurt: clearing(entry7+headerSize-1, entry7+headerSize), fails: everyCall, says: "1.log is damaged at byte 4096"},
 		{name: "the last byte of the last record, whose sums are right", log: inOneFile, hurt: clearing(end-1, end)},
 		{name: "a sector of zeros where a record begins, and records behind it", log: inOneFile, hurt: clearing(entry2, entry3), fails: everyCall, says: "1.log is damaged at byte 512"},
+		{name: "a sector of zeros where a record begins, and one behind it in the middle of a sector", log: inOneFile, hurt: clearing(end, end+sectorSize), fails: everyCall, says: "1.log is damaged at byte 4608",
+			then: appending(value(600), value(100))},
 		{name: "a record of zeros, written with one behind it since the log was read", log: inOneFile, askedHasReadIt: true, hurt: clearing(end, end+512), fails: callsUnderTheLock, says: "1.log is damaged at byte 4608",
 			then: appending(value(450), value(450))},
+		{name: "a record of zeros, with one behind it in a file begun since the log was read", log: inOneFile, askedHasReadIt: true, hurtPart: 2, hurt: clearing(1088, 1600), fails: everyCall, says: "2.log is damaged at byte 1088",
+			then: func(t *testing.T, d *simDisk, _ *Journal) {
+				appending(value(450), value(450), value(450))(t, d, d.open("", nil))
+			}},
 		{name: "a record without a sector, a lost one, and a whole one behind them", log: inOneFile, fails: everyCall, says: "1.log is damaged at byte 2048",
 			hurt: func(b []byte) []byte {
 				return clearing(entry6, entry7)(clearing(entry5+sectorSize, entry5+2*sectorSize)(b))
@@ -123,11 +135,20 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 				copy(b[entry7:], newRecord(kindTrim+1, 7, make([]byte, 450)).appendTo(nil, 1, entry7))
 				return b
 			}},
+		{name: "a file that begins with an entry", log: inOneFile, fails: everyCall, says: "1.log is damaged at byte 0",
+			hurt: func(b []byte) []byte { copy(b, newRecord(kindEntry, 0, nil).appendTo(nil, 1, 0)); return b }},
+		{name: "a file's first record in the middle of it", log: inOneFile, fails: everyCall, says: "1.log is damaged at byte 4096",
+			hurt: func(b []byte) []byte {
+				copy(b[entry7:], newRecord(kindFile, 7, make([]byte, 450)).appendTo(nil, 1, entry7))
+				return b
+			}},
 		{name: "a file cut short before the next one", log: inThreeFiles, hurt: func(b []byte) []byte { return b[:entry2] }, fails: everyCall, says: "1.log is damaged at byte 512"},
 		{name: "a file that is gone", log: inThreeFiles, hurtPart: 2, hurt: func([]byte) []byte { return nil }, fails: everyCall, says: "t/log misses the file behind t/log/00000000000000000001.log"},
 		{name: "a file that holds what another does", log: inThreeFiles, hurtPart: 2, fails: everyCall, says: "2.log is damaged at byte 0",
 			hurt: func([]byte) []byte { return newRecord(kindFile, entry3, nil).appendTo(nil, 3, 0) }},
 
+		{name: "nothing, beside a name that is no file's of the log", log: inOneFile, hurt: func(b []byte) []byte { return b },
+			then: func(_ *testing.T, d *simDisk, _ *Journal) { d.files["t/log/7.log"] = &simFile{} }},
 		{name: "the last record cut in its header", log: inOneFile, hurt: clearing(entry7+10, end), isNone: 7},
 		{name: "the last record cut in its header, at the file's end", log: inOneFile, hurt: func(b []byte) []byte { return b[:entry7+10] }, isNone: 7},
 		{name: "the last record cut in its body", log: inOneFile, hurt: clearing(entry7+200, end), isNone: 7},
@@ -190,10 +211,10 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 	}
 }
 
-// Of the first files of a log these are the first places where the sum of a header of zeros is 0.
 func TestZerosAreNoHeaderWhereTheirSumIsRight(t *testing.T) {
 	zeros := make([]byte, headerSize)
-	for seq, at := range map[uint64]int64{68940: 10710720, 72957: 11550656} {
+	firstPlacesWhereTheSumOfZerosIsZero := map[uint64]int64{68940: 10710720, 72957: 11550656}
+	for seq, at := range firstPlacesWhereTheSumOfZerosIsZero {
 		if sum := headerSum(zeros, seq, at); sum != 0 {
 			t.Errorf("the sum at byte %d of the file %d is %x", at, seq, sum)
 		}
@@ -230,6 +251,22 @@ func TestTheEntriesThatTrimsLeaveOutMoveOnSoThatOldFilesGo(t *testing.T) {
 			t.Errorf("the entry %d is there: %v, %.5q", index, ok, got[index])
 		}
 	}
+	var everySecond []uint64
+	for index := uint64(last + 1); index <= last+30; index++ {
+		appends(t, j, index, strings.Repeat("x", 1000))
+		if index%2 == 0 {
+			everySecond = append(everySecond, index)
+		}
+	}
+	trims(t, j, everySecond...)
+	trims(t, j, 2)
+	newest := slices.Max(d.parts())
+	for range 10 {
+		trims(t, j, 2)
+	}
+	if now := slices.Max(d.parts()); now != newest {
+		t.Errorf("ten trims of what is gone began the files behind %s up to %s", newest, now)
+	}
 }
 
 func TestATrimThatWouldMoveADamagedEntryFailsAndKeepsItsFile(t *testing.T) {
@@ -262,13 +299,12 @@ func TestAnEmptyListIsBelievedOnlyUnderTheLock(t *testing.T) {
 	}
 }
 
-// XFS was seen to give such a list: the process that took it was stopped in the middle, while the log was begun.
 func TestAListWithLaterFilesAndWithoutTheFirstIsNotBelieved(t *testing.T) {
 	d := newDisk(t)
 	a, b := d.open("", nil), d.open("", nil)
 	begun := false
 	late := d.open("", func(call sysCall) error {
-		if call.op == "list" && call.more && !begun {
+		if call.op == "list" && call.halfDone && !begun {
 			begun = true
 			for index := uint64(1); index <= 6; index += 2 {
 				appends(t, a, index, fmt.Sprint(index))
@@ -309,12 +345,11 @@ func TestWhatWasAnsweredBesideAWriterOutlivesThePower(t *testing.T) {
 	}
 	old := strings.Repeat("x", 1500)
 	for _, c := range []struct {
-		name   string
-		writer func(t *testing.T, j *Journal) error
-		// sync is the writer's sync, counted from 1, before which the others answer.
-		sync   int
-		others func(t *testing.T, d *simDisk)
-		after  func(t *testing.T, j *Journal)
+		name             string
+		writer           func(t *testing.T, j *Journal) error
+		beforeItsNthSync int
+		others           func(t *testing.T, d *simDisk)
+		after            func(t *testing.T, j *Journal)
 	}{
 		{"a read of an entry", appending, 1, func(t *testing.T, d *simDisk) { read(9, value)(t, d.open("", nil)) }, read(9, value)},
 		{"a refused append", appending, 1, func(t *testing.T, d *simDisk) {
@@ -353,7 +388,7 @@ func TestWhatWasAnsweredBesideAWriterOutlivesThePower(t *testing.T) {
 					if call.op != "datasync" || !counting {
 						return nil
 					}
-					if syncs++; syncs == c.sync {
+					if syncs++; syncs == c.beforeItsNthSync {
 						c.others(t, d)
 						after = d.clone(d.r)
 						after.cutPower()
@@ -396,16 +431,16 @@ func TestAReadFollowsAnEntryThatMovesBeforeItsFileIsOpened(t *testing.T) {
 		appends(t, writer, index, fmt.Sprint(index)+strings.Repeat("x", 1000))
 	}
 	first, opened := partName("t/log", 1), 0
+	const onceForTheLookAndThenForTheEntry = 2
 	reader := d.open("", func(call sysCall) error {
 		if call.op == "open" && call.name == first {
-			// The first time it looks for the log's files, the second for the entry.
-			if opened++; opened == 2 {
+			if opened++; opened == onceForTheLookAndThenForTheEntry {
 				trims(t, writer, 2, 3, 4, 5)
 			}
 		}
 		return nil
 	})
-	if data, err := reader.Read(t.Context(), "t/", 1); !strings.HasPrefix(string(data), "1x") || opened < 2 || slices.Contains(d.parts(), first) {
+	if data, err := reader.Read(t.Context(), "t/", 1); !strings.HasPrefix(string(data), "1x") || opened < onceForTheLookAndThenForTheEntry || slices.Contains(d.parts(), first) {
 		t.Errorf("a read answered %.5q, %v, and the log has the files %v", data, err, d.parts())
 	}
 }
@@ -469,7 +504,7 @@ func TestAnAppendIsOneSyncOutsideTheLockAndOneWriteOrTwoWhereItLaysOutZeros(t *t
 	syncs := map[string]int{}
 	j := d.open("", func(call sysCall) error {
 		switch {
-		case call.more:
+		case call.halfDone:
 		case call.op == "write":
 			writes = append(writes, call)
 		case call.op == "sync":
@@ -579,6 +614,9 @@ func TestAnotherCallHasItsTurnBetweenTwoRemovals(t *testing.T) {
 			if call.op != "remove" || path.Ext(call.name) != ".log" {
 				return nil
 			}
+			if len(d.locks) > 0 {
+				t.Error("a removal under the log's lock")
+			}
 			switch removed++; removed {
 			case 1:
 				go func() { appended <- j.Append(t.Context(), "t/", 100, []byte("100")) }()
@@ -615,7 +653,7 @@ func TestAnAppendWhoseWriteOrSyncFailedIsNotKnownAndTheNextBeginsAFile(t *testin
 		d := newDisk(t)
 		fails, made := false, 0
 		j := d.open("", func(call sysCall) error {
-			if fails && call.op == c.op && !call.more {
+			if fails && call.op == c.op && !call.halfDone {
 				if made++; made == c.nth {
 					return syscall.EIO
 				}
@@ -710,6 +748,77 @@ func TestAFileThatIsNotBegunLeavesNoStagedNameAndItsCallNotKnown(t *testing.T) {
 	}
 }
 
+func TestAnErrorWhereTheLogsEndIsJudgedIsNotTakenForItsEnd(t *testing.T) {
+	for _, failing := range []string{"fstat", "read"} {
+		d := newDisk(t)
+		writer := d.open("", nil)
+		appends(t, writer, 1, "1")
+		end := writer.logs["t/log"].end
+		appends(t, writer, 2, "2")
+		d.files[partName("t/log", 1)].cache[end+8] ^= 1
+		reader := d.open("", func(call sysCall) error {
+			if call.op == failing && (failing == "fstat" || call.at == end && call.n > headerSize) {
+				return syscall.EIO
+			}
+			return nil
+		})
+		if _, err := reader.Read(t.Context(), "t/", 2); !errors.Is(err, syscall.EIO) {
+			t.Errorf("with a failed %s a read of a damaged entry answered %v", failing, err)
+		}
+	}
+}
+
+func TestWhateverCallsFailNoEntryThatIsThereReadsAsAbsent(t *testing.T) {
+	whole := newDisk(t)
+	a, b := whole.open("", nil), whole.open("", nil)
+	appends(t, a, 1, "1")
+	appends(t, b, 2, "2")
+	appends(t, a, 3, "3")
+	for seed := range uint64(2000) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		d, oneCallOf, withoutItsSecondFile := whole.clone(r), 2+r.IntN(20), r.IntN(2) == 0
+		if withoutItsSecondFile {
+			delete(d.files, partName("t/log", 2))
+		}
+		d.listing = func(_, names []string) []string {
+			if len(d.locks) > 0 || withoutItsSecondFile {
+				return names
+			}
+			return slices.DeleteFunc(names, func(string) bool { return r.IntN(2) == 0 })
+		}
+		j := d.open("", func(sysCall) error {
+			if r.IntN(oneCallOf) == 0 {
+				return syscall.EIO
+			}
+			return nil
+		})
+		for _, index := range []uint64{1, 3} {
+			if _, err := j.Read(t.Context(), "t/", index); errors.Is(err, journal.ErrNotFound) {
+				t.Fatalf("seed %d: a read of %d answered %v", seed, index, err)
+			}
+			if err := j.Append(t.Context(), "t/", index, nil); err == nil {
+				t.Fatalf("seed %d: another append at %d was done", seed, index)
+			}
+		}
+	}
+}
+
+func TestTheFirstAppendOfALogSyncsTheDirectoriesAboveIt(t *testing.T) {
+	for _, failing := range []string{".", "t"} {
+		d := newDisk(t)
+		j := d.open("", func(call sysCall) error {
+			if call.op == "sync" && call.name == failing {
+				return syscall.EIO
+			}
+			return nil
+		})
+		clear(j.ready)
+		if err := j.Append(t.Context(), "t/", 1, nil); !errors.Is(err, syscall.EIO) {
+			t.Errorf("a first append whose sync of %q failed answered %v", failing, err)
+		}
+	}
+}
+
 func TestALogsFileIsTheDirectorysOwnersThoughRootBeginsItAndThePowerGoes(t *testing.T) {
 	template := newDisk(t)
 	for seed := range uint64(40) {
@@ -768,6 +877,36 @@ func TestTheRealDiskGivesAFileToItsDirectorysOwnerWhereItMay(t *testing.T) {
 	}
 }
 
+func TestTheRealDiskTellsAFilesSizeWhetherANameIsItsAndWhereItsSyncFailed(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	f, err := rootDisk{dir}.open("f", os.O_RDWR|os.O_CREATE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte("12345"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if size, err := f.size(); size != 5 || err != nil {
+		t.Errorf("the size of a file of 5 bytes is %d, %v", size, err)
+	}
+	if err := dir.WriteFile("another", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, its := range map[string]bool{"f": true, "another": false, "gone": false} {
+		if named, err := (rootDisk{dir}).named(name, f); named != its || err != nil {
+			t.Errorf("that %s is the file's name is %v, %v", name, named, err)
+		}
+	}
+	f.Close()
+	if err := f.datasync(); err == nil {
+		t.Error("a sync of a file that is closed answered done")
+	}
+}
+
 func TestAFullDiskKeepsNothingOfAWriteThatFailedAndTheLogGoesOnWithWhatFits(t *testing.T) {
 	d := newDisk(t)
 	j := d.open("", nil)
@@ -790,12 +929,12 @@ func TestAFullDiskKeepsNothingOfAWriteThatFailedAndTheLogGoesOnWithWhatFits(t *t
 		}
 	}
 	used := d.used()
-	d.room = used + 4
+	d.mostPages = used + 4
 	full("an append larger than the room", j.Append(t.Context(), "t/", 4, []byte(strings.Repeat("y", 90*pageSize))))
 	if d.used() > used {
-		t.Errorf("the failed append left %d pages of %d, where %d were in use", d.used(), d.room, used)
+		t.Errorf("the failed append left %d pages of %d, where %d were in use", d.used(), d.mostPages, used)
 	}
-	d.room = d.used() + 4
+	d.mostPages = d.used() + 4
 	appends(t, j, 4, "4")
 	full("the next append larger than the room", j.Append(t.Context(), "t/", 5, []byte(large)))
 	appends(t, j, 5, "5")
@@ -805,7 +944,7 @@ func TestAFullDiskKeepsNothingOfAWriteThatFailedAndTheLogGoesOnWithWhatFits(t *t
 	j = d.open("", nil)
 	appends(t, j, 1, large)
 	used = d.used()
-	d.room = used + 4
+	d.mostPages = used + 4
 	full("an append that fits without the zeros behind it", j.Append(t.Context(), "t/", 2, []byte("2")))
 	if d.used() > used {
 		t.Errorf("the append that failed at its zeros left %d pages where %d were in use", d.used(), used)
@@ -817,7 +956,7 @@ func TestAFullDiskKeepsNothingOfAWriteThatFailedAndTheLogGoesOnWithWhatFits(t *t
 	for index := uint64(1); index <= 3; index++ {
 		appends(t, j, index, large)
 	}
-	d.room = d.used()
+	d.mostPages = d.used()
 	another := d.open("", nil)
 	readable("with no room", another, 1, 2)
 	if _, err := another.Read(t.Context(), "t/", 3); err == nil {
@@ -828,10 +967,10 @@ func TestAFullDiskKeepsNothingOfAWriteThatFailedAndTheLogGoesOnWithWhatFits(t *t
 	trims(t, j, 1)
 	full("an append past what is laid out", j.Append(t.Context(), "t/", 4, []byte(large+large)))
 	readable("the journal that wrote it", j, 2, 3)
-	d.room = d.used()
+	d.mostPages = d.used()
 	full("a trim after a write that failed, with the room it gave back taken", j.Trim(t.Context(), "t/", 2))
 	readable("after the trim that failed", j, 2, 3)
-	d.room = 0
+	d.mostPages = 0
 	trims(t, j, 2, 3)
 	if parts := d.parts(); len(parts) != 1 {
 		t.Errorf("with room again a trim of all left the files %v", parts)

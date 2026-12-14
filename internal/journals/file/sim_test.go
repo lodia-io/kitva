@@ -32,41 +32,35 @@ const (
 
 type simFaults struct{ kills, power, syncs, errors, full bool }
 
-// simEvents are counted in the histories, so that a simulator that no longer causes one of them is seen.
 var simEvents = []string{
 	"append", "read", "trim", "refused", "absent", "a value", "not known", "stop", "kill", "power loss", "cancel", "error",
 	"failed sync", "failed write back", "dropped page", "full disk", "given to the log's owner",
 }
 
-// sim runs one history of processes on one log, all of it drawn from the seed. One goroutine at a time runs between two
-// system calls.
 type sim struct {
-	seed   uint64
-	t      *testing.T
-	r      *rand.Rand
-	d      *simDisk
-	faults simFaults
-	counts map[string]int
-	procs  []*simProcess
-	values map[string]string
-	// last is the index of the last append, which the other calls choose as often as all others.
-	last    uint64
-	clock   int64
-	history []porcupine.Operation
-	failure string
-	trace   func(format string, args ...any)
+	seed         uint64
+	t            *testing.T
+	r            *rand.Rand
+	d            *simDisk
+	faults       simFaults
+	counts       map[string]int
+	procs        []*simProcess
+	values       map[string]string
+	lastAppended uint64
+	clock        int64
+	history      []porcupine.Operation
+	failure      string
+	trace        func(format string, args ...any)
 }
 
 type simProcess struct {
-	id, user int
-	// dir is the root, and log the log's name below it.
-	dir, log string
-	j        *Journal
-	calls    [simCalls]*simCall
-	waiting  []*simWait
-	dead     bool
-	// held is for how many turns of the scheduler the process is stopped.
-	held int
+	id, user   int
+	root, log  string
+	j          *Journal
+	calls      [simCalls]*simCall
+	waiting    []*simWait
+	dead       bool
+	stoppedFor int
 }
 
 type simCall struct {
@@ -97,8 +91,8 @@ func (w *simWait) String() string {
 }
 
 func (s *sim) start(p *simProcess) {
-	q := &simProcess{id: p.id, user: p.user, dir: p.dir, log: p.log}
-	q.j = s.d.openAs(q.user, q.dir, func(call sysCall) error {
+	q := &simProcess{id: p.id, user: p.user, root: p.root, log: p.log}
+	q.j = s.d.openAs(q.user, q.root, func(call sysCall) error {
 		if q.dead {
 			runtime.Goexit()
 		}
@@ -151,12 +145,12 @@ func (s *sim) record(p *simProcess, c *simCall, result byte, value string) {
 
 func (s *sim) draw() *simCall {
 	c := &simCall{Operation: Operation{Index: 1 + s.r.Uint64N(simIndexes)}}
-	if s.last > 0 && s.r.IntN(2) == 0 {
-		c.Index = s.last
+	if s.lastAppended > 0 && s.r.IntN(2) == 0 {
+		c.Index = s.lastAppended
 	}
 	switch k := s.r.IntN(10); {
 	case k < 5:
-		s.last = c.Index
+		s.lastAppended = c.Index
 		c.Kind, c.Value = DoAppend, fmt.Sprintf("%d:", s.now())
 		c.body = []byte(c.Value)
 		for size := []int{100, 1000, 1500, 5000}[s.r.IntN(4)]; len(c.body) < size; {
@@ -199,11 +193,10 @@ func (s *sim) begin(p *simProcess, slot int, c *simCall) {
 		}
 		c.ended = true
 	}()
-	s.settle()
+	s.runOnAndTakeAnswers()
 }
 
-// settle waits until no goroutine can run on, and takes the answers of the calls that ended.
-func (s *sim) settle() {
+func (s *sim) runOnAndTakeAnswers() {
 	synctest.Wait()
 	for _, p := range s.procs {
 		for slot, c := range p.calls {
@@ -273,23 +266,21 @@ func (s *sim) step(p *simProcess) {
 	}
 	s.trace("P%d   %v: %v", p.id, w, err)
 	w.resume <- err
-	s.settle()
+	s.runOnAndTakeAnswers()
 }
 
-// disturb causes one of the faults of the history, or none, and the more often the more there is to lose: where a writer
-// is before the sync of what it wrote.
 func (s *sim) disturb(p *simProcess) {
-	if s.unsynced(p) && p.held == 0 && s.r.IntN(5) == 0 {
-		p.held = s.r.IntN(50)
+	if isBeforeItsSync(p) && p.stoppedFor == 0 && s.r.IntN(5) == 0 {
+		p.stoppedFor = s.r.IntN(50)
 	}
-	if s.faults.power && slices.ContainsFunc(s.procs, s.unsynced) && s.r.IntN(150) == 0 {
+	if s.faults.power && slices.ContainsFunc(s.procs, isBeforeItsSync) && s.r.IntN(150) == 0 {
 		s.losePower()
 		return
 	}
 	switch x := s.r.IntN(1000); {
 	case x < 12:
 		s.counts["stop"]++
-		p.held = s.r.IntN(300)
+		p.stoppedFor = s.r.IntN(300)
 		s.trace("P%d is stopped", p.id)
 	case x < 16 && s.faults.kills:
 		s.counts["kill"]++
@@ -308,21 +299,21 @@ func (s *sim) disturb(p *simProcess) {
 		}
 	case x < 64 && s.faults.full:
 		s.counts["full disk"]++
-		s.d.room = s.d.used() + s.r.IntN(3)
-		s.trace("the disk has %d pages of %d left", s.d.room-s.d.used(), s.d.room)
+		s.d.mostPages = s.d.used() + s.r.IntN(3)
+		s.trace("the disk has %d pages of %d left", s.d.mostPages-s.d.used(), s.d.mostPages)
 	case x < 84:
-		s.d.room = 0
+		s.d.mostPages = 0
 	case x < 94:
 		if c := p.calls[s.r.IntN(simCalls)]; c != nil {
 			s.counts["cancel"]++
 			s.trace("a call of P%d is cancelled", p.id)
 			c.cancel()
-			s.settle()
+			s.runOnAndTakeAnswers()
 		}
 	}
 }
 
-func (s *sim) unsynced(p *simProcess) bool {
+func isBeforeItsSync(p *simProcess) bool {
 	return slices.ContainsFunc(p.waiting, func(w *simWait) bool { return w.op == "datasync" })
 }
 
@@ -335,14 +326,13 @@ func (s *sim) losePower() {
 	s.d.cutPower()
 }
 
-// failWriteBack fails what the kernel writes of itself, which the file's next sync is told, if there is one.
 func (s *sim) failWriteBack() {
 	for _, name := range s.d.parts() {
-		if f := s.d.files[name]; len(f.writes) > 0 && !f.copying {
+		if f := s.d.files[name]; len(f.writesSinceSync) > 0 && !f.pageHalfCopied {
 			s.counts["failed write back"]++
 			s.trace("%s could not be written", name)
 			f.writeBack(s.r, true)
-			f.failed = true
+			f.failureUntold = true
 			return
 		}
 	}
@@ -351,8 +341,8 @@ func (s *sim) failWriteBack() {
 func (d *simDisk) evict() bool {
 	for _, name := range d.parts() {
 		f := d.files[name]
-		for _, at := range slices.Sorted(maps.Keys(f.lost)) {
-			delete(f.lost, at)
+		for _, at := range slices.Sorted(maps.Keys(f.pagesOnlyInCache)) {
+			delete(f.pagesOnlyInCache, at)
 			page := slice(f.cache, at, pageSize)
 			clear(page)
 			copy(page, slice(f.disk, at, pageSize))
@@ -364,18 +354,16 @@ func (d *simDisk) evict() bool {
 
 func (s *sim) run() {
 	p := s.procs[0]
-	// Where the processes take turns often, nearly every write begins a file, and a writer comes to its own again only
-	// where they do not.
-	turns := []int{3, 12, 40}[s.r.IntN(3)]
+	meanStepsOfATurn := []int{3, 12, 40}[s.r.IntN(3)]
 	for range simSteps {
 		if s.failure != "" {
 			return
 		}
-		if p.held > 0 || s.r.IntN(turns) == 0 {
+		if p.stoppedFor > 0 || s.r.IntN(meanStepsOfATurn) == 0 {
 			p = s.procs[s.r.IntN(simProcesses)]
 		}
-		if p.held > 0 {
-			p.held--
+		if p.stoppedFor > 0 {
+			p.stoppedFor--
 			continue
 		}
 		s.disturb(p)
@@ -392,9 +380,9 @@ func (s *sim) run() {
 }
 
 func (s *sim) end() {
-	s.faults, s.d.room = simFaults{}, 0
+	s.faults, s.d.mostPages = simFaults{}, 0
 	for _, p := range s.procs {
-		p.held = 0
+		p.stoppedFor = 0
 	}
 	s.finish()
 	for s.d.evict() {
@@ -440,16 +428,18 @@ func (s *sim) finish() {
 func simulate(t *testing.T, template *simDisk, seed uint64, trace func(format string, args ...any)) (wrong string, counts map[string]int) {
 	s := &sim{seed: seed, r: rand.New(rand.NewPCG(seed, 1)), counts: map[string]int{}, values: map[string]string{}, trace: trace}
 	s.d = template.fresh(s.r)
+	s.d.partMost = []int64{4 << 10, 16 << 10}[s.r.IntN(2)]
 	draw := func() bool { return s.r.IntN(2) == 0 }
 	s.faults = simFaults{draw(), draw(), draw(), draw(), draw()}
-	trace("seed %d: %+v", seed, s.faults)
+	trace("seed %d: files of %d bytes, %+v", seed, s.d.partMost, s.faults)
 	synctest.Test(t, func(t *testing.T) {
 		s.t = t
 		for id := range simProcesses {
 			s.procs = append(s.procs, nil)
-			// The same directory through another root.
-			p := &simProcess{id: id, user: []int{logsOwner, logsOwner, rootUser}[s.r.IntN(3)], dir: []string{"", "t"}[id%2], log: []string{"t/", ""}[id%2]}
-			s.start(p)
+			oneDirectoryThroughTwoRoots := []simProcess{{root: "", log: "t/"}, {root: "t", log: ""}}
+			p := oneDirectoryThroughTwoRoots[id%2]
+			p.id, p.user = id, []int{logsOwner, logsOwner, rootUser}[s.r.IntN(3)]
+			s.start(&p)
 		}
 		s.run()
 		for _, p := range s.procs {
@@ -477,7 +467,7 @@ func simNumber(t *testing.T, name string, or uint64) uint64 {
 
 func TestAHistoryRunsTheSameTwice(t *testing.T) {
 	t.Parallel()
-	template := newSimDisk(t, nil, 4<<10, 1<<10)
+	template := newSimDisk(t, nil, partMost, 1<<10)
 	for seed := range uint64(60) {
 		var runs [2]strings.Builder
 		for i := range runs {
@@ -489,8 +479,6 @@ func TestAHistoryRunsTheSameTwice(t *testing.T) {
 	}
 }
 
-// KITVA_LOG_SIM_START is the first seed, KITVA_LOG_SIM_HISTORIES how many follow, and KITVA_LOG_SIM_FOR a time in place
-// of their number.
 func TestLogSimulation(t *testing.T) {
 	start := simNumber(t, "KITVA_LOG_SIM_START", uint64(rand.Uint32()))
 	histories := simNumber(t, "KITVA_LOG_SIM_HISTORIES", 200)
@@ -511,7 +499,7 @@ func TestLogSimulation(t *testing.T) {
 		for range runtime.GOMAXPROCS(0) {
 			t.Run("", func(t *testing.T) {
 				t.Parallel()
-				template := newSimDisk(t, nil, 4<<10, 1<<10)
+				template := newSimDisk(t, nil, partMost, 1<<10)
 				for {
 					n := next.Add(1) - 1
 					if until.IsZero() && n >= histories || !until.IsZero() && time.Now().After(until) || failed.Load() >= 10 {

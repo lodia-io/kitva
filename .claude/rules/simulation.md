@@ -38,5 +38,5 @@ What the simulation runs, its bound and its checks are in [docs/decisions/provin
 - Everything of a history is drawn from its seed by one source, and one goroutine runs at a time between two system calls; `TestAHistoryRunsTheSameTwice` checks it, so an iteration over a map that reaches the disk or the source is sorted.
 - Every system call of a log goes through `disk`, and a new one is added to `simDisk` with what a kill and a loss of power do to it; no hook for a test goes into `log.go`.
 - A change to a rule of the log is tried by breaking the rule: the simulator or a test of its own must fail, and one that the simulator finds in fewer than one history of a hundred gets a test of its own.
-- A failure that comes of the disk's model and not of the log is mended in the model only with what a kernel does, named at the place.
+- A failure that comes of the disk's model and not of the log is mended in the model only with what a kernel does, named in [docs/decisions/proving-it.md](../../docs/decisions/proving-it.md).
 - `simEvents` lists what a run must have in it; a new kind of fault is added there.

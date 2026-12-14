@@ -21,7 +21,6 @@ import (
 	"go.kitva.io/kitva/journal"
 )
 
-// processIndexes are the indexes of the log that the processes call, of which they go on to the next ones with the time.
 const processIndexes = 200
 
 func bodyOf(id string) string {
@@ -32,8 +31,6 @@ func bodyOf(id string) string {
 	return id + " " + strings.Repeat(id, n&0xfff)
 }
 
-// caller calls the journal at KITVA_FILE_ROOT without end and says on its output what it is about to do and what came of
-// it. A process that is killed in a call has only said the first.
 func caller() error {
 	root, log := os.Getenv("KITVA_FILE_ROOT"), "t/"
 	if filepath.Base(root) == "t" {
@@ -46,7 +43,8 @@ func caller() error {
 	ctx := context.Background()
 	for n := 0; ; n++ {
 		id := fmt.Sprintf("%d.%d", os.Getpid(), n)
-		index := uint64(time.Now().UnixMilli()/20%processIndexes) + 1 + rand.Uint64N(4)
+		movingOnWithTheTime := uint64(time.Now().UnixMilli() / 20 % processIndexes)
+		index := movingOnWithTheTime + 1 + rand.Uint64N(4)
 		kind := "aaarrrrt"[rand.IntN(8)]
 		fmt.Printf("call %s %c %d %d\n", id, kind, index, time.Now().UnixNano())
 		value := "-"
@@ -63,13 +61,13 @@ func caller() error {
 			}
 		}
 		result := file.Done
+		anotherEmptiedStaging := errors.Is(err, syscall.ENOENT) && strings.Contains(err.Error(), "was not begun")
 		switch {
 		case errors.Is(err, journal.ErrRefused):
 			result = file.Refused
 		case errors.Is(err, journal.ErrNotFound):
 			result, value = file.Absent, "-"
-		case errors.Is(err, syscall.ENOENT) && strings.Contains(err.Error(), "was not begun"):
-			// A process that started emptied .tmp/ and with it what was staged there.
+		case anotherEmptiedStaging:
 			continue
 		case err != nil:
 			return err

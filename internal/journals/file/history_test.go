@@ -10,7 +10,6 @@ import (
 	"github.com/anishathalye/porcupine"
 )
 
-// Operation is a call at one index: a trim of many is one for each.
 type Operation struct {
 	Kind  byte
 	Index uint64
@@ -27,7 +26,6 @@ const (
 
 	Done, Refused, Absent, Unknown = 'k', 'r', 'n', 'u'
 
-	// Never is when an operation returns whose outcome is not known, since it may land at any later time.
 	Never = math.MaxInt64
 )
 
@@ -90,8 +88,6 @@ func NotLinearizable(history []porcupine.Operation) string {
 	return "the history is not linearizable at the indexes " + strings.Join(wrong, ", ")
 }
 
-// check looks for an order without the calls whose outcome is not known first, for each of them doubles the search. An
-// order without one is an order with it too, as the last.
 func check(part []porcupine.Operation) porcupine.CheckResult {
 	read := map[string]bool{}
 	for _, o := range part {
@@ -102,11 +98,11 @@ func check(part []porcupine.Operation) porcupine.CheckResult {
 			return o.Output.(Outcome).Result == Unknown && left(o.Input.(Operation))
 		})
 	}
-	for _, some := range [][]porcupine.Operation{
+	for _, withFewerUnknown := range [][]porcupine.Operation{
 		without(func(in Operation) bool { return in.Kind == DoTrim || !read[in.Value] }),
 		without(func(in Operation) bool { return in.Kind == DoAppend && !read[in.Value] }),
 	} {
-		if porcupine.CheckOperationsTimeout(entryModel, some, time.Second) == porcupine.Ok {
+		if porcupine.CheckOperationsTimeout(entryModel, withFewerUnknown, time.Second) == porcupine.Ok {
 			return porcupine.Ok
 		}
 	}

@@ -196,7 +196,7 @@ A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and 
   Where whole records are left behind a lost one, that is damage, but a process that had read the log before sees it only once it takes the lock, and until then reads the lost one and those behind it as never written.
   A disk that answers a flush it did not make, or tears a sector of 512 bytes, is not covered.
 
-Its tests are in the package: a disk in memory, with a page cache and names that a loss of power takes (`simdisk_test.go`), a crash at every system call (`crash_test.go`), a history for each rule (`log_test.go`), and processes that are stopped and killed on a real directory (`processes_test.go`).
+Its tests are in the package: a disk in memory, with a page cache and names that a loss of power takes (`simdisk_test.go`), a crash at every system call (`crash_test.go`), a history for what the simulation seldom or never reaches (`log_test.go`), and processes that are stopped and killed on a real directory (`processes_test.go`).
 
 ## Why
 
