@@ -176,9 +176,12 @@ bounded() {
   return "$status"
 }
 finish() {
-  local code=$? i
+  local code=$? i pid
   trap '' INT TERM HUP
   trap - EXIT
+  for pid in $JOB "${PIDS[@]}"; do
+    [ "$pid" = "$STORE_PID" ] || kill -TERM "$pid" 2> /dev/null
+  done
   [ -z "$JOB" ] || halt "$JOB" 10
   for ((i = ${#PIDS[@]} - 1; i >= 0; i--)); do
     [ "${PIDS[i]}" = "$STORE_PID" ] || halt "${PIDS[i]}" 10
