@@ -227,7 +227,7 @@ class ReportTest(unittest.TestCase):
                 self.refused(f"-\tstore\tetcd\n100:3000\tstore_rss_mib\t{value}\n")
 
     def test_a_store_that_is_no_url_refuses_its_directory(self):
-        self.refused("-\tstore\ts3://[bucket]?prefix=p/\n-\tfailed\tstore exited\n")
+        self.refused("-\tstore\ts3://[bucket?prefix=p/\n-\tfailed\tstore exited\n")
 
     def test_a_file_that_cannot_be_opened_refuses_its_directory(self):
         bad = run(self.dir.name, "bad", "etcd")
