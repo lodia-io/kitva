@@ -47,7 +47,25 @@ func own(figure string) Ref { return Ref{Figure: figure} }
 
 func constant(v float64) Ref { return Ref{Value: v} }
 
-var Bounds []Bound
+var Bounds = []Bound{
+	{"-memory: CPU a put from 1 client no more than etcd's", "software", "kitva-memory", "put1_cpu_us", AtMost, etcd("put1_cpu_us")},
+	{"-memory: CPU a put from 32 clients no more than etcd's", "software", "kitva-memory", "put32_cpu_us", AtMost, etcd("put32_cpu_us")},
+	{"-memory: CPU a get from 32 clients no more than etcd's", "software", "kitva-memory", "get32_cpu_us", AtMost, etcd("get32_cpu_us")},
+	{"-memory: puts a second from 1 client no fewer than etcd's", "software", "kitva-memory", "put1_rps", AtLeast, etcd("put1_rps")},
+	{"-memory: puts a second from 32 clients no fewer than etcd's", "software", "kitva-memory", "put32_rps", AtLeast, etcd("put32_rps")},
+	{"mem://: CPU a put from 1 client no more than etcd's", "software", "kitva-mem", "put1_cpu_us", AtMost, etcd("put1_cpu_us")},
+	{"mem://: CPU a put from 32 clients no more than etcd's", "software", "kitva-mem", "put32_cpu_us", AtMost, etcd("put32_cpu_us")},
+	{"mem://: CPU a get from 32 clients no more than etcd's", "software", "kitva-mem", "get32_cpu_us", AtMost, etcd("get32_cpu_us")},
+	{"mem://: puts a second from 1 client no fewer than etcd's", "software", "kitva-mem", "put1_rps", AtLeast, etcd("put1_rps")},
+	{"mem://: puts a second from 32 clients no fewer than etcd's", "software", "kitva-mem", "put32_rps", AtLeast, etcd("put32_rps")},
+	{"-memory: resident memory after the writes no more than etcd's", "tenant", "kitva-memory", "rss_writes_mib", AtMost, etcd("rss_writes_mib")},
+	{"-memory: resident memory after the compaction no more than etcd's", "tenant", "kitva-memory", "rss_compact_mib", AtMost, etcd("rss_compact_mib")},
+	{"file://: resident memory after the writes no more than etcd's", "tenant", "kitva-file", "rss_writes_mib", AtMost, etcd("rss_writes_mib")},
+	{"file://: resident memory after the compaction no more than etcd's", "tenant", "kitva-file", "rss_compact_mib", AtMost, etcd("rss_compact_mib")},
+	{"at rest: no request but a get", "rest", "kitva-mem", "other_requests", AtMost, constant(0)},
+	{"at rest: no more gets than one every -lock-renew and two over", "rest", "kitva-mem", "gets", AtMost, own("gets_allowed")},
+	{"at rest: one append for each put before it", "rest", "kitva-mem", "appends", Equal, own("puts")},
+}
 
 type Verdict struct {
 	Bound        Bound

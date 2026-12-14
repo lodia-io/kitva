@@ -24,3 +24,43 @@ func TestTheRestAllowsOneGetEveryLockRenewAndTwoOver(t *testing.T) {
 		}
 	}
 }
+func TestEveryBoundNamesAWorkloadAServerAndAFigureThatExist(t *testing.T) {
+	byName := map[string]workload{}
+	for _, w := range workloads() {
+		byName[w.Name] = w
+	}
+	has := func(w workload, server, figure string) bool {
+		for _, s := range w.Servers {
+			if s.Key != server {
+				continue
+			}
+			for _, f := range w.Figures {
+				if f.Name == figure {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	names := map[string]bool{}
+	for _, b := range Bounds {
+		w, ok := byName[b.Workload]
+		if !ok || !has(w, b.Server, b.Figure) {
+			t.Errorf("%q: %s has no figure %s of %s", b.Name, b.Workload, b.Figure, b.Server)
+			continue
+		}
+		if b.Ref.Figure != "" {
+			server := b.Ref.Server
+			if server == "" {
+				server = b.Server
+			}
+			if !has(w, server, b.Ref.Figure) {
+				t.Errorf("%q: %s has no figure %s of %s to hold it to", b.Name, b.Workload, b.Ref.Figure, server)
+			}
+		}
+		if names[b.Name] {
+			t.Errorf("two bounds are named %q", b.Name)
+		}
+		names[b.Name] = true
+	}
+}

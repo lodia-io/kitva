@@ -35,6 +35,7 @@ make test        # the unit tests under the race detector, the differential test
 make generate    # the protobuf code, after a change in proto/kitva
 make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
+make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about 7 minutes on four cores
 ```
 
 The tests run on a journal in memory.
@@ -105,6 +106,7 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
 `:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck), `/alive` (the writer's id, its term and the index of the log's end as JSON, 200 while `/readyz` is, 503 with `-memory`) and `POST /checkpoint`, in plain HTTP.
+`-pprof` serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, as etcd's `--enable-pprof` does; it is off by default.
 The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own and unchallenged is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
@@ -197,6 +199,7 @@ curl -s http://127.0.0.1:27921/metrics | grep 'grpc_code="OK",grpc_method="Range
 | `lab` | the lab, and `lab/tool`, a small client of it |
 | `test/storage` | Kubernetes' storage tests against Kitva, in a Go module of its own |
 | `test/robustness` | etcd's robustness tests against Kitva, in a Go module of its own |
+| `test/bench` | Kitva beside etcd on one machine, with bounds that fail a pull request, in a Go module of its own |
 | `test/conformance` | Kubernetes' conformance on kind with Kitva as the only store, in a Go module of its own |
 | `test/mutants` | the patches that break the ledger and the server one rule at a time, and `TestMutants`, which applies each and requires the tests it names to fail |
 | `docs/decisions` | the decisions behind the code |
