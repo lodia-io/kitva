@@ -39,7 +39,10 @@ cleanup() {
     done
   fi
   if [ -s "$TMP/id" ]; then
-    docker rm -fv "$(cat "$TMP/id")" > /dev/null 2>&1
+    set -m
+    docker rm -fv "$(cat "$TMP/id")" > /dev/null 2>&1 < /dev/null &
+    set +m
+    wait $!
   fi
   rm -rf "$TMP"
 }
@@ -50,8 +53,9 @@ trap 'exit 129' HUP
 TMP=$(mktemp -d) || exit 1
 mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || exit 1
 
-# The client runs in a process group of its own, so that a signal to ours does not cut it between Docker's creating the
-# container and its writing the id, and the cleanup waits for it, whenever the signal came, before it removes what it made.
+# The client runs in a process group of its own, as the cleanup's does, so that a signal to ours does not cut it between
+# Docker's creating the container and its writing the id, and the cleanup waits for it, whenever the signal came, before it
+# removes what it made.
 # It polls, since bash 3.2's wait returns at once after a SIGINT.
 set -m
 docker create --cidfile "$TMP/id" --init --name "$CONTAINER" --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" \
