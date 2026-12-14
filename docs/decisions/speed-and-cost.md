@@ -6,7 +6,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 ## Decision
 
 - **The promise** is that Kitva costs no more and answers no slower than etcd in what is its own, the code above the journal.
-  With no journal or a journal in memory it uses no more CPU for a put or a get and no more resident memory for a tenant's work, and serves no fewer puts a second, than etcd with its fsync off; at rest it asks the journal for nothing but its lock.
+  With no journal or a journal in memory it uses no more CPU for a put or a get, and serves no fewer puts and gets a second, than etcd with its fsync off; for a tenant's work it keeps no more resident memory, with no journal or on a directory, than etcd with its fsync; at rest it asks the journal for nothing but its lock.
   What the journal itself costs, its syncs on a directory and its requests to a bucket, is not this promise, and the `disk` workload only reports it.
 - **etcd's own `benchmark` sends the load**, built from the module proxy at v3.7.4 beside `etcd` itself, by the `tool` lines of `test/bench/go.mod`, and Kitva is built from the tree.
   All three are built as the image builds Kitva, `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w'`.
@@ -35,17 +35,23 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A bound compares the medians of the rounds, never one round.
   A bound that is broken is measured again, the same workload over as many rounds more, and is broken only if the median of all the rounds breaks it too.
   A bound that held at the first rounds is not judged again.
-- **The bounds** are data in `test/bench/bounds.go`, each a workload, a server, a figure, a comparison and what it is held against, and a function that tests reach with made-up numbers evaluates them.
+- **The bounds** are data in `test/bench/bounds.go`, each a workload, a server, a figure, a comparison and what it is held to, and a function that tests reach with made-up numbers evaluates them.
+  A bound against etcd is held to a factor of etcd's median, and its printed name says the factor.
+  A bound that names a server with no figure, or a figure with no factor, is an error, as a misspelt one is.
 
-| workload | server | figure | held to |
-|---|---|---|---|
-| `software` | `-memory` and `mem://`, each | the server's CPU a put from 1 client, a put from 32 clients, a get from 32 clients | at most etcd's |
-| `software` | `-memory` and `mem://`, each | puts a second from 1 client and from 32 clients | at least etcd's |
-| `tenant` | `-memory` and `file://`, each | resident memory after the writes, and 10 s after the compaction | at most etcd's |
-| `rest` | `mem://` | journal requests but gets | none |
-| `rest` | `mem://` | gets | at most one every `-lock-renew` and two over |
-| `rest` | `mem://` | appends | exactly one for each of the 2,000 puts |
+| `software`, held to etcd's | `-memory` | `mem://` |
+|---|---|---|
+| CPU a put, 1 client | at most 0.75 | at most 0.85 |
+| CPU a put, 32 clients | at most 0.65 | at most 1 |
+| CPU a get, 1 client | at most 0.8 | at most 0.85 |
+| CPU a get, 32 clients | at most 0.7 | at most 0.7 |
+| puts a second, 1 client | at least 1.2 | at least 1.1 |
+| puts a second, 32 clients | at least 1.4 | at least 1 |
+| gets a second, 1 client | at least 1.1 | at least 1.1 |
+| gets a second, 32 clients | at least 1.2 | at least 1.2 |
 
+  `tenant`: resident memory after the writes, and 10 s after the compaction, for `-memory` and for `file://`, each at most 0.75 of etcd's.
+  `rest`, for `mem://`: no journal request but a get; no more gets than one every `-lock-renew` and two over; exactly one append for each of the 2,000 puts.
   The `disk` workload has no bound yet: the journal on a directory syncs the staged file and then the directory for each commit, and the bound comes when it pays fewer.
 - **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, printed to the test's log, written to `work/bench/report.md` and appended to `$GITHUB_STEP_SUMMARY`; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
 - **`kitva run -pprof`** serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, off by default as etcd's `--enable-pprof` is, so that a running Kitva can be profiled.
@@ -54,7 +60,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
 - **The other side is etcd, not the pull request's base.**
   The promise is "no dearer than etcd", and a bound against etcd cannot creep: a pull request that costs 3 % more passes against its base every time, and thirty of them double a figure.
-  The cost is that a bound is as loose as the gap to etcd, which today is 2 to 4 times in CPU; the bounds are tightened from the runner's measured noise, not from a guess.
+  The cost is that a bound is as loose as the gap to etcd, which today is 1.1 to 2 times in CPU, less the quarter each bound leaves for another runner and for honest change; a bound is made tighter only by what the runner shows.
 - **How others do it.**
   [bbolt](https://github.com/etcd-io/bbolt/blob/main/.github/workflows/benchmark-template.yaml) runs base and head on one runner, ten times each, and fails past 5 %.
   [CockroachDB](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/config/pull-request-suite.yml) runs 15 times, retries three times before a regression counts, and has a threshold for each metric.
@@ -63,19 +69,25 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
 ## Consequences
 
-- **Measured on 2026-12-14, in a container of four CPUs on a Mac**, which is what a runner has, six runs of `software` of three rounds each, the ratio being Kitva's median over etcd's:
+- **The factors come from one run of the job on GitHub's runner**, where the rounds of one run differ by 1 to 2 %.
+  The ratio is Kitva's median over etcd's; the container's figures are the lowest and highest of six runs of `software` of three rounds each on 2026-12-14, in a container of four CPUs on a Mac, which is what a runner has.
 
-| figure | `-memory` | `mem://` |
-|---|---|---|
-| CPU a put, 1 client | 0.52 to 0.75 | 0.62 to 0.82 |
-| CPU a put, 32 clients | 0.42 to 0.51 | 0.63 to 0.94 |
-| CPU a get, 32 clients | 0.40 to 0.56 | 0.40 to 0.47 |
-| puts a second, 1 client | 1.06 to 2.55 | 1.19 to 2.19 |
-| puts a second, 32 clients | 1.83 to 2.24 | 1.20 to 1.72 |
+| figure | `-memory` runner | `-memory` container | `mem://` runner | `mem://` container |
+|---|---|---|---|---|
+| CPU a put, 1 client | 0.58 | 0.52 to 0.75 | 0.69 | 0.62 to 0.82 |
+| CPU a put, 32 clients | 0.51 | 0.42 to 0.51 | 0.89 | 0.63 to 0.94 |
+| CPU a get, 1 client | 0.61 | 0.57 to 0.84 | 0.69 | 0.49 to 0.81 |
+| CPU a get, 32 clients | 0.55 | 0.40 to 0.56 | 0.56 | 0.40 to 0.47 |
+| puts a second, 1 client | 1.49 | 1.06 to 2.55 | 1.33 | 1.19 to 2.19 |
+| puts a second, 32 clients | 1.71 | 1.83 to 2.24 | 1.10 | 1.20 to 1.72 |
+| gets a second, 1 client | 1.39 | 0.92 to 1.33 | 1.34 | 1.08 to 1.50 |
+| gets a second, 32 clients | 1.52 | 1.10 to 1.84 | 1.50 | 1.78 to 2.01 |
 
-  The tightest is the CPU of a put from 32 clients on `mem://`, 0.94 of etcd's in the worst run, where the second set of rounds is what keeps noise from failing a pull request.
-  A bound is made tighter only by what these runs show on the runner.
-- **`tenant`** ends with Kitva at 75 MiB after the writes and etcd at 123, and after the compaction Kitva is still at 75 and etcd is at 128.
+  Each bound stands about a quarter from the runner's ratio, for another runner and for honest change.
+  The tightest are the CPU of a put from 32 clients on `mem://` and its puts a second from 32 clients, 12 % and 10 % from the runner's ratio, where the second set of rounds is what keeps noise from failing a pull request.
+- **`tenant`** ends with Kitva at 0.56 to 0.60 of etcd's resident memory on the runner, in each of the four figures.
+  In the container Kitva is at 75 MiB after the writes and etcd at 123, and after the compaction Kitva is still at 75 and etcd is at 128.
+  etcd's resident memory counts its database file where it is mapped, about 33 MiB of its 126.
   Kitva on `file://` uses 0.99 s of CPU for the writes and etcd 0.77 s, where `-memory` uses 0.27 s; no bound holds that figure, since it is the journal's.
 - **`disk`** is where Kitva is behind: 1,258 puts a second from one client against etcd's 3,707, and 18,478 against 21,343 from 32, on Linux in a container.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.

@@ -23,7 +23,7 @@ func madeUp() result {
 	for i := range rounds {
 		rounds[i].Workload, rounds[i].Index, rounds[i].Order = "w", i, rotate([]string{"kitva", "etcd"}, i)
 	}
-	bounds := []Bound{{"CPU no more than etcd's", "w", "kitva", "cpu", AtMost, etcd("cpu")}}
+	bounds := []Bound{{"CPU no more than etcd's", "w", "kitva", "cpu", AtMost, etcd("cpu", 1)}}
 	verdicts, _ := Evaluate("w", bounds, rounds)
 	return result{workload: w, rounds: rounds, verdicts: verdicts}
 }

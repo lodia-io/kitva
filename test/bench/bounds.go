@@ -24,14 +24,16 @@ func (c Cmp) String() string {
 	}
 }
 
-// Ref is what a bound holds a figure against: the same figure of another server, another figure of the bound's own server when Server is empty, or Value when Figure is empty.
+// Ref is what a bound holds a figure against: Factor times the same figure of another server, or another figure of the bound's own server when Server is empty, or Value when Figure is empty.
 type Ref struct {
 	Server string
 	Figure string
+	Factor float64
 	Value  float64
 }
 
 // Bound holds the median over the rounds of a server's figure, by Cmp, to that of its Ref.
+// Its Name says its factor.
 type Bound struct {
 	Name     string
 	Workload string
@@ -41,27 +43,35 @@ type Bound struct {
 	Ref      Ref
 }
 
-func etcd(figure string) Ref { return Ref{Server: "etcd", Figure: figure} }
+func etcd(figure string, factor float64) Ref {
+	return Ref{Server: "etcd", Figure: figure, Factor: factor}
+}
 
-func own(figure string) Ref { return Ref{Figure: figure} }
+func own(figure string) Ref { return Ref{Figure: figure, Factor: 1} }
 
 func constant(v float64) Ref { return Ref{Value: v} }
 
 var Bounds = []Bound{
-	{"-memory: CPU a put from 1 client no more than etcd's", "software", "kitva-memory", "put1_cpu_us", AtMost, etcd("put1_cpu_us")},
-	{"-memory: CPU a put from 32 clients no more than etcd's", "software", "kitva-memory", "put32_cpu_us", AtMost, etcd("put32_cpu_us")},
-	{"-memory: CPU a get from 32 clients no more than etcd's", "software", "kitva-memory", "get32_cpu_us", AtMost, etcd("get32_cpu_us")},
-	{"-memory: puts a second from 1 client no fewer than etcd's", "software", "kitva-memory", "put1_rps", AtLeast, etcd("put1_rps")},
-	{"-memory: puts a second from 32 clients no fewer than etcd's", "software", "kitva-memory", "put32_rps", AtLeast, etcd("put32_rps")},
-	{"mem://: CPU a put from 1 client no more than etcd's", "software", "kitva-mem", "put1_cpu_us", AtMost, etcd("put1_cpu_us")},
-	{"mem://: CPU a put from 32 clients no more than etcd's", "software", "kitva-mem", "put32_cpu_us", AtMost, etcd("put32_cpu_us")},
-	{"mem://: CPU a get from 32 clients no more than etcd's", "software", "kitva-mem", "get32_cpu_us", AtMost, etcd("get32_cpu_us")},
-	{"mem://: puts a second from 1 client no fewer than etcd's", "software", "kitva-mem", "put1_rps", AtLeast, etcd("put1_rps")},
-	{"mem://: puts a second from 32 clients no fewer than etcd's", "software", "kitva-mem", "put32_rps", AtLeast, etcd("put32_rps")},
-	{"-memory: resident memory after the writes no more than etcd's", "tenant", "kitva-memory", "rss_writes_mib", AtMost, etcd("rss_writes_mib")},
-	{"-memory: resident memory after the compaction no more than etcd's", "tenant", "kitva-memory", "rss_compact_mib", AtMost, etcd("rss_compact_mib")},
-	{"file://: resident memory after the writes no more than etcd's", "tenant", "kitva-file", "rss_writes_mib", AtMost, etcd("rss_writes_mib")},
-	{"file://: resident memory after the compaction no more than etcd's", "tenant", "kitva-file", "rss_compact_mib", AtMost, etcd("rss_compact_mib")},
+	{"-memory: CPU a put from 1 client at most 0.75 of etcd's", "software", "kitva-memory", "put1_cpu_us", AtMost, etcd("put1_cpu_us", 0.75)},
+	{"-memory: CPU a put from 32 clients at most 0.65 of etcd's", "software", "kitva-memory", "put32_cpu_us", AtMost, etcd("put32_cpu_us", 0.65)},
+	{"-memory: CPU a get from 1 client at most 0.8 of etcd's", "software", "kitva-memory", "get1_cpu_us", AtMost, etcd("get1_cpu_us", 0.8)},
+	{"-memory: CPU a get from 32 clients at most 0.7 of etcd's", "software", "kitva-memory", "get32_cpu_us", AtMost, etcd("get32_cpu_us", 0.7)},
+	{"-memory: puts a second from 1 client at least 1.2 of etcd's", "software", "kitva-memory", "put1_rps", AtLeast, etcd("put1_rps", 1.2)},
+	{"-memory: puts a second from 32 clients at least 1.4 of etcd's", "software", "kitva-memory", "put32_rps", AtLeast, etcd("put32_rps", 1.4)},
+	{"-memory: gets a second from 1 client at least 1.1 of etcd's", "software", "kitva-memory", "get1_rps", AtLeast, etcd("get1_rps", 1.1)},
+	{"-memory: gets a second from 32 clients at least 1.2 of etcd's", "software", "kitva-memory", "get32_rps", AtLeast, etcd("get32_rps", 1.2)},
+	{"mem://: CPU a put from 1 client at most 0.85 of etcd's", "software", "kitva-mem", "put1_cpu_us", AtMost, etcd("put1_cpu_us", 0.85)},
+	{"mem://: CPU a put from 32 clients at most 1 of etcd's", "software", "kitva-mem", "put32_cpu_us", AtMost, etcd("put32_cpu_us", 1)},
+	{"mem://: CPU a get from 1 client at most 0.85 of etcd's", "software", "kitva-mem", "get1_cpu_us", AtMost, etcd("get1_cpu_us", 0.85)},
+	{"mem://: CPU a get from 32 clients at most 0.7 of etcd's", "software", "kitva-mem", "get32_cpu_us", AtMost, etcd("get32_cpu_us", 0.7)},
+	{"mem://: puts a second from 1 client at least 1.1 of etcd's", "software", "kitva-mem", "put1_rps", AtLeast, etcd("put1_rps", 1.1)},
+	{"mem://: puts a second from 32 clients at least 1 of etcd's", "software", "kitva-mem", "put32_rps", AtLeast, etcd("put32_rps", 1)},
+	{"mem://: gets a second from 1 client at least 1.1 of etcd's", "software", "kitva-mem", "get1_rps", AtLeast, etcd("get1_rps", 1.1)},
+	{"mem://: gets a second from 32 clients at least 1.2 of etcd's", "software", "kitva-mem", "get32_rps", AtLeast, etcd("get32_rps", 1.2)},
+	{"-memory: resident memory after the writes at most 0.75 of etcd's", "tenant", "kitva-memory", "rss_writes_mib", AtMost, etcd("rss_writes_mib", 0.75)},
+	{"-memory: resident memory after the compaction at most 0.75 of etcd's", "tenant", "kitva-memory", "rss_compact_mib", AtMost, etcd("rss_compact_mib", 0.75)},
+	{"file://: resident memory after the writes at most 0.75 of etcd's", "tenant", "kitva-file", "rss_writes_mib", AtMost, etcd("rss_writes_mib", 0.75)},
+	{"file://: resident memory after the compaction at most 0.75 of etcd's", "tenant", "kitva-file", "rss_compact_mib", AtMost, etcd("rss_compact_mib", 0.75)},
 	{"at rest: no request but a get", "rest", "kitva-mem", "other_requests", AtMost, constant(0)},
 	{"at rest: no more gets than one every -lock-renew and two over", "rest", "kitva-mem", "gets", AtMost, own("gets_allowed")},
 	{"at rest: one append for each put before it", "rest", "kitva-mem", "appends", Equal, own("puts")},
@@ -83,7 +93,7 @@ func (v Verdict) String() string {
 }
 
 // Evaluate checks the bounds of workload against the medians of its rounds.
-// A bound that names a server or a figure no round has is an error, not a pass.
+// A bound that names a server or a figure no round has, a server without a figure, or a figure without a factor is an error, not a pass.
 func Evaluate(workload string, bounds []Bound, rounds []Round) ([]Verdict, error) {
 	var verdicts []Verdict
 	for _, b := range bounds {
@@ -94,15 +104,9 @@ func Evaluate(workload string, bounds []Bound, rounds []Round) ([]Verdict, error
 		if err != nil {
 			return nil, fmt.Errorf("bound %q: %w", b.Name, err)
 		}
-		limit := b.Ref.Value
-		if b.Ref.Figure != "" {
-			server := b.Ref.Server
-			if server == "" {
-				server = b.Server
-			}
-			if limit, err = median(rounds, server, b.Ref.Figure); err != nil {
-				return nil, fmt.Errorf("bound %q: %w", b.Name, err)
-			}
+		limit, err := limitOf(b, rounds)
+		if err != nil {
+			return nil, fmt.Errorf("bound %q: %w", b.Name, err)
 		}
 		v := Verdict{Bound: b, Rounds: len(rounds), Value: value, Limit: limit}
 		switch b.Cmp {
@@ -116,6 +120,25 @@ func Evaluate(workload string, bounds []Bound, rounds []Round) ([]Verdict, error
 		verdicts = append(verdicts, v)
 	}
 	return verdicts, nil
+}
+
+func limitOf(b Bound, rounds []Round) (float64, error) {
+	ref := b.Ref
+	if ref.Figure == "" {
+		if ref.Server != "" {
+			return 0, fmt.Errorf("the ref names the server %q and no figure", ref.Server)
+		}
+		return ref.Value, nil
+	}
+	if ref.Factor <= 0 {
+		return 0, fmt.Errorf("the ref to %q has the factor %v, want more than 0", ref.Figure, ref.Factor)
+	}
+	server := ref.Server
+	if server == "" {
+		server = b.Server
+	}
+	m, err := median(rounds, server, ref.Figure)
+	return m * ref.Factor, err
 }
 
 func broken(verdicts []Verdict) []Verdict {
