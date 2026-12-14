@@ -3,6 +3,7 @@ paths:
   - "internal/sim/**"
   - "internal/server/twowriters_test.go"
   - ".github/workflows/nightly-simulation.yml"
+  - "internal/journals/file/**"
 ---
 
 # The simulation
@@ -29,3 +30,13 @@ What the simulation runs, its bound and its checks are in [docs/decisions/provin
 - `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of a search, and what a part leaves out is decided in one place, where `explorer.take` makes the children of the default schedule: a change there keeps `TestThePartsOfASearchRunEachOfItsSchedulesOnce`, which compares the parts with the whole by their schedules' names.
 - The scenario runs on the memory journal whatever `KITVA_TEST_JOURNAL` says, and its checks run after the heal on every schedule; none is skipped to fit the time.
 - A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` before it goes in, and move the floors of `TestTwoWriters` with it, round figures below what the search counts, whose shares the smallest part of `nightly-simulation.yml` reaches too.
+
+# The simulation of the directory's log
+
+`TestLogSimulation` (`internal/journals/file/sim_test.go`, on the disk of `simdisk_test.go`) runs the directory journal alone, and shares nothing with the simulation above.
+
+- Everything of a history is drawn from its seed by one source, and one goroutine runs at a time between two system calls; `TestAHistoryRunsTheSameTwice` checks it, so an iteration over a map that reaches the disk or the source is sorted.
+- Every system call of a log goes through `disk`, and a new one is added to `simDisk` with what a kill and a loss of power do to it; no hook for a test goes into `log.go`.
+- A change to a rule of the log is tried by breaking the rule: the simulator or a test of its own must fail, and one that the simulator finds in fewer than one history of a hundred gets a test of its own.
+- A failure that comes of the disk's model and not of the log is mended in the model only with what a kernel does, named at the place.
+- `simEvents` lists what a run must have in it; a new kind of fault is added there.

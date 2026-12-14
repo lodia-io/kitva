@@ -10,7 +10,7 @@ passed = grep -q '^--- PASS: $(1) ' work/$(2).log || { echo 'make: $(1) did not 
 
 build = CGO_ENABLED=0 GOOS=linux GOARCH=$(1) go build -trimpath -ldflags='-s -w' -o bin/kitva-linux-$(1) ./cmd/kitva
 
-.PHONY: generate test image binaries storage storage-bump robustness simulation mutants bench conformance conformance-check conformance-cleanup
+.PHONY: generate test image binaries storage storage-bump robustness simulation log-simulation mutants bench conformance conformance-check conformance-cleanup
 
 generate:
 	buf generate --path proto/kitva
@@ -50,6 +50,14 @@ simulation:
 	mkdir -p work
 	set -o pipefail; KUBECONFIG=/nonexistent KITVA_SIM_DEPTH=$(KITVA_SIM_DEPTH) go test -count=1 -run '^TestTwoWriters$$' -timeout $(KITVA_SIM_TIMEOUT) -v ./internal/server 2>&1 | tee -i $(CURDIR)/work/simulation.log
 	$(call passed,TestTwoWriters,simulation)
+
+KITVA_LOG_SIM_HISTORIES ?= 2000
+KITVA_LOG_SIM_TIMEOUT ?= 10m
+
+log-simulation:
+	mkdir -p work
+	set -o pipefail; KUBECONFIG=/nonexistent KITVA_LOG_SIM_HISTORIES=$(KITVA_LOG_SIM_HISTORIES) go test -count=1 -run '^TestLogSimulation$$' -timeout $(KITVA_LOG_SIM_TIMEOUT) -v ./internal/journals/file 2>&1 | tee -i $(CURDIR)/work/log-simulation.log
+	$(call passed,TestLogSimulation,log-simulation)
 
 KITVA_MUTANTS_TIMEOUT ?= 25m
 
