@@ -3,6 +3,7 @@
 
 usage: load.py nodes <from> <to>             a List of the Nodes kwok-node-<from> to kwok-node-<to - 1>, which KWOK manages
        load.py deployments <from> <to>       a List of the Deployments d-<from> to d-<to - 1>, each of 100 pods
+       load.py ready-again <stages>          KWOK's stage pod-ready from its file of stages, for a Running pod instead of a Pending one
        load.py probe <port> <pki> <tag> <n>  n ConfigMaps of 1 KiB created one after another; prints the median and the 90th percentile in ms
 """
 import http.client
@@ -10,6 +11,7 @@ import json
 import ssl
 import sys
 import time
+from pathlib import Path
 
 REPLICAS = 100
 
@@ -53,6 +55,15 @@ def deployment(i):
     }
 
 
+def ready_again(stages):
+    """A kubelet reports a running pod Ready again after the controller manager marked it not Ready; KWOK's stage does it once."""
+    [stage] = [s for s in stages.split("\n---\n") if "\n  name: pod-ready\n" in s]
+    again = stage.replace("\n  name: pod-ready\n", "\n  name: pod-ready-again\n").replace("      - Pending\n", "      - Running\n")
+    if again.count("      - Running\n") != 1:
+        sys.exit("load.py: KWOK's stage pod-ready does not select Pending pods alone")
+    return "---\n" + again
+
+
 def probe(port, pki, tag, n):
     ctx = ssl.create_default_context(cafile=f"{pki}/ca.crt")
     ctx.load_cert_chain(f"{pki}/admin.crt", f"{pki}/admin.key")
@@ -83,6 +94,8 @@ def main(argv):
         make = node if argv[0] == "nodes" else deployment
         items = [make(i) for i in range(int(argv[1]), int(argv[2]))]
         json.dump({"apiVersion": "v1", "kind": "List", "items": items}, sys.stdout)
+    elif len(argv) == 2 and argv[0] == "ready-again":
+        print(ready_again(Path(argv[1]).read_text()))
     elif len(argv) == 5 and argv[0] == "probe":
         probe(int(argv[1]), argv[2], argv[3], int(argv[4]))
     else:

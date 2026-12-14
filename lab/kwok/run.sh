@@ -286,7 +286,8 @@ options:
 ---
 EOF
     cat "$WORK/stage-fast.yaml"
-  } > "$RUN/kwok.yaml"
+    python3 -I "$LAB/load.py" ready-again "$WORK/stage-fast.yaml"
+  } > "$RUN/kwok.yaml" || fail "KWOK's configuration was not written"
   spawn apiserver "$BIN/kube-apiserver" --etcd-servers="https://127.0.0.1:$STORE_PORT" --etcd-cafile="$PKI/ca.crt" \
     --etcd-certfile="$PKI/etcd-client.crt" --etcd-keyfile="$PKI/etcd-client.key" --secure-port="$API_PORT" \
     --bind-address=127.0.0.1 --client-ca-file="$PKI/ca.crt" --tls-cert-file="$PKI/apiserver.crt" \
