@@ -1,6 +1,6 @@
 # Each watch stream has one queue filled under the lock that makes a revision visible, and history lives in memory back to the oldest revision held
 
-Decided 2026-12-07, changed 2026-12-10.
+Decided 2026-12-07, changed 2026-12-10 and 2026-12-14.
 Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` hold it.
 
 ## Decision
@@ -22,6 +22,10 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same batch.
   It takes effect once its batch is durable, under the lock that makes the batch visible and before any answer of the batch is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
   `kube-apiserver`'s own compactor works unchanged: its transaction on `compact_rev_key` is an ordinary write.
+- **A compaction gives memory back.**
+  `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
+  Once 1 MiB was dropped since the last time, the server hands free memory back to the system, after the history, which holds what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state takes tens of milliseconds.
+  Go by itself would keep it for two to four minutes more, and does so with what a slow watcher's queue or a checkpoint being written still holds at that moment.
 - **A start replays the newest checkpoint, then the segments after it**, whose events become the history again and whose compactions take effect again.
   A checkpoint's header carries the compacted revision ([checkpoints and branches](checkpoints-and-branches.md)), and a compaction at or below the compacted revision changes nothing, so a start keeps the higher of the two and every compaction acknowledged before it.
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
@@ -66,7 +70,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its batch, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
+- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its batch, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
+- `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.
 - `internal/server/compaction_test.go` — `TestACompactionAheadOfWhatIsVisibleHidesNoKey`, `TestACompactionTakesEffectWhenItsBatchIsDurable`, `TestACompactionIsInEffectOnceItHasAnswered`, `TestASecondCompactInABatchIsCheckedAgainstTheFirst`, `TestACompactionOutlivesAKill`, `TestACompactionOutlivesACheckpoint`, `TestTheCompactedRevisionAndTheOldestHeldAnswerApartAcrossStarts`, `TestAReplayNeverLowersTheCompactedRevision`, `TestAReplayedCompactionBelowTheRestoredRevisionRaisesTheCompactedRevision`, `TestATxnsRangeBelowTheOldestHeldIsRefusedAsCompacted`, `TestATxnsRangeBelowTheCompactedRevisionIsRefused`, `TestTwoCompactionsAcceptedInOneBatchBothTakeEffect`, `TestACompactAnswersAtTheRevisionOfTheWritesBeforeIt`, `TestACompactionAtTheCheckpointsRevisionOutlivesIt`, `TestACompactOneAboveTheHeadIsAFutureRevision`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAStandbyFollowsACompaction`, `TestABranchInheritsItsSourcesCompactions`.
 - `internal/server/watch_test.go` — `TestAWatchFromARevisionNotYetReachedGetsNothingBelowIt`, `TestABatchAcrossAWatchsStartDeliversNothingBelowIt`, `TestAWatchFromAHeldRevisionGetsProgressOnAnIdleStore`, `TestAWatchCreatedWhileACompactionIsInFlightIsServed`, `TestEveryWatchOfAStreamGetsTheEventsBelowAnothersStart`, `TestNoProgressReachesAWatchBelowItsStart`, `TestNoProgressReachesAWatchBelowItsStartWhileTheBatchThatReachesItIsInFlight`, `TestNoPeriodicProgressReachesAWatchBelowItsStart`.

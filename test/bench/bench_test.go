@@ -3,6 +3,7 @@ package bench
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestBench(t *testing.T) {
 		t.Run(w.Name, func(t *testing.T) {
 			e.logf = t.Logf
 			start := time.Now()
-			res := e.measure(t.Context(), w, Bounds)
+			res := e.measure(t.Context(), w, boundsOn(runtime.GOOS))
 			t.Logf("%s took %v", w.Name, time.Since(start).Round(time.Second))
 			results = append(results, res)
 			t.Logf("\n%s", markdown(results[len(results)-1:]))

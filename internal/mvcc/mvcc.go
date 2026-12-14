@@ -386,10 +386,11 @@ func (s *Store) RevokeLease(id int64) ([]*mvccpb.Event, error) {
 // DropLease removes a lease whose keys a replayed transaction has already deleted.
 func (s *Store) DropLease(id int64) { delete(s.leases, id) }
 
-// Compact forgets every version a read at rev or later cannot see.
-func (s *Store) Compact(rev int64) {
+// Compact forgets every version a read at rev or later cannot see and returns the bytes of the keys and values it
+// dropped.
+func (s *Store) Compact(rev int64) (dropped int64) {
 	if rev <= s.compactRev {
-		return
+		return 0
 	}
 	s.compactRev = rev
 	var empty []*item
@@ -405,6 +406,9 @@ func (s *Store) Compact(rev int64) {
 			}
 		}
 		if keep > 0 {
+			for _, v := range it.vers[:keep] {
+				dropped += size(v)
+			}
 			it.vers = append([]*mvccpb.KeyValue(nil), it.vers[keep:]...)
 		}
 		if len(it.vers) == 0 {
@@ -415,6 +419,7 @@ func (s *Store) Compact(rev int64) {
 	for _, it := range empty {
 		s.tree.Delete(it)
 	}
+	return dropped
 }
 
 // Snapshot returns every key that lives at rev.

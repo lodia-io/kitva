@@ -98,8 +98,21 @@ func TestABoundHoldsAFigureToItsFactorTimesEtcdsMedian(t *testing.T) {
 	}
 }
 
+func TestABoundHoldsAFigureToItsFactorTimesAnotherFigureOfTheSameServer(t *testing.T) {
+	b := Bound{"after", "w", "kitva", "after", AtMost, own("empty", 2)}
+	for _, c := range []struct {
+		after float64
+		held  bool
+	}{{44, true}, {44.5, false}, {22, true}} {
+		v := one(t, b, []Round{kitvaOnly(map[string]float64{"after": c.after, "empty": 22})})
+		if v.Held != c.held || v.Limit != 44 {
+			t.Errorf("%v after 22 when empty: got %+v, want held %v against 44", c.after, v, c.held)
+		}
+	}
+}
+
 func TestAnEqualBoundHoldsOnlyOnTheSameMedian(t *testing.T) {
-	b := Bound{"appends", "w", "kitva", "appends", Equal, own("puts")}
+	b := Bound{"appends", "w", "kitva", "appends", Equal, own("puts", 1)}
 	for _, c := range []struct {
 		appends float64
 		held    bool
@@ -201,6 +214,8 @@ func TestTheBoundsAreTheseAndNoOthersAtTheseFactors(t *testing.T) {
 		{"tenant", kitvaMemory, "rss_compact_mib", AtMost, "etcd", "rss_compact_mib", 0.75, 0},
 		{"tenant", kitvaFile, "rss_writes_mib", AtMost, "etcd", "rss_writes_mib", 0.75, 0},
 		{"tenant", kitvaFile, "rss_compact_mib", AtMost, "etcd", "rss_compact_mib", 0.75, 0},
+		{"tenant", kitvaMemory, "rss_compact_mib", AtMost, "", "rss_empty_mib", 2, 0},
+		{"tenant", kitvaFile, "rss_compact_mib", AtMost, "", "rss_empty_mib", 2, 0},
 		{"rest", kitvaMem, "other_requests", AtMost, "", "", 0, 0},
 		{"rest", kitvaMem, "gets", AtMost, "", "gets_allowed", 1, 0},
 		{"rest", kitvaMem, "appends", Equal, "", "puts", 1, 0},
@@ -211,6 +226,30 @@ func TestTheBoundsAreTheseAndNoOthersAtTheseFactors(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the bounds are not the table: %d bounds, want %d\n got %+v\nwant %+v", len(got), len(want), got, want)
+	}
+}
+
+func TestOnlyMacOSIsSparedTheBoundsOnMemoryGivenBack(t *testing.T) {
+	if got := boundsOn("linux"); len(got) != len(Bounds) {
+		t.Errorf("%d bounds on Linux, want all %d", len(got), len(Bounds))
+	}
+	mac := boundsOn("darwin")
+	for _, b := range Bounds {
+		want := b.Workload != "tenant" || b.Ref.Server == "etcd"
+		if got := slices.Contains(mac, b); got != want {
+			t.Errorf("%q on macOS: %v, want %v", b.Name, got, want)
+		}
+	}
+}
+
+func TestABoundToItsOwnFigureSaysItsFactor(t *testing.T) {
+	for _, b := range Bounds {
+		if b.Ref.Server != "" || b.Ref.Figure == "" || b.Ref.Factor == 1 {
+			continue
+		}
+		if want := b.Cmp.String() + " " + num(b.Ref.Factor) + " of its own"; !strings.Contains(b.Name, want) {
+			t.Errorf("%q does not say %q", b.Name, want)
+		}
 	}
 }
 
