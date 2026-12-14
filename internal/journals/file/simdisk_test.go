@@ -395,9 +395,6 @@ func (h *simHandle) own(handle) error {
 	if err := h.before("chown", 0, 0, false); err != nil {
 		return err
 	}
-	if h.v.user != rootUser {
-		return &os.PathError{Op: "chown", Path: h.name, Err: syscall.EPERM}
-	}
 	h.file.owner = logsOwner
 	return nil
 }

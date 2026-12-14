@@ -29,7 +29,8 @@ type handle interface {
 	size() (int64, error)
 	// datasync syncs what a file holds, and its size only where that changed.
 	datasync() error
-	// own gives the file to the owner of dir, unless that is this process's user.
+	// own gives the file the group of dir, the rights to read and write where dir lets its group or others write, and, if
+	// this process may, the owner of dir.
 	own(dir handle) error
 	// lock waits for an exclusive flock, which the handle holds until it is closed.
 	lock() error
@@ -79,10 +80,26 @@ func (f osFile) own(dir handle) error {
 		return err
 	}
 	owner := fi.Sys().(*syscall.Stat_t)
+	mode := os.FileMode(0o600)
+	if f.Chown(-1, int(owner.Gid)) == nil && fi.Mode()&0o020 != 0 {
+		mode |= 0o060
+	}
+	if fi.Mode()&0o002 != 0 {
+		mode |= 0o006
+	}
+	if mode != 0o600 {
+		if err := f.Chmod(mode); err != nil {
+			return err
+		}
+	}
 	if int(owner.Uid) == os.Geteuid() {
 		return nil
 	}
-	return f.Chown(int(owner.Uid), int(owner.Gid))
+	// Only root may give a file away, and a server that writes here by its group begins files too.
+	if err := f.Chown(int(owner.Uid), -1); !errors.Is(err, syscall.EPERM) {
+		return err
+	}
+	return nil
 }
 
 func (f osFile) lock() error {

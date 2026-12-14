@@ -835,45 +835,80 @@ func TestALogsFileIsTheDirectorysOwnersThoughRootBeginsItAndThePowerGoes(t *test
 	}
 }
 
-func TestTheRealDiskGivesAFileToItsDirectorysOwnerWhereItMay(t *testing.T) {
-	dir, err := os.OpenRoot(t.TempDir())
+func TestTheRealDiskGivesAFileToWhoeverMayWriteInItsDirectory(t *testing.T) {
+	user, group := os.Geteuid(), os.Getegid()
+	groups, err := os.Getgroups()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dir.Close()
-	f, err := rootDisk{dir}.open("f", os.O_RDWR|os.O_CREATE)
+	owner, shared := user, group
+	for _, another := range groups {
+		if another != group {
+			shared = another
+		}
+	}
+	if user == rootUser {
+		owner, shared = logsOwner, logsOwner
+	}
+	directory := func(mode os.FileMode) string {
+		t.Helper()
+		dir := t.TempDir()
+		if err := errors.Join(os.Chmod(dir, mode), os.Chown(dir, owner, shared)); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	staged, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	if os.Geteuid() != rootUser {
-		roots, err := os.Open("/")
+	defer staged.Close()
+	given := func(dir string, closed bool) (os.FileInfo, error) {
+		t.Helper()
+		f, err := rootDisk{staged}.open("f", os.O_RDWR|os.O_CREATE)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer roots.Close()
-		if err := f.own(osFile{roots}); !errors.Is(err, syscall.EPERM) {
-			t.Errorf("a file given to root answered %v", err)
+		d, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return
+		if closed {
+			f.Close()
+		}
+		owned := f.own(osFile{d})
+		fi, err := staged.Stat("f")
+		if err := errors.Join(err, d.Close(), staged.Remove("f")); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return fi, owned
 	}
-	if err := dir.Chown(".", logsOwner, logsOwner); err != nil {
-		t.Fatal(err)
+	gives := func(dir string, owner, group int, mode os.FileMode) {
+		t.Helper()
+		fi, err := given(dir, false)
+		if its := fi.Sys().(*syscall.Stat_t); err != nil || int(its.Uid) != owner || int(its.Gid) != group || fi.Mode() != mode {
+			t.Errorf("for %s a file answered %v and is %d:%d's with the mode %v, not %d:%d's with %v", dir, err, its.Uid, its.Gid, fi.Mode(), owner, group, mode)
+		}
 	}
-	another, err := dir.Open(".")
-	if err != nil {
-		t.Fatal(err)
+	for mode, its := range map[os.FileMode]os.FileMode{0o700: 0o600, 0o755: 0o600, 0o770: 0o660, 0o777: 0o666} {
+		gives(directory(mode), owner, shared, its)
 	}
-	defer another.Close()
-	if err := f.own(osFile{another}); err != nil {
-		t.Errorf("a file that root gave away answered %v", err)
+	anothers := directory(0o700)
+	if user != rootUser {
+		anothers = "/"
+		if slices.Contains(append(groups, group), 0) {
+			gives("/", user, 0, 0o600)
+			gives("/tmp", user, 0, 0o666)
+		} else {
+			gives("/", user, group, 0o600)
+			gives("/tmp", user, group, 0o606)
+		}
 	}
-	fi, err := dir.Stat("f")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if owner := fi.Sys().(*syscall.Stat_t).Uid; owner != logsOwner {
-		t.Errorf("the file belongs to %d", owner)
+	for dir, fails := range map[string]bool{t.TempDir(): false, directory(0o777): true, anothers: true} {
+		if _, err := given(dir, true); errors.Is(err, os.ErrClosed) != fails {
+			t.Errorf("for %s a file that is closed answered %v", dir, err)
+		}
 	}
 }
 

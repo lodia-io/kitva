@@ -224,8 +224,8 @@ func (j *Journal) prepare(dir string) error {
 	return nil
 }
 
-// stage writes data to a file of its own and syncs it. A log's file belongs to the owner of logDir, whoever begins it:
-// one left to root, whose fork may begin it, shuts out the server whose log it is. An object has no logDir.
+// stage writes data to a file of its own and syncs it. A log's file is for whoever may write in logDir: one that only
+// the process that began it can open, such as root's fork, shuts out the server whose log it is. An object has no logDir.
 func (j *Journal) stage(data []byte, logDir handle) (string, error) {
 	name := staging + "/" + rand.Text()
 	f, err := j.disk.open(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
