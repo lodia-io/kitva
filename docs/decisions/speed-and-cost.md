@@ -33,6 +33,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 - **A run checks itself.**
   After the compaction of `tenant`, a read at the revision before it must answer `ErrCompacted`.
   After the gets, the key they read is read once through `clientv3` and must hold one value of the size the puts wrote, since `benchmark` does not look at what a get answers.
+  A get that the server refuses, as with "no leader", is sent again by the client and counted once, so a refusal shows in gets a second and not as a failed request.
 - **Noise is handled by rounds.**
   A workload runs in rounds, each round every server once, in an order that turns by one each round: three rounds on a pull request and five at night.
   A bound compares the medians of the rounds, never one round.
@@ -92,7 +93,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52 | 1.10 to 1.84 | 1.50 | 1.78 to 2.01 |
 
   Each bound stands about a quarter from the runner's ratio, for another runner and for honest change.
-  The tightest are the CPU of a put from 32 clients on `mem://` and its puts a second from 32 clients, 12 % and 10 % from the runner's ratio, where the second set of rounds is what keeps noise from failing a pull request.
+  The tightest is puts a second from 32 clients on `mem://`, 10 % from the runner's ratio, and then the CPU of a put from 32 clients there, 12 %, which is where the second set of rounds is what keeps noise from failing a pull request.
 - **`tenant`** ends with Kitva at 0.56 to 0.60 of etcd's resident memory on the runner, in each of the four figures.
   In the container Kitva is at 75 MiB after the writes and etcd at 123, and after the compaction Kitva is still at 75 and etcd is at 128.
   etcd's resident memory counts its database file where it is mapped, about 33 MiB of its 126.
