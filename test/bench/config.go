@@ -1,6 +1,7 @@
 package bench
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -67,11 +68,11 @@ func configFrom(getenv func(string) string) (cfg config, run bool, err error) {
 }
 
 // commitOf is the commit the report names: the pull request's head, which the workflow passes, since the runner checks out a merge of it.
-func commitOf(cfg config, repo string) (string, error) {
+func commitOf(ctx context.Context, cfg config, repo string) (string, error) {
 	if cfg.commit != "" {
 		return cfg.commit, nil
 	}
-	out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output() //nolint:gosec // repo is the checkout this run was started in
+	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "HEAD").Output() //nolint:gosec // repo is the checkout this run was started in
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
 	}

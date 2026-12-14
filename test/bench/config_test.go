@@ -103,14 +103,14 @@ func TestTheReportNamesTheCommitTheWorkflowPassesAndOtherwiseTheCheckedOutOne(t 
 	if err != nil || cfg.commit != "abc123" {
 		t.Fatalf("got %+v, %v", cfg, err)
 	}
-	if got, err := commitOf(cfg, filepath.Join(t.TempDir(), "no git here")); got != "abc123" || err != nil {
+	if got, err := commitOf(t.Context(), cfg, filepath.Join(t.TempDir(), "no git here")); got != "abc123" || err != nil {
 		t.Errorf("with a commit passed: got %q, %v", got, err)
 	}
-	got, err := commitOf(config{}, filepath.Join("..", ".."))
+	got, err := commitOf(t.Context(), config{}, filepath.Join("..", ".."))
 	if err != nil || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(got) {
 		t.Errorf("without one: got %q, %v", got, err)
 	}
-	if got, err := commitOf(config{}, t.TempDir()); err == nil {
+	if got, err := commitOf(t.Context(), config{}, t.TempDir()); err == nil {
 		t.Errorf("outside a repository: got %q with no error", got)
 	}
 }

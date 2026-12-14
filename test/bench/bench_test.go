@@ -17,7 +17,7 @@ func TestBench(t *testing.T) {
 		t.Skip("KITVA_BENCH names the workloads to run, or all; make bench sets it")
 	}
 	repo := filepath.Join("..", "..")
-	commit, err := commitOf(cfg, repo)
+	commit, err := commitOf(t.Context(), cfg, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
