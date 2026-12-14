@@ -159,9 +159,8 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 }
 
 // compact applies a durable compaction to the state and to the watch history; one at or below the compacted
-// revision changes nothing. Once giveBackAfter bytes were dropped, memory is given back: after the history is
-// trimmed, for nothing may hold what was dropped, and from a goroutine of its own, since collecting a large state would
-// hold the committer.
+// revision changes nothing. Once giveBackAfter bytes were dropped, memory is given back: after the history, which holds
+// what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state would hold the committer.
 func (s *Server) compact(rev int64) {
 	s.dropped += s.kv.Compact(rev)
 	keep := 0
