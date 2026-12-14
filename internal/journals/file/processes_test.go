@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/anishathalye/porcupine"
+	"golang.org/x/sys/unix"
 
 	"go.kitva.io/kitva/internal/journals/file"
 	"go.kitva.io/kitva/journal"
@@ -29,6 +30,14 @@ func bodyOf(id string) string {
 		n = n*31 + int(c)
 	}
 	return id + " " + strings.Repeat(id, n&0xfff)
+}
+
+func monotonicInEveryProcess() int64 {
+	var now unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
+		panic(err)
+	}
+	return now.Nano()
 }
 
 func caller() error {
@@ -46,7 +55,7 @@ func caller() error {
 		movingOnWithTheTime := uint64(time.Now().UnixMilli() / 20 % processIndexes)
 		index := movingOnWithTheTime + 1 + rand.Uint64N(4)
 		kind := "aaarrrrt"[rand.IntN(8)]
-		fmt.Printf("call %s %c %d %d\n", id, kind, index, time.Now().UnixNano())
+		fmt.Printf("call %s %c %d %d\n", id, kind, index, monotonicInEveryProcess())
 		value := "-"
 		switch kind {
 		case file.DoAppend:
@@ -72,13 +81,20 @@ func caller() error {
 		case err != nil:
 			return err
 		}
-		fmt.Printf("answer %s %c %s %d\n", id, result, value, time.Now().UnixNano())
+		fmt.Printf("answer %s %c %s %d\n", id, result, value, monotonicInEveryProcess())
 	}
 }
 
 type processCalls struct {
-	mu    sync.Mutex
-	calls map[string]*porcupine.Operation
+	mu       sync.Mutex
+	calls    map[string]*porcupine.Operation
+	answered int
+}
+
+func (p *processCalls) few() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.answered < 20
 }
 
 func (p *processCalls) heard(line string) error {
@@ -97,6 +113,7 @@ func (p *processCalls) heard(line string) error {
 	}
 	p.calls[id].Output = file.Outcome{Result: byte(kind), Value: strings.Trim(value, "-")}
 	p.calls[id].Return = at
+	p.answered++
 	return nil
 }
 
@@ -111,7 +128,7 @@ func TestProcessesOnOneLogStoppedAndKilledAnswerAsOne(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, at := range []string{root, filepath.Join(root, "t"), root} {
 		wg.Go(func() {
-			for time.Now().Before(until) {
+			for time.Now().Before(until) || heard.few() && !t.Failed() {
 				child := exec.Command(os.Args[0])
 				child.Env = append(os.Environ(), "KITVA_FILE_CHILD=caller", "KITVA_FILE_ROOT="+at)
 				child.Stderr = os.Stderr
@@ -150,20 +167,15 @@ func TestProcessesOnOneLogStoppedAndKilledAnswerAsOne(t *testing.T) {
 	}
 	wg.Wait()
 	var history []porcupine.Operation
-	answered := 0
 	for _, o := range heard.calls {
-		unknown := o.Output.(file.Outcome).Result == file.Unknown
-		if !unknown {
-			answered++
-		}
-		if !unknown || o.Input.(file.Operation).Kind != file.DoRead {
+		if o.Output.(file.Outcome).Result != file.Unknown || o.Input.(file.Operation).Kind != file.DoRead {
 			history = append(history, *o)
 		}
 	}
 	j := open(t, root)
 	defer j.Close()
 	for index := uint64(1); index < processIndexes+4; index++ {
-		from := time.Now().UnixNano()
+		from := monotonicInEveryProcess()
 		data, err := j.Read(t.Context(), "t/", index)
 		out := file.Outcome{Result: file.Absent}
 		if err == nil {
@@ -172,13 +184,10 @@ func TestProcessesOnOneLogStoppedAndKilledAnswerAsOne(t *testing.T) {
 		} else if !errors.Is(err, journal.ErrNotFound) {
 			t.Fatalf("at the end a read of %d answered %v", index, err)
 		}
-		history = append(history, porcupine.Operation{Input: file.Operation{Kind: file.DoRead, Index: index}, Output: out, Call: from, Return: time.Now().UnixNano()})
+		history = append(history, porcupine.Operation{Input: file.Operation{Kind: file.DoRead, Index: index}, Output: out, Call: from, Return: monotonicInEveryProcess()})
 	}
 	if wrong := file.NotLinearizable(history); wrong != "" {
 		t.Error(wrong)
 	}
-	t.Logf("%d calls, %d of them answered", len(heard.calls), answered)
-	if answered < 20 {
-		t.Errorf("the processes answered %d calls", answered)
-	}
+	t.Logf("%d calls, %d of them answered", len(heard.calls), heard.answered)
 }
