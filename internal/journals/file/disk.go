@@ -80,11 +80,15 @@ func (f osFile) own(dir handle) error {
 		return err
 	}
 	owner := fi.Sys().(*syscall.Stat_t)
-	mode := os.FileMode(0o600)
-	if f.Chown(-1, int(owner.Gid)) == nil && fi.Mode()&0o020 != 0 {
+	mode, groups, others := os.FileMode(0o600), fi.Mode()&0o020 != 0, fi.Mode()&0o002 != 0
+	if f.Chown(-1, int(owner.Gid)) != nil {
+		// The group that the file keeps is among the directory's others.
+		groups = others
+	}
+	if groups {
 		mode |= 0o060
 	}
-	if fi.Mode()&0o002 != 0 {
+	if others {
 		mode |= 0o006
 	}
 	if mode != 0o600 {
@@ -95,8 +99,9 @@ func (f osFile) own(dir handle) error {
 	if int(owner.Uid) == os.Geteuid() {
 		return nil
 	}
-	// Only root may give a file away, and a server that writes here by its group begins files too.
-	if err := f.Chown(int(owner.Uid), -1); !errors.Is(err, syscall.EPERM) {
+	// Only root may give a file away, and a server that writes here by its group begins files too. A file that its mode
+	// shares with nobody would shut the owner out.
+	if err := f.Chown(int(owner.Uid), -1); mode == 0o600 || !errors.Is(err, syscall.EPERM) {
 		return err
 	}
 	return nil

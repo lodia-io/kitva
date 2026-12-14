@@ -933,13 +933,13 @@ func TestTheRealDiskGivesAFileToWhoeverMayWriteInItsDirectory(t *testing.T) {
 	anothers := directory(0o700)
 	if user != rootUser {
 		anothers = "/"
-		if slices.Contains(append(groups, group), 0) {
-			gives("/", user, 0, 0o600)
-			gives("/tmp", user, 0, 0o666)
-		} else {
-			gives("/", user, group, 0o600)
-			gives("/tmp", user, group, 0o606)
+		if _, err := given("/", false); !errors.Is(err, syscall.EPERM) {
+			t.Errorf("a file that would shut the owner of its directory out answered %v", err)
 		}
+		if slices.Contains(append(groups, group), 0) {
+			group = 0
+		}
+		gives("/tmp", user, group, 0o666)
 	}
 	for dir, fails := range map[string]bool{t.TempDir(): false, directory(0o777): true, anothers: true} {
 		if _, err := given(dir, true); errors.Is(err, os.ErrClosed) != fails {
