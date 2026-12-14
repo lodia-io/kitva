@@ -105,7 +105,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A broken bound doubles the rounds of its workload, so the test of the job `bench` is allowed 25 minutes and that of `bench-nightly` 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.
-  Natively on macOS the two bounds to a server's own memory when empty fail, at 75 MiB for `-memory` and 79 for `file://` against 25 and 27 when empty, since the system does not take back the memory Go frees; they are proved in a Linux container.
+  On macOS the two bounds to a server's own memory when empty do not hold and are left out: what Go gives back still counts as resident there, 75 MiB for `-memory` and 79 for `file://` after the compaction as before it.
 
 ## Code
 

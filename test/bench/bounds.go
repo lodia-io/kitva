@@ -79,6 +79,15 @@ var Bounds = []Bound{
 	{"at rest: one append for each put before it", "rest", "kitva-mem", "appends", Equal, own("puts", 1)},
 }
 
+// boundsOn returns the bounds that say something on the system goos.
+// On macOS what Go has given back still counts as resident, so a server's memory is not held to its own when empty there.
+func boundsOn(goos string) []Bound {
+	if goos != "darwin" {
+		return Bounds
+	}
+	return slices.DeleteFunc(slices.Clone(Bounds), func(b Bound) bool { return b.Workload == "tenant" && b.Ref.Server == "" })
+}
+
 type Verdict struct {
 	Bound        Bound
 	Rounds       int

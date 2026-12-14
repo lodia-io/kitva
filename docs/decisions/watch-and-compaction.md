@@ -25,7 +25,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A compaction gives memory back.**
   `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
   Once 1 MiB was dropped since the last time, the server hands free memory back to the system, after the history is trimmed so that nothing holds what was dropped, and from a goroutine of its own, since collecting a large state takes tens of milliseconds.
-  Go would keep the dropped versions' memory for minutes, or for as long as nothing allocates.
+  Go by itself would keep it for two to four minutes more.
 - **A start replays the newest checkpoint, then the segments after it**, whose events become the history again and whose compactions take effect again.
   A checkpoint's header carries the compacted revision ([checkpoints and branches](checkpoints-and-branches.md)), and a compaction at or below the compacted revision changes nothing, so a start keeps the higher of the two and every compaction acknowledged before it.
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.

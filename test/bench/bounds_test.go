@@ -229,6 +229,19 @@ func TestTheBoundsAreTheseAndNoOthersAtTheseFactors(t *testing.T) {
 	}
 }
 
+func TestOnlyMacOSIsSparedTheBoundsOnMemoryGivenBack(t *testing.T) {
+	if got := boundsOn("linux"); len(got) != len(Bounds) {
+		t.Errorf("%d bounds on Linux, want all %d", len(got), len(Bounds))
+	}
+	mac := boundsOn("darwin")
+	for _, b := range Bounds {
+		want := b.Workload != "tenant" || b.Ref.Server == "etcd"
+		if got := slices.Contains(mac, b); got != want {
+			t.Errorf("%q on macOS: %v, want %v", b.Name, got, want)
+		}
+	}
+}
+
 func TestABoundToItsOwnFigureSaysItsFactor(t *testing.T) {
 	for _, b := range Bounds {
 		if b.Ref.Server != "" || b.Ref.Figure == "" || b.Ref.Factor == 1 {
