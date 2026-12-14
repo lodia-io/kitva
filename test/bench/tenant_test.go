@@ -149,7 +149,7 @@ func numbered(ops []tenantOp) []int64 {
 
 func TestEachWatchIsOwedTheWritesOfItsResource(t *testing.T) {
 	ops := theTenant().ops
-	want := expected(ops, numbered(ops))
+	want := expected(theTenant().seed, ops, numbered(ops))
 	var sum int
 	for _, events := range want {
 		sum += len(events)
@@ -169,46 +169,48 @@ func TestEachWatchIsOwedItsEventsInTheOrderWrittenAtTheRevisionEachMade(t *testi
 		{opDelete, "/registry/pods/default/a", ""},
 		{opUpdate, "/registry/podtemplates/default/b", "v"},
 	}
-	want := expected(ops, []int64{5, 6, 7, 8})
+	seed := []tenantOp{{opCreate, "/registry/podtemplates/default/b", "u"}}
+	want := expected(seed, ops, []int64{5, 6, 7, 8})
 	pods, templates := want[slices.Index(resources, "pods")], want[slices.Index(resources, "podtemplates")]
 	wantPods := []event{
-		{"/registry/pods/default/a", 5, mvccpb.Event_PUT, false},
-		{"/registry/pods/default/a", 6, mvccpb.Event_PUT, true},
-		{"/registry/pods/default/a", 7, mvccpb.Event_DELETE, true},
+		{"/registry/pods/default/a", 5, mvccpb.Event_PUT, "v", ""},
+		{"/registry/pods/default/a", 6, mvccpb.Event_PUT, "w", "v"},
+		{"/registry/pods/default/a", 7, mvccpb.Event_DELETE, "", "w"},
 	}
 	if !slices.Equal(pods, wantPods) {
 		t.Errorf("pods are owed %v, want %v", pods, wantPods)
 	}
-	if wantTemplates := []event{{"/registry/podtemplates/default/b", 8, mvccpb.Event_PUT, true}}; !slices.Equal(templates, wantTemplates) {
+	if wantTemplates := []event{{"/registry/podtemplates/default/b", 8, mvccpb.Event_PUT, "v", "u"}}; !slices.Equal(templates, wantTemplates) {
 		t.Errorf("podtemplates are owed %v, want %v", templates, wantTemplates)
 	}
 }
 
 func TestTheWatchesAreArrivedOnlyWhenEveryOneHasExactlyItsEventsInOrder(t *testing.T) {
-	created := event{"/registry/pods/default/a", 10, mvccpb.Event_PUT, false}
-	updated := event{"/registry/pods/default/a", 11, mvccpb.Event_PUT, true}
-	deleted := event{"/registry/pods/default/a", 12, mvccpb.Event_DELETE, true}
+	created := event{"/registry/pods/default/a", 10, mvccpb.Event_PUT, "v", ""}
+	updated := event{"/registry/pods/default/a", 11, mvccpb.Event_PUT, "w", "v"}
+	deleted := event{"/registry/pods/default/a", 12, mvccpb.Event_DELETE, "", "w"}
 	owed := make([][]event, len(resources))
 	owed[0] = []event{created, updated, deleted}
-	owed[1] = []event{{"/registry/services/default/s", 13, mvccpb.Event_PUT, true}}
-	other := event{"/registry/services/default/s", 13, mvccpb.Event_PUT, true}
+	owed[1] = []event{{"/registry/services/default/s", 13, mvccpb.Event_PUT, "s", "r"}}
+	other := event{"/registry/services/default/s", 13, mvccpb.Event_PUT, "s", "r"}
 	for name, c := range map[string]struct {
 		pods    []event
 		arrived bool
 	}{
 		"exactly":                       {[]event{created, updated, deleted}, true},
-		"a create may carry a prev_kv":  {[]event{{created.key, created.rev, created.typ, true}, updated, deleted}, true},
 		"the last lost":                 {[]event{created, updated}, false},
 		"the first lost":                {[]event{updated, deleted}, false},
 		"one in the middle lost":        {[]event{created, deleted}, false},
 		"one repeated":                  {[]event{created, updated, updated, deleted}, false},
 		"the last repeated":             {[]event{created, updated, deleted, deleted}, false},
 		"reordered":                     {[]event{created, deleted, updated}, false},
-		"another key":                   {[]event{created, {"/registry/pods/default/b", 11, mvccpb.Event_PUT, true}, deleted}, false},
-		"another revision":              {[]event{created, {updated.key, 99, updated.typ, true}, deleted}, false},
-		"another type":                  {[]event{created, {updated.key, updated.rev, mvccpb.Event_DELETE, true}, deleted}, false},
-		"an update without its prev_kv": {[]event{created, {updated.key, updated.rev, updated.typ, false}, deleted}, false},
-		"a delete without its prev_kv":  {[]event{created, updated, {deleted.key, deleted.rev, deleted.typ, false}}, false},
+		"another key":                   {[]event{created, {"/registry/pods/default/b", 11, mvccpb.Event_PUT, "w", "v"}, deleted}, false},
+		"another revision":              {[]event{created, {updated.key, 99, updated.typ, "w", "v"}, deleted}, false},
+		"another type":                  {[]event{created, {updated.key, updated.rev, mvccpb.Event_DELETE, "w", "v"}, deleted}, false},
+		"another value":                 {[]event{created, {updated.key, updated.rev, updated.typ, "x", "v"}, deleted}, false},
+		"another value in prev_kv":      {[]event{created, {updated.key, updated.rev, updated.typ, "w", "x"}, deleted}, false},
+		"an update without its prev_kv": {[]event{created, {updated.key, updated.rev, updated.typ, "w", ""}, deleted}, false},
+		"a delete without its prev_kv":  {[]event{created, updated, {deleted.key, deleted.rev, deleted.typ, "", ""}}, false},
 	} {
 		w := newWatches()
 		w.add(0, c.pods...)
@@ -229,6 +231,22 @@ func TestAWatchThatFailedIsAnErrorEvenWhenTheCountsAreRight(t *testing.T) {
 	w.bad.Store(&msg)
 	err := w.arrived(context.Background(), make([][]event, len(resources)), time.Second)
 	if err == nil || !strings.Contains(err.Error(), "compacted") {
+		t.Errorf("got %v", err)
+	}
+}
+
+type deafWatcher struct{ clientv3.Watcher }
+
+func (deafWatcher) Watch(ctx context.Context, _ string, _ ...clientv3.OpOption) clientv3.WatchChan {
+	<-ctx.Done()
+	ch := make(chan clientv3.WatchResponse)
+	close(ch)
+	return ch
+}
+
+func TestAServerThatConfirmsNoWatchEndsTheRunAtTheLimit(t *testing.T) {
+	_, err := watch(t.Context(), deafWatcher{}, 1, 10*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "not all open") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -346,7 +364,7 @@ func TestTheTenantRunsAgainstEtcdAllItsTransactionsSucceedAndEveryWatchGetsItsEv
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := watch(ctx, c, seeded[len(seeded)-1]+1)
+	w, err := watch(ctx, c, seeded[len(seeded)-1]+1, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +372,7 @@ func TestTheTenantRunsAgainstEtcdAllItsTransactionsSucceedAndEveryWatchGetsItsEv
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.arrived(ctx, expected(tn.ops, written), 30*time.Second); err != nil {
+	if err := w.arrived(ctx, expected(tn.seed, tn.ops, written), 30*time.Second); err != nil {
 		t.Error(err)
 	}
 	got, err := c.Get(ctx, "/registry/", clientv3.WithPrefix(), clientv3.WithCountOnly())

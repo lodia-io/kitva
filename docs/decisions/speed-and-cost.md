@@ -28,7 +28,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | `crowd`, at night only | Kitva on `mem://`; etcd `--unsafe-no-fsync` | puts and gets from 1,000 clients on 100 connections |
 
   The tenant is generated from a fixed seed and never recorded, since a recording would hold a cluster's Secrets.
-  It sends each write as `kube-apiserver` does, a transaction that compares the key's mod revision, with creates and deletes among them so that the number of keys ends where it began, and every watch must get the event of each write to its resource, at its key, its revision and its type, in the order written, none twice and none missing, with `prev_kv` on every update and delete.
+  It sends each write as `kube-apiserver` does, a transaction that compares the key's mod revision, with creates and deletes among them so that the number of keys ends where it began, and every watch must get the event of each write to its resource, at its key, its revision and its type, with the value written and, in `prev_kv`, the value before it, in the order written, none twice and none missing.
   The values are words of a small dictionary, so that they are text as objects are.
 - **A run checks itself.**
   After the compaction of `tenant`, a read at the revision before it must answer `ErrCompacted`.
@@ -93,12 +93,12 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory there, in each of the four figures: 70 to 75 MiB against 124 to 127.
+- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory there, in each of the four figures: 70 to 75 MiB against 123 to 126.
   etcd's counts its database file where it is mapped, about 33 MiB.
 - **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
-- **The job takes about 10 minutes and a night's run 19**, 10 of them the rest.
+- **The job takes 5 to 6 minutes and a night's run under 20**, 10 of them the rest.
   A broken bound doubles the rounds of its workload, so the test of the job `bench` is allowed 25 minutes and that of `bench-nightly` 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.

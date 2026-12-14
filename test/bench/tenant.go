@@ -188,21 +188,17 @@ func send(ctx context.Context, kv clientv3.KV, ops []tenantOp, revs map[string]i
 	return revisions, nil
 }
 
-// An event is what a watch owes one write, or got: the key, the revision the write made, its type, and whether prev_kv came with it.
+// An event is what a watch owes one write, or got: the key, the revision the write made, its type, the value written, and the value before it, which prev_kv carries and a create has none of.
 type event struct {
-	key  string
-	rev  int64
-	typ  mvccpb.Event_EventType
-	prev bool
+	key   string
+	rev   int64
+	typ   mvccpb.Event_EventType
+	value string
+	prev  string
 }
 
 func (e event) String() string {
-	return fmt.Sprintf("%v of %s at revision %d, prev_kv %v", e.typ, e.key, e.rev, e.prev)
-}
-
-// matches is whether got is the event e owes: an update or a delete owes its prev_kv, and a create owes none.
-func (e event) matches(got event) bool {
-	return got.key == e.key && got.rev == e.rev && got.typ == e.typ && (got.prev || !e.prev)
+	return fmt.Sprintf("%v of %s at revision %d, %d bytes after %d", e.typ, e.key, e.rev, len(e.value), len(e.prev))
 }
 
 type watches struct {
@@ -220,42 +216,35 @@ func (w *watches) add(i int, events ...event) {
 	w.got[i] = append(w.got[i], events...)
 }
 
-func watch(ctx context.Context, c *clientv3.Client, from int64) (*watches, error) {
+// watch opens a watch on each resource; clientv3's Watch returns once the server has confirmed it.
+func watch(ctx context.Context, c clientv3.Watcher, from int64, limit time.Duration) (*watches, error) {
 	w := newWatches()
-	var created sync.WaitGroup
-	for i, r := range resources {
-		ch := c.Watch(ctx, prefix(r), clientv3.WithPrefix(), clientv3.WithPrevKV(), clientv3.WithRev(from), clientv3.WithCreatedNotify())
-		created.Add(1)
-		w.wg.Go(func() {
-			announced := false
-			for resp := range ch {
-				if err := resp.Err(); err != nil {
-					msg := fmt.Sprintf("the watch on %s: %v", prefix(r), err)
-					w.bad.CompareAndSwap(nil, &msg)
+	opened := make(chan struct{})
+	go func() {
+		defer close(opened)
+		for i, r := range resources {
+			ch := c.Watch(ctx, prefix(r), clientv3.WithPrefix(), clientv3.WithPrevKV(), clientv3.WithRev(from))
+			w.wg.Go(func() {
+				for resp := range ch {
+					if err := resp.Err(); err != nil {
+						msg := fmt.Sprintf("the watch on %s: %v", prefix(r), err)
+						w.bad.CompareAndSwap(nil, &msg)
+					}
+					for _, ev := range resp.Events {
+						w.add(i, event{string(ev.Kv.Key), ev.Kv.ModRevision, ev.Type, string(ev.Kv.Value), string(ev.PrevKv.GetValue())})
+					}
 				}
-				if resp.Created && !announced {
-					announced = true
-					created.Done()
-				}
-				for _, ev := range resp.Events {
-					w.add(i, event{string(ev.Kv.Key), ev.Kv.ModRevision, ev.Type, ev.PrevKv != nil})
-				}
-			}
-			if !announced {
-				created.Done()
-			}
-		})
-	}
-	done := make(chan struct{})
-	go func() { created.Wait(); close(done) }()
+			})
+		}
+	}()
 	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		return w, errors.New("the watches were not all created in 30 s")
+	case <-opened:
+		return w, nil
+	case <-time.After(limit):
+		return nil, fmt.Errorf("the watches were not all open in %v", limit)
 	case <-ctx.Done():
-		return w, ctx.Err()
+		return nil, ctx.Err()
 	}
-	return w, nil
 }
 
 func (w *watches) compare(want [][]event) (short []string, err error) {
@@ -264,7 +253,7 @@ func (w *watches) compare(want [][]event) (short []string, err error) {
 	for i := range want {
 		got := w.got[i]
 		for j := range min(len(got), len(want[i])) {
-			if !want[i][j].matches(got[j]) {
+			if got[j] != want[i][j] {
 				return nil, fmt.Errorf("the watch on %s: event %d is %s, want %s", prefix(resources[i]), j, got[j], want[i][j])
 			}
 		}
@@ -302,7 +291,11 @@ func (w *watches) arrived(ctx context.Context, want [][]event, timeout time.Dura
 	}
 }
 
-func expected(ops []tenantOp, revisions []int64) [][]event {
+func expected(seed, ops []tenantOp, revisions []int64) [][]event {
+	live := map[string]string{}
+	for _, op := range seed {
+		live[op.key] = op.value
+	}
 	want := make([][]event, len(resources))
 	for n, op := range ops {
 		typ := mvccpb.Event_PUT
@@ -311,9 +304,10 @@ func expected(ops []tenantOp, revisions []int64) [][]event {
 		}
 		for i, r := range resources {
 			if strings.HasPrefix(op.key, prefix(r)) {
-				want[i] = append(want[i], event{op.key, revisions[n], typ, op.kind != opCreate})
+				want[i] = append(want[i], event{op.key, revisions[n], typ, op.value, live[op.key]})
 			}
 		}
+		live[op.key] = op.value
 	}
 	return want
 }
@@ -357,7 +351,7 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 		return nil, err
 	}
 
-	w, err := watch(ctx, c, seeded[len(seeded)-1]+1)
+	w, err := watch(ctx, c, seeded[len(seeded)-1]+1, 30*time.Second)
 	if err != nil {
 		return nil, s.failure(err)
 	}
@@ -374,7 +368,7 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 		return nil, err
 	}
 	f["writes_cpu_s"] = after - before
-	want := expected(t.ops, written)
+	want := expected(t.seed, t.ops, written)
 	if err := w.arrived(ctx, want, 30*time.Second); err != nil {
 		return nil, s.failure(err)
 	}
