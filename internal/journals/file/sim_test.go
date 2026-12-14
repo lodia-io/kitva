@@ -35,7 +35,7 @@ type simFaults struct{ kills, power, syncs, errors, full bool }
 // simEvents are counted in the histories, so that a simulator that no longer causes one of them is seen.
 var simEvents = []string{
 	"append", "read", "trim", "refused", "absent", "a value", "not known", "stop", "kill", "power loss", "cancel", "error",
-	"failed sync", "failed write back", "dropped page", "full disk",
+	"failed sync", "failed write back", "dropped page", "full disk", "given to the log's owner",
 }
 
 // sim runs one history of processes on one log, all of it drawn from the seed. One goroutine at a time runs between two
@@ -58,7 +58,7 @@ type sim struct {
 }
 
 type simProcess struct {
-	id int
+	id, user int
 	// dir is the root, and log the log's name below it.
 	dir, log string
 	j        *Journal
@@ -97,8 +97,8 @@ func (w *simWait) String() string {
 }
 
 func (s *sim) start(p *simProcess) {
-	q := &simProcess{id: p.id, dir: p.dir, log: p.log}
-	q.j = s.d.open(q.dir, func(call sysCall) error {
+	q := &simProcess{id: p.id, user: p.user, dir: p.dir, log: p.log}
+	q.j = s.d.openAs(q.user, q.dir, func(call sysCall) error {
 		if q.dead {
 			runtime.Goexit()
 		}
@@ -111,7 +111,7 @@ func (s *sim) start(p *simProcess) {
 		return err
 	})
 	s.procs[p.id] = q
-	s.trace("P%d starts", p.id)
+	s.trace("P%d starts as the user %d", p.id, p.user)
 }
 
 func (s *sim) kill(p *simProcess) {
@@ -268,6 +268,8 @@ func (s *sim) step(p *simProcess) {
 	case s.faults.errors && s.r.IntN(150) == 0:
 		s.counts["error"]++
 		err = syscall.EIO
+	case w.op == "chown":
+		s.counts["given to the log's owner"]++
 	}
 	s.trace("P%d   %v: %v", p.id, w, err)
 	w.resume <- err
@@ -446,7 +448,7 @@ func simulate(t *testing.T, template *simDisk, seed uint64, trace func(format st
 		for id := range simProcesses {
 			s.procs = append(s.procs, nil)
 			// The same directory through another root.
-			p := &simProcess{id: id, dir: []string{"", "t"}[id%2], log: []string{"t/", ""}[id%2]}
+			p := &simProcess{id: id, user: []int{logsOwner, logsOwner, rootUser}[s.r.IntN(3)], dir: []string{"", "t"}[id%2], log: []string{"t/", ""}[id%2]}
 			s.start(p)
 		}
 		s.run()

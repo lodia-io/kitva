@@ -13,7 +13,11 @@ import (
 	"testing"
 )
 
-const pageSize = 4096
+const (
+	pageSize = 4096
+
+	rootUser, logsOwner = 0, 1000
+)
 
 // simDisk is a disk in memory behind a page cache. It keeps apart what the processes on it see and what is on the disk
 // for certain, and a loss of power leaves any of what lies between. Whatever is drawn comes from r.
@@ -38,7 +42,8 @@ type simRename struct {
 }
 
 type simFile struct {
-	cache, disk []byte
+	cache, disk        []byte
+	owner, ownerOnDisk int
 	// writes are those since the last sync, in order.
 	writes []simWrite
 	// lost holds the pages that could not be written: they are in the cache alone, and the cache takes them for written.
@@ -93,13 +98,17 @@ func unite(a, b []string) []string {
 // open opens a journal in dir, the disk's root or a directory there, as New does, and has step stand before each of its
 // system calls and fail it with what step returns.
 func (d *simDisk) open(dir string, step func(sysCall) error) *Journal {
+	return d.openAs(logsOwner, dir, step)
+}
+
+func (d *simDisk) openAs(user int, dir string, step func(sysCall) error) *Journal {
 	if step == nil {
 		step = func(sysCall) error { return nil }
 	}
 	maps.DeleteFunc(d.files, func(name string, _ *simFile) bool { return strings.HasPrefix(name, path.Join(dir, staging)+"/") })
 	t := d.template
 	return &Journal{
-		root: t.root, opened: t.opened, disk: &simView{d, dir, step}, partMost: t.partMost, zerosMost: t.zerosMost,
+		root: t.root, opened: t.opened, disk: &simView{d, user, dir, step}, partMost: t.partMost, zerosMost: t.zerosMost,
 		ready: map[string]bool{"log": true, "t": true, "t/log": true}, logs: map[string]*log{},
 	}
 }
@@ -114,7 +123,7 @@ func (d *simDisk) clone(r *rand.Rand) *simDisk {
 	copies := map[*simFile]*simFile{nil: nil}
 	again := func(f *simFile) *simFile {
 		if copies[f] == nil && f != nil {
-			copies[f] = &simFile{bytes.Clone(f.cache), bytes.Clone(f.disk), slices.Clone(f.writes), maps.Clone(f.lost), f.failed, false}
+			copies[f] = &simFile{bytes.Clone(f.cache), bytes.Clone(f.disk), f.owner, f.ownerOnDisk, slices.Clone(f.writes), maps.Clone(f.lost), f.failed, false}
 		}
 		return copies[f]
 	}
@@ -173,7 +182,10 @@ func (f *simFile) cutPower(r *rand.Rand) {
 		}
 		f.disk = put(b, size, nil)[:size]
 	}
-	f.cache, f.writes, f.lost, f.failed = bytes.Clone(f.disk), nil, nil, false
+	if f.owner != f.ownerOnDisk && r.IntN(2) == 0 {
+		f.ownerOnDisk = f.owner
+	}
+	*f = simFile{cache: bytes.Clone(f.disk), disk: f.disk, owner: f.ownerOnDisk, ownerOnDisk: f.ownerOnDisk}
 }
 
 func (f *simFile) unsynced(size int64) []int64 {
@@ -240,6 +252,7 @@ func (d *simDisk) used() int {
 
 type simView struct {
 	d    *simDisk
+	user int
 	root string
 	step func(sysCall) error
 }
@@ -259,10 +272,12 @@ func (v *simView) open(name string, flag int) (handle, error) {
 	f := v.d.files[full]
 	switch {
 	case flag&os.O_CREATE != 0:
-		f = &simFile{}
+		f = &simFile{owner: v.user, ownerOnDisk: v.user}
 		v.d.files[full] = f
 	case f == nil && path.Ext(name) == ".log":
 		return nil, &os.PathError{Op: "openat", Path: name, Err: syscall.ENOENT}
+	case f != nil && v.user != f.owner && v.user != rootUser:
+		return nil, &os.PathError{Op: "openat", Path: name, Err: syscall.EACCES}
 	}
 	return &simHandle{v, full, f}, nil
 }
@@ -362,7 +377,7 @@ func (h *simHandle) WriteAt(b []byte, at int64) (int, error) {
 			f.writes = append(f.writes, simWrite{at: from})
 		}
 		w := &f.writes[page]
-		w.size, w.data = size, b[w.at-at:wrote+int(n)]
+		w.size, w.data = size, append(w.data, b[wrote:wrote+int(n)]...)
 		wrote += int(n)
 		if f.copying = (from+n)%pageSize != 0 && wrote < len(b); !f.copying {
 			page = -1
@@ -388,10 +403,30 @@ func (h *simHandle) size() (int64, error) {
 	return int64(len(h.file.cache)), nil
 }
 
+func (h *simHandle) own(handle) error {
+	if h.v.user == logsOwner {
+		return nil
+	}
+	if err := h.step("chown", 0, 0, false); err != nil {
+		return err
+	}
+	if h.v.user != rootUser {
+		return &os.PathError{Op: "chown", Path: h.name, Err: syscall.EPERM}
+	}
+	h.file.owner = logsOwner
+	return nil
+}
+
 func (h *simHandle) datasync() error { return h.syncAs("datasync") }
 
 // Sync of a directory that fails leaves its names as they were on the disk.
-func (h *simHandle) Sync() error { return h.syncAs("sync") }
+func (h *simHandle) Sync() error {
+	err := h.syncAs("sync")
+	if err == nil && h.file != nil {
+		h.file.ownerOnDisk = h.file.owner
+	}
+	return err
+}
 
 func (h *simHandle) syncAs(op string) error {
 	err := h.step(op, 0, 0, false)

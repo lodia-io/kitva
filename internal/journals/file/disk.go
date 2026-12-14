@@ -29,6 +29,8 @@ type handle interface {
 	size() (int64, error)
 	// datasync syncs what a file holds, and its size only where that changed.
 	datasync() error
+	// own gives the file to the owner of dir, unless that is this process's user.
+	own(dir handle) error
 	// lock waits for an exclusive flock, which the handle holds until it is closed.
 	lock() error
 }
@@ -70,6 +72,18 @@ func (f osFile) size() (int64, error) {
 }
 
 func (f osFile) datasync() error { return fileutil.Fdatasync(f.File) }
+
+func (f osFile) own(dir handle) error {
+	fi, err := dir.(osFile).Stat()
+	if err != nil {
+		return err
+	}
+	owner := fi.Sys().(*syscall.Stat_t)
+	if int(owner.Uid) == os.Geteuid() {
+		return nil
+	}
+	return f.Chown(int(owner.Uid), int(owner.Gid))
+}
 
 func (f osFile) lock() error {
 	for {

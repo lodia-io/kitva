@@ -224,13 +224,18 @@ func (j *Journal) prepare(dir string) error {
 	return nil
 }
 
-func (j *Journal) stage(data []byte) (string, error) {
+// stage writes data to a file of its own and syncs it. A log's file belongs to the owner of logDir, whoever begins it:
+// one left to root, whose fork may begin it, shuts out the server whose log it is. An object has no logDir.
+func (j *Journal) stage(data []byte, logDir handle) (string, error) {
 	name := staging + "/" + rand.Text()
 	f, err := j.disk.open(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return "", err
 	}
 	_, err = f.WriteAt(data, 0)
+	if err == nil && logDir != nil {
+		err = f.own(logDir)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -289,7 +294,7 @@ func (j *Journal) create(key string, data []byte) error {
 	if err := j.prepare(dir); err != nil {
 		return err
 	}
-	staged, err := j.stage(data)
+	staged, err := j.stage(data, nil)
 	if err != nil {
 		return err
 	}
@@ -379,7 +384,7 @@ func (j *Journal) Replace(_ context.Context, key string, data []byte, old string
 	if err != nil {
 		return "", err
 	}
-	staged, err := j.stage(data)
+	staged, err := j.stage(data, nil)
 	if err != nil {
 		return "", err
 	}

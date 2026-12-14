@@ -170,18 +170,19 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 ## The log on a directory
 
 The files of a log are `<log>log/<20 digits>.log`, numbered from 1 and read in order; each holds records one behind another, an entry or a trim (`internal/journals/file/log.go`, the bytes in `record.go`).
-A commit is one write and one `fdatasync`, which is one flush of the disk; an entry in a file of its own took four.
+A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and two on btrfs; an entry in a file of its own took four.
 
 - **A file has one writer, the journal that began it, and nothing written is changed.**
   Whoever else has something to write begins the next file, and so does a writer after a write or a sync that failed.
   A process that was stopped and wakes, or whose sync failed, then harms nobody.
 - **A file is whole before it has its name**: staged and synced in `.tmp/`, linked to its number and its directory synced, under the lock.
   It begins with the place where the file before it ends, and what is behind that place is nothing, for every reader and for good.
+  It belongs to the owner of the log's directory, whoever begins it: a `kitva fork` that root runs begins one, and the server that runs as another user must open it.
 - **The last record that another journal wrote is in doubt**, since its sync may not have happened or have failed; those before it are certain, for a writer writes one only once the one before it is on the disk.
   Nothing is answered from a record in doubt: a call that needs it begins a new file with that record again, and so does anyone who writes behind it.
 - **An append** takes the lock, reads what is new, checks its index and writes, and syncs after it has let the lock go.
   The calls of one process on one log take turns, each until its sync has answered, and a call whose context ends before its turn does nothing.
-  Zeros are laid out ahead of the records, up to 1 MiB, since a sync that changes a file's size takes two flushes; a file is left at 16 MiB.
+  An append that uses up the zeros ahead of the records writes the next ones behind its own, up to 1 MiB, since a sync that changes a file's size takes two flushes; a file is left at 16 MiB.
 - **A read takes no lock**, but to settle a record in doubt or to judge what is not whole.
   It looks for the next file first and then whether the last one still has its name, which a file loses only after a later one is there.
 - **A trim is a record**, and then the files it has gone past are removed, the oldest first and each removal durable before the next, so that no trim is lost while its entry is kept.
@@ -192,6 +193,7 @@ A commit is one write and one `fdatasync`, which is one flush of the disk; an en
 - **On a full disk** a write that failed is cut back, since ext4 leaves it all the room there was, and the lock could not be renewed.
   A trim after it needs room for a new file, and so does a read of the last entry by a process that did not write it.
 - **What it cannot tell**: files removed by hand at either end read as trimmed or never written, and so do the last records where a disk has lost them after their sync and shows zeros.
+  Where whole records are left behind a lost one, that is damage, but a process that had read the log before sees it only once it takes the lock, and until then reads the lost one and those behind it as never written.
   A disk that answers a flush it did not make, or tears a sector of 512 bytes, is not covered.
 
 Its tests are in the package: a disk in memory, with a page cache and names that a loss of power takes (`simdisk_test.go`), a crash at every system call (`crash_test.go`), a history for each rule (`log_test.go`), and processes that are stopped and killed on a real directory (`processes_test.go`).

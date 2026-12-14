@@ -35,6 +35,8 @@ type header struct {
 
 func (h header) whole() int64 { return headerSize + (int64(h.size)/headerSize+1)*headerSize }
 
+func (h header) isEntryOrTrim() bool { return h.kind == kindEntry || h.kind == kindTrim }
+
 func (h header) holds(body []byte) bool {
 	return len(body) == int(h.size) && crc32.Checksum(body, castagnoli) == h.sum
 }
@@ -78,8 +80,9 @@ func (r *record) about(index uint64) bool {
 // appendTo appends r to b as it stands at the byte at of the file seq.
 func (r record) appendTo(b []byte, seq uint64, at int64) []byte {
 	from := len(b)
-	b = append(b, make([]byte, r.whole())...)
+	b = slices.Grow(b, int(r.whole()))[:from+int(r.whole())]
 	own := b[from:]
+	clear(own)
 	copy(own[headerSize:], r.body)
 	own[len(own)-1] = 1
 	binary.LittleEndian.PutUint32(own[4:], r.size)
@@ -116,10 +119,11 @@ func parse(b []byte, seq uint64, at int64) (header, bool) {
 
 // cutShort reports whether b, all that the file seq holds from at on, is what is left of one write that died: up to
 // some byte, as by the end of its process, or without some of its sectors, as by a loss of power. A whole record behind
-// it says that it was on the disk once, for a writer writes one only then.
+// it says that it was on the disk once, for a writer writes one only then; its kind is asked too, since a large body may
+// hold bytes whose sum is right by chance.
 func cutShort(b []byte, seq uint64, at int64) bool {
 	for i := int64(headerSize); i+headerSize <= int64(len(b)); i += headerSize {
-		if _, ok := parse(b[i:], seq, at+i); ok {
+		if h, ok := parse(b[i:], seq, at+i); ok && h.isEntryOrTrim() {
 			return false
 		}
 	}

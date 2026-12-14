@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"go.kitva.io/kitva/journal"
@@ -26,6 +27,13 @@ const (
 	// zerosLeast and zerosMost bound the zeros laid out ahead of the records: a sync that changes a file's size flushes
 	// the disk twice, and one that does not once.
 	zerosLeast, zerosMost = 4 << 10, 1 << 20
+)
+
+// buffers and zeros are what appends write from: memory of its own for each would stay with the process until the next
+// collection of garbage.
+var (
+	buffers = sync.Pool{New: func() any { return new([]byte) }}
+	zeros   [zerosMost]byte
 )
 
 // errLock ends a look taken without the lock at what only the lock's holder can judge.
@@ -56,8 +64,8 @@ type view struct {
 	// go.
 	mine bool
 	laid int64
-	// clean says that only zeros were behind the tail's records when they were first read, and durable that the
-	// directory was synced since the tail was met.
+	// clean says that only zeros were behind the tail's records when they were first read, which a look without the lock
+	// goes by, and durable that the directory was synced since the tail was met.
 	clean, durable bool
 }
 
@@ -398,16 +406,17 @@ func (v *view) headerAt(at int64) (h header, ok bool, err error) {
 		return header{}, false, err
 	}
 	h, ok = parse(b, v.last().seq, at)
-	if ok && h.kind != kindEntry && h.kind != kindTrim {
+	if ok && !h.isEntryOrTrim() {
 		return header{}, false, v.damaged(at)
 	}
 	return h, ok, nil
 }
 
 // judge tells, of what the tail holds from at on, behind its last whole record, the rest of a write that died, which is
-// nothing, from damage. Only the lock's holder can tell either from a write on its way.
+// nothing, from damage. Only the lock's holder can tell either from a write on its way, and it reads all of it each
+// time, since the file it may begin ends the log there.
 func (v *view) judge(at int64, locked bool) error {
-	if v.clean {
+	if v.clean && !locked {
 		b, err := readAt(v.tail, at, headerSize)
 		if err != nil || zero(b) {
 			return err
@@ -479,22 +488,25 @@ func (j *Journal) change(v *view, missing error, plan func() (records []record, 
 	return nil
 }
 
-// write writes a record to the tail's end, where the tail is this journal's own and has room for it, and leaves the sync
-// to the caller. It lays out zeros ahead, as many as the file holds, in the same write.
+// write writes a record to the tail's end, where the tail is this journal's own and has room for it, and then zeros
+// ahead of the next ones, as many as the file holds, where none are left. The sync of both is the caller's.
 func (v *view) write(records []record, partMost, zerosMost int64) (wrote bool, err error) {
 	if !v.mine || len(records) != 1 {
 		return false, nil
 	}
-	b := records[0].appendTo(nil, v.last().seq, v.end)
-	to := v.end + int64(len(b))
+	to := v.end + records[0].whole()
 	if to > partMost {
 		return false, nil
 	}
-	if to > v.laid {
-		b = append(b, make([]byte, min(max(to, zerosLeast), zerosMost))...)
-		v.laid = v.end + int64(len(b))
+	b := buffers.Get().(*[]byte)
+	*b = records[0].appendTo((*b)[:0], v.last().seq, v.end)
+	_, err = v.tail.WriteAt(*b, v.end)
+	buffers.Put(b)
+	if err == nil && to > v.laid {
+		v.laid = to + min(max(to, zerosLeast), zerosMost)
+		_, err = v.tail.WriteAt(zeros[:v.laid-to], to)
 	}
-	if _, err := v.tail.WriteAt(b, v.end); err != nil {
+	if err != nil {
 		v.mine = false
 		// On ext4 a write that fails keeps all the room that was left, and no one has answered from what is cut. A cut
 		// that fails leaves an append that is not known.
@@ -518,7 +530,7 @@ func (j *Journal) begin(v *view, dir handle, records []record) error {
 	for _, r := range records {
 		b = r.appendTo(b, seq, int64(len(b)))
 	}
-	f, err := j.linkPart(partName(v.dir, seq), b)
+	f, err := j.linkPart(dir, partName(v.dir, seq), b)
 	if err != nil {
 		return err
 	}
@@ -534,8 +546,8 @@ func (j *Journal) begin(v *view, dir handle, records []record) error {
 	return nil
 }
 
-func (j *Journal) linkPart(name string, b []byte) (handle, error) {
-	staged, err := j.stage(b)
+func (j *Journal) linkPart(dir handle, name string, b []byte) (handle, error) {
+	staged, err := j.stage(b, dir)
 	if err == nil {
 		err = j.disk.link(staged, name)
 		if rerr := j.disk.remove(staged); err == nil && !errors.Is(rerr, syscall.ENOENT) {
