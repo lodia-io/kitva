@@ -24,7 +24,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | `software` | Kitva `-memory`; Kitva on `mem://`; etcd `--unsafe-no-fsync` | puts from 1 client, puts from 32 clients on 32 connections, gets from 1 client, gets from 32 on 32 |
 | `disk` | Kitva on `file://`; etcd with its fsync | puts from 1 client, puts from 32 on 32, both directories on one filesystem |
 | `tenant` | Kitva `-memory`; Kitva on `file://`; etcd with its fsync | a small cluster's work: about 700 keys of 4.1 MB, then 4,400 writes of 23 MB in all with a watch with `prev_kv` on each of 70 resources open, a compaction at the newest revision, and 10 s of rest |
-| `rest` | Kitva on `mem://` | 2,000 puts, then nothing for 60 s, ten minutes at night |
+| `rest` | Kitva on `mem://` | 2,000 puts, then nothing for 60 s, ten minutes at night, in one round |
 | `crowd`, at night only | Kitva on `mem://`; etcd `--unsafe-no-fsync` | puts and gets from 1,000 clients on 100 connections |
 
   The tenant is generated from a fixed seed and never recorded, since a recording would hold a cluster's Secrets.
@@ -35,6 +35,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A bound compares the medians of the rounds, never one round.
   A bound that is broken is measured again, the same workload over as many rounds more, and is broken only if the median of all the rounds breaks it too.
   A bound that held at the first rounds is not judged again.
+  `rest` is a count and not a measurement: one request at rest is a fault, so its bounds hold in every round and are not measured again, and it runs one round, on a pull request and at night.
 - **The bounds** are data in `test/bench/bounds.go`, each a workload, a server, a figure, a comparison and what it is held to, and a function that tests reach with made-up numbers evaluates them.
   A bound against etcd is held to a factor of etcd's median, and its printed name says the factor.
   A bound that names a server with no figure, or a figure with no factor, is an error, as a misspelt one is.
