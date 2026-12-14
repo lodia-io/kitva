@@ -212,6 +212,8 @@ class ReportTest(unittest.TestCase):
                 text = render([run(directory, "a", store)])
                 self.assertNotIn("Prices", text)
                 self.assertTrue(text.splitlines()[-1].startswith("| "))
+        early = {"-": {"store": ""}, "100:3000": {"nodes_ready_s": "12.0", "failed": "store exited"}}
+        self.assertNotIn("Prices", render([run(self.dir.name, "early", "s3://bucket", early)]))
 
     def test_a_step_that_is_not_nodes_and_pods_refuses_its_directory(self):
         for step in ("100", "100:", ":3000", "a:b", "100:3000:1", "", "100:3,000"):

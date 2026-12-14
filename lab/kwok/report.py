@@ -160,7 +160,7 @@ def render(runs):
                 rows.append([label] + [c.get(label, "-") for c in cells])
     lines = ["| " + " | ".join(row) + " |" for row in [header, *rows]]
     lines.insert(1, "|" + "---|" * len(header))
-    if not any(kind in PRICES for kind in kinds):
+    if not any(row[0] in MONEY for row in rows):
         return "\n".join(lines)
     note = (
         f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours. The requests at rest are the window's appends and reads; "
