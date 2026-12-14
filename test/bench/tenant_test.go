@@ -2,14 +2,16 @@ package bench
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/server/v3/embed"
 	"go.uber.org/zap"
@@ -137,56 +139,164 @@ func TestTheTenantsValuesAreWordsOfTheDictionary(t *testing.T) {
 	}
 }
 
+func numbered(ops []tenantOp) []int64 {
+	revisions := make([]int64, len(ops))
+	for i := range revisions {
+		revisions[i] = int64(i + 2)
+	}
+	return revisions
+}
+
 func TestEachWatchIsOwedTheWritesOfItsResource(t *testing.T) {
-	want := expected(theTenant().ops)
+	ops := theTenant().ops
+	want := expected(ops, numbered(ops))
 	var sum int
-	for _, n := range want {
-		sum += n
-		if n == 0 {
+	for _, events := range want {
+		sum += len(events)
+		if len(events) == 0 {
 			t.Error("a resource is written never, so its watch tests nothing")
 		}
 	}
 	if sum != 4400 {
 		t.Errorf("the watches are owed %d events, want one for each of the 4,400 writes", sum)
 	}
-	ops := []tenantOp{{opCreate, "/registry/pods/default/a", "v"}, {opDelete, "/registry/pods/default/a", ""}, {opUpdate, "/registry/podtemplates/default/b", "v"}}
-	got := expected(ops)
-	if pods, templates := got[slices.Index(resources, "pods")], got[slices.Index(resources, "podtemplates")]; pods != 2 || templates != 1 {
-		t.Errorf("pods are owed %d and podtemplates %d, want 2 and 1", pods, templates)
+}
+
+func TestEachWatchIsOwedItsEventsInTheOrderWrittenAtTheRevisionEachMade(t *testing.T) {
+	ops := []tenantOp{
+		{opCreate, "/registry/pods/default/a", "v"},
+		{opUpdate, "/registry/pods/default/a", "w"},
+		{opDelete, "/registry/pods/default/a", ""},
+		{opUpdate, "/registry/podtemplates/default/b", "v"},
+	}
+	want := expected(ops, []int64{5, 6, 7, 8})
+	pods, templates := want[slices.Index(resources, "pods")], want[slices.Index(resources, "podtemplates")]
+	wantPods := []event{
+		{"/registry/pods/default/a", 5, mvccpb.Event_PUT, false},
+		{"/registry/pods/default/a", 6, mvccpb.Event_PUT, true},
+		{"/registry/pods/default/a", 7, mvccpb.Event_DELETE, true},
+	}
+	if !slices.Equal(pods, wantPods) {
+		t.Errorf("pods are owed %v, want %v", pods, wantPods)
+	}
+	if wantTemplates := []event{{"/registry/podtemplates/default/b", 8, mvccpb.Event_PUT, true}}; !slices.Equal(templates, wantTemplates) {
+		t.Errorf("podtemplates are owed %v, want %v", templates, wantTemplates)
 	}
 }
 
-func TestTheWatchesAreArrivedOnlyWhenEveryOneHasExactlyItsEvents(t *testing.T) {
-	want := make([]int, len(resources))
-	want[0], want[1] = 10, 20
+func TestTheWatchesAreArrivedOnlyWhenEveryOneHasExactlyItsEventsInOrder(t *testing.T) {
+	created := event{"/registry/pods/default/a", 10, mvccpb.Event_PUT, false}
+	updated := event{"/registry/pods/default/a", 11, mvccpb.Event_PUT, true}
+	deleted := event{"/registry/pods/default/a", 12, mvccpb.Event_DELETE, true}
+	owed := make([][]event, len(resources))
+	owed[0] = []event{created, updated, deleted}
+	owed[1] = []event{{"/registry/services/default/s", 13, mvccpb.Event_PUT, true}}
+	other := event{"/registry/services/default/s", 13, mvccpb.Event_PUT, true}
 	for name, c := range map[string]struct {
-		got     [2]int64
+		pods    []event
 		arrived bool
 	}{
-		"exactly": {[2]int64{10, 20}, true},
-		"short":   {[2]int64{10, 19}, false},
-		"extra":   {[2]int64{11, 20}, false},
+		"exactly":                       {[]event{created, updated, deleted}, true},
+		"a create may carry a prev_kv":  {[]event{{created.key, created.rev, created.typ, true}, updated, deleted}, true},
+		"the last lost":                 {[]event{created, updated}, false},
+		"the first lost":                {[]event{updated, deleted}, false},
+		"one in the middle lost":        {[]event{created, deleted}, false},
+		"one repeated":                  {[]event{created, updated, updated, deleted}, false},
+		"the last repeated":             {[]event{created, updated, deleted, deleted}, false},
+		"reordered":                     {[]event{created, deleted, updated}, false},
+		"another key":                   {[]event{created, {"/registry/pods/default/b", 11, mvccpb.Event_PUT, true}, deleted}, false},
+		"another revision":              {[]event{created, {updated.key, 99, updated.typ, true}, deleted}, false},
+		"another type":                  {[]event{created, {updated.key, updated.rev, mvccpb.Event_DELETE, true}, deleted}, false},
+		"an update without its prev_kv": {[]event{created, {updated.key, updated.rev, updated.typ, false}, deleted}, false},
+		"a delete without its prev_kv":  {[]event{created, updated, {deleted.key, deleted.rev, deleted.typ, false}}, false},
 	} {
-		w := &watches{got: make([]atomic.Int64, len(resources))}
-		w.got[0].Store(c.got[0])
-		w.got[1].Store(c.got[1])
-		err := w.arrived(context.Background(), want, 50*time.Millisecond)
+		w := newWatches()
+		w.add(0, c.pods...)
+		w.add(1, other)
+		err := w.arrived(context.Background(), owed, 50*time.Millisecond)
 		if (err == nil) != c.arrived {
 			t.Errorf("%s: got %v", name, err)
 		}
-		if err != nil && !strings.Contains(err.Error(), "of") {
-			t.Errorf("%s: the error names no counts: %v", name, err)
+		if err != nil && !strings.Contains(err.Error(), "pods") {
+			t.Errorf("%s: the error names no watch: %v", name, err)
 		}
 	}
 }
 
 func TestAWatchThatFailedIsAnErrorEvenWhenTheCountsAreRight(t *testing.T) {
-	w := &watches{got: make([]atomic.Int64, len(resources))}
+	w := newWatches()
 	msg := "the watch on /registry/pods/: etcdserver: mvcc: required revision has been compacted"
 	w.bad.Store(&msg)
-	err := w.arrived(context.Background(), make([]int, len(resources)), time.Second)
+	err := w.arrived(context.Background(), make([][]event, len(resources)), time.Second)
 	if err == nil || !strings.Contains(err.Error(), "compacted") {
 		t.Errorf("got %v", err)
+	}
+}
+
+type getter struct {
+	clientv3.KV
+	get func(key string, op clientv3.Op) (*clientv3.GetResponse, error)
+}
+
+func (g getter) Get(_ context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	return g.get(key, clientv3.OpGet(key, opts...))
+}
+
+func TestAReadBeforeTheCompactionMustAnswerErrCompacted(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		fail string
+	}{
+		"compacted":     {rpctypes.ErrCompacted, ""},
+		"answered":      {nil, "answered"},
+		"another error": {rpctypes.ErrGRPCNoLeader, "want ErrCompacted"},
+	} {
+		var readAt int64
+		kv := getter{get: func(_ string, op clientv3.Op) (*clientv3.GetResponse, error) {
+			readAt = op.Rev()
+			return &clientv3.GetResponse{}, c.err
+		}}
+		err := compactedBefore(t.Context(), kv, "/registry/pods/default/a", 42)
+		if readAt != 41 {
+			t.Errorf("%s: read at revision %d, want the one before the compaction, 41", name, readAt)
+		}
+		if (err == nil) != (c.fail == "") || (err != nil && !strings.Contains(err.Error(), c.fail)) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestTheKeyTheGetsReadIsReadOnceAndMustHoldOneValueOfTheSizeTheyWrote(t *testing.T) {
+	value := func(n int) *clientv3.GetResponse {
+		return &clientv3.GetResponse{Kvs: []*mvccpb.KeyValue{{Key: []byte(getKey), Value: make([]byte, n)}}}
+	}
+	for name, c := range map[string]struct {
+		resp *clientv3.GetResponse
+		err  error
+		fail string
+	}{
+		"as written":    {value(valueBytes), nil, ""},
+		"gone":          {&clientv3.GetResponse{}, nil, "0 values"},
+		"two values":    {&clientv3.GetResponse{Kvs: append(value(valueBytes).Kvs, value(valueBytes).Kvs...)}, nil, "2 values"},
+		"shorter":       {value(valueBytes - 1), nil, "1023 bytes"},
+		"empty":         {value(0), nil, "0 bytes"},
+		"a failed read": {nil, errors.New("no leader"), "no leader"},
+	} {
+		var reads int
+		kv := getter{get: func(key string, _ clientv3.Op) (*clientv3.GetResponse, error) {
+			reads++
+			if key != getKey {
+				t.Errorf("%s: read %s, want %s", name, key, getKey)
+			}
+			return c.resp, c.err
+		}}
+		err := readGetKey(t.Context(), kv)
+		if reads != 1 {
+			t.Errorf("%s: %d reads, want 1", name, reads)
+		}
+		if (err == nil) != (c.fail == "") || (err != nil && !strings.Contains(err.Error(), c.fail)) {
+			t.Errorf("%s: got %v", name, err)
+		}
 	}
 }
 
@@ -227,31 +337,39 @@ func embedded(t *testing.T) *clientv3.Client {
 	return c
 }
 
-func TestTheTenantRunsAgainstEtcdAllItsTransactionsSucceedAndEveryWatchGetsItsEvents(t *testing.T) {
+func TestTheTenantRunsAgainstEtcdAllItsTransactionsSucceedAndEveryWatchGetsItsEventsAtTheirRevisions(t *testing.T) {
 	c := embedded(t)
 	tn := theTenant()
 	ctx := t.Context()
 	revs := map[string]int64{}
-	rev, err := send(ctx, c, tn.seed, revs)
+	seeded, err := send(ctx, c, tn.seed, revs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := watch(ctx, c, rev+1)
+	w, err := watch(ctx, c, seeded[len(seeded)-1]+1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev, err = send(ctx, c, tn.ops, revs); err != nil {
+	written, err := send(ctx, c, tn.ops, revs)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.arrived(ctx, expected(tn.ops), 30*time.Second); err != nil {
+	if err := w.arrived(ctx, expected(tn.ops, written), 30*time.Second); err != nil {
 		t.Error(err)
 	}
 	got, err := c.Get(ctx, "/registry/", clientv3.WithPrefix(), clientv3.WithCountOnly())
 	if err != nil || got.Count != int64(len(tn.seed)) {
 		t.Errorf("%v keys live after the writes, began with %d: %v", got, len(tn.seed), err)
 	}
+	rev := written[len(written)-1]
+	if err := compactedBefore(ctx, c, tn.seed[0].key, rev); err == nil {
+		t.Error("a read before the revision of the newest write answered an etcd not yet compacted")
+	}
 	if _, err := c.Compact(ctx, rev); err != nil {
 		t.Errorf("compact at the newest revision: %v", err)
+	}
+	if err := compactedBefore(ctx, c, tn.seed[0].key, rev); err != nil {
+		t.Error(err)
 	}
 }
 

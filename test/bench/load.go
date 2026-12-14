@@ -99,14 +99,14 @@ func (e *env) load(ctx context.Context, s *server, m meter, total int, args []st
 		return 0, 0, dead
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, s.failure(err)
 	}
 	after, err := m.cpu()
 	if err != nil {
 		return 0, 0, err
 	}
 	if rps, err = parseReport(out); err != nil {
-		return 0, 0, fmt.Errorf("%s: %w", s.key, err)
+		return 0, 0, s.failure(err)
 	}
 	return rps, (after - before) * 1e6 / float64(total), nil
 }

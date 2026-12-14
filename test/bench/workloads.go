@@ -7,6 +7,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
 type env struct {
@@ -158,6 +160,32 @@ func workloads() []workload {
 	}
 }
 
+func readGetKey(ctx context.Context, kv clientv3.KV) error {
+	resp, err := kv.Get(ctx, getKey)
+	if err != nil {
+		return err
+	}
+	if len(resp.Kvs) != 1 {
+		return fmt.Errorf("the key %s has %d values after the gets, want 1", getKey, len(resp.Kvs))
+	}
+	if n := len(resp.Kvs[0].Value); n != valueBytes {
+		return fmt.Errorf("the key %s holds %d bytes after the gets, want %d", getKey, n, valueBytes)
+	}
+	return nil
+}
+
+func checkGetKey(ctx context.Context, s *server) error {
+	c, err := s.dial()
+	if err != nil {
+		return s.failure(err)
+	}
+	defer c.Close()
+	if err := readGetKey(ctx, c); err != nil {
+		return s.failure(err)
+	}
+	return nil
+}
+
 func seedGetKey(ctx context.Context, s *server) error {
 	c, err := s.dial()
 	if err != nil {
@@ -195,6 +223,11 @@ func loadsRun(ctx context.Context, e *env, w workload, s *server) (map[string]fl
 			seeded = true
 		}
 		if err := e.loads(ctx, s, f, l); err != nil {
+			return nil, err
+		}
+	}
+	if seeded {
+		if err := checkGetKey(ctx, s); err != nil {
 			return nil, err
 		}
 	}

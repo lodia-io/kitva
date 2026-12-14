@@ -8,10 +8,10 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 - **The promise** is that Kitva costs no more and answers no slower than etcd in what is its own, the code above the journal.
   With no journal or a journal in memory it uses no more CPU for a put or a get, and serves no fewer puts and gets a second, than etcd with its fsync off; for a tenant's work it keeps no more resident memory, with no journal or on a directory, than etcd with its fsync; at rest it asks the journal for nothing but its lock.
   What the journal itself costs, its syncs on a directory and its requests to a bucket, is not this promise, and the `disk` workload only reports it.
-- **etcd's own `benchmark` sends the load**, built from the module proxy at v3.7.4 beside `etcd` itself, by the `tool` lines of `test/bench/go.mod`, and Kitva is built from the tree.
+- **etcd's own `benchmark` sends the load** of every workload but `tenant`, whose work the harness sends itself through `clientv3`, since `benchmark` has no such load; `benchmark` is built from the module proxy at v3.7.4 beside `etcd` itself, by the `tool` lines of `test/bench/go.mod`, and Kitva is built from the tree.
   All three are built as the image builds Kitva, `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w'`.
   Each server is a process of its own on 127.0.0.1, fresh for each round, with its data in a temporary directory, which `KITVA_BENCH_DIR` may name, and is stopped in order at the end of the round.
-  A server that dies, or a load with one failed request, fails the run with the server's log.
+  A server that dies, or a load that fails by its exit or by one failed request in its report, fails the run with the server's log.
   etcd runs with `--quota-backend-bytes 8589934592`.
   The load is `put` with `--sequential-keys --key-space-size=<total> --val-size 1024`, and `range` of one key, linearizable.
 - **The numbers come from one reader for both servers.**
@@ -28,8 +28,11 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | `crowd`, at night only | Kitva on `mem://`; etcd `--unsafe-no-fsync` | puts and gets from 1,000 clients on 100 connections |
 
   The tenant is generated from a fixed seed and never recorded, since a recording would hold a cluster's Secrets.
-  It sends each write as `kube-apiserver` does, a transaction that compares the key's mod revision, with creates and deletes among them so that the number of keys ends where it began, and every watch must get every event of its resource.
+  It sends each write as `kube-apiserver` does, a transaction that compares the key's mod revision, with creates and deletes among them so that the number of keys ends where it began, and every watch must get the event of each write to its resource, at its key, its revision and its type, in the order written, none twice and none missing, with `prev_kv` on every update and delete.
   The values are words of a small dictionary, so that they are text as objects are.
+- **A run checks itself.**
+  After the compaction of `tenant`, a read at the revision before it must answer `ErrCompacted`.
+  After the gets, the key they read is read once through `clientv3` and must hold one value of the size the puts wrote, since `benchmark` does not look at what a get answers.
 - **Noise is handled by rounds.**
   A workload runs in rounds, each round every server once, in an order that turns by one each round: three rounds on a pull request and five at night (`KITVA_BENCH_ROUNDS`).
   A bound compares the medians of the rounds, never one round.

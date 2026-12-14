@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -172,26 +174,54 @@ func apply(ctx context.Context, kv clientv3.KV, op tenantOp, revs map[string]int
 	return resp.Header.Revision, nil
 }
 
-func send(ctx context.Context, kv clientv3.KV, ops []tenantOp, revs map[string]int64) (rev int64, err error) {
+func send(ctx context.Context, kv clientv3.KV, ops []tenantOp, revs map[string]int64) ([]int64, error) {
+	revisions := make([]int64, 0, len(ops))
 	for _, op := range ops {
 		octx, done := context.WithTimeout(ctx, 30*time.Second)
-		rev, err = apply(octx, kv, op, revs)
+		rev, err := apply(octx, kv, op, revs)
 		done()
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
+		revisions = append(revisions, rev)
 	}
-	return rev, nil
+	return revisions, nil
+}
+
+// An event is what a watch owes one write, or got: the key, the revision the write made, its type, and whether prev_kv came with it.
+type event struct {
+	key  string
+	rev  int64
+	typ  mvccpb.Event_EventType
+	prev bool
+}
+
+func (e event) String() string {
+	return fmt.Sprintf("%v of %s at revision %d, prev_kv %v", e.typ, e.key, e.rev, e.prev)
+}
+
+// matches is whether got is the event e owes: an update or a delete owes its prev_kv, and a create owes none.
+func (e event) matches(got event) bool {
+	return got.key == e.key && got.rev == e.rev && got.typ == e.typ && (got.prev || !e.prev)
 }
 
 type watches struct {
-	got []atomic.Int64
+	mu  sync.Mutex
+	got [][]event
 	bad atomic.Pointer[string]
 	wg  sync.WaitGroup
 }
 
+func newWatches() *watches { return &watches{got: make([][]event, len(resources))} }
+
+func (w *watches) add(i int, events ...event) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.got[i] = append(w.got[i], events...)
+}
+
 func watch(ctx context.Context, c *clientv3.Client, from int64) (*watches, error) {
-	w := &watches{got: make([]atomic.Int64, len(resources))}
+	w := newWatches()
 	var created sync.WaitGroup
 	for i, r := range resources {
 		ch := c.Watch(ctx, prefix(r), clientv3.WithPrefix(), clientv3.WithPrevKV(), clientv3.WithRev(from), clientv3.WithCreatedNotify())
@@ -207,7 +237,9 @@ func watch(ctx context.Context, c *clientv3.Client, from int64) (*watches, error
 					announced = true
 					created.Done()
 				}
-				w.got[i].Add(int64(len(resp.Events)))
+				for _, ev := range resp.Events {
+					w.add(i, event{string(ev.Kv.Key), ev.Kv.ModRevision, ev.Type, ev.PrevKv != nil})
+				}
 			}
 			if !announced {
 				created.Done()
@@ -226,23 +258,41 @@ func watch(ctx context.Context, c *clientv3.Client, from int64) (*watches, error
 	return w, nil
 }
 
-func (w *watches) arrived(ctx context.Context, want []int, timeout time.Duration) error {
+func (w *watches) compare(want [][]event) (short []string, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range want {
+		got := w.got[i]
+		for j := range min(len(got), len(want[i])) {
+			if !want[i][j].matches(got[j]) {
+				return nil, fmt.Errorf("the watch on %s: event %d is %s, want %s", prefix(resources[i]), j, got[j], want[i][j])
+			}
+		}
+		if len(got) > len(want[i]) {
+			return nil, fmt.Errorf("the watch on %s got %d events, want %d, and the first extra is %s", prefix(resources[i]), len(got), len(want[i]), got[len(want[i])])
+		}
+		if len(got) < len(want[i]) {
+			short = append(short, fmt.Sprintf("%s got %d of %d", resources[i], len(got), len(want[i])))
+		}
+	}
+	return short, nil
+}
+
+func (w *watches) arrived(ctx context.Context, want [][]event, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		if msg := w.bad.Load(); msg != nil {
 			return fmt.Errorf("%s", *msg)
 		}
-		var off []string
-		for i := range want {
-			if got := int(w.got[i].Load()); got != want[i] {
-				off = append(off, fmt.Sprintf("%s got %d of %d", resources[i], got, want[i]))
-			}
+		short, err := w.compare(want)
+		if err != nil {
+			return err
 		}
-		if len(off) == 0 {
+		if len(short) == 0 {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the watches' events do not match after %v: %s", timeout, strings.Join(off[:min(len(off), 5)], "; "))
+			return fmt.Errorf("the watches' events do not match after %v: %s", timeout, strings.Join(short[:min(len(short), 5)], "; "))
 		}
 		select {
 		case <-ctx.Done():
@@ -252,16 +302,32 @@ func (w *watches) arrived(ctx context.Context, want []int, timeout time.Duration
 	}
 }
 
-func expected(ops []tenantOp) []int {
-	want := make([]int, len(resources))
-	for _, op := range ops {
+func expected(ops []tenantOp, revisions []int64) [][]event {
+	want := make([][]event, len(resources))
+	for n, op := range ops {
+		typ := mvccpb.Event_PUT
+		if op.kind == opDelete {
+			typ = mvccpb.Event_DELETE
+		}
 		for i, r := range resources {
 			if strings.HasPrefix(op.key, prefix(r)) {
-				want[i]++
+				want[i] = append(want[i], event{op.key, revisions[n], typ, op.kind != opCreate})
 			}
 		}
 	}
 	return want
+}
+
+func compactedBefore(ctx context.Context, kv clientv3.KV, key string, rev int64) error {
+	_, err := kv.Get(ctx, key, clientv3.WithRev(rev-1))
+	switch {
+	case errors.Is(err, rpctypes.ErrCompacted):
+		return nil
+	case err == nil:
+		return fmt.Errorf("a read at revision %d answered, though the store was compacted at %d", rev-1, rev)
+	default:
+		return fmt.Errorf("a read at revision %d, before the compaction at %d, answered %w, want ErrCompacted", rev-1, rev, err)
+	}
 }
 
 func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[string]float64, error) {
@@ -283,7 +349,7 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 	defer cancel()
 
 	revs := map[string]int64{}
-	rev, err := send(ctx, c, t.seed, revs)
+	seeded, err := send(ctx, c, t.seed, revs)
 	if err != nil {
 		return nil, s.failure(err)
 	}
@@ -291,7 +357,7 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 		return nil, err
 	}
 
-	w, err := watch(ctx, c, rev+1)
+	w, err := watch(ctx, c, seeded[len(seeded)-1]+1)
 	if err != nil {
 		return nil, s.failure(err)
 	}
@@ -299,7 +365,8 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	if rev, err = send(ctx, c, t.ops, revs); err != nil {
+	written, err := send(ctx, c, t.ops, revs)
+	if err != nil {
 		return nil, s.failure(err)
 	}
 	after, err := m.cpu()
@@ -307,7 +374,7 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 		return nil, err
 	}
 	f["writes_cpu_s"] = after - before
-	want := expected(t.ops)
+	want := expected(t.ops, written)
 	if err := w.arrived(ctx, want, 30*time.Second); err != nil {
 		return nil, s.failure(err)
 	}
@@ -316,10 +383,15 @@ func tenantRun(parent context.Context, _ *env, _ workload, s *server) (map[strin
 	}
 
 	cctx, done := context.WithTimeout(ctx, time.Minute)
-	_, err = c.Compact(cctx, rev)
+	rev := written[len(written)-1]
+	if _, err = c.Compact(cctx, rev); err != nil {
+		done()
+		return nil, s.failure(fmt.Errorf("compact: %w", err))
+	}
+	err = compactedBefore(cctx, c, t.seed[0].key, rev)
 	done()
 	if err != nil {
-		return nil, s.failure(fmt.Errorf("compact: %w", err))
+		return nil, s.failure(err)
 	}
 	select {
 	case <-time.After(tenantRest):

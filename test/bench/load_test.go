@@ -101,15 +101,30 @@ func TestALoadReturnsTheRateItReportsAndTheCPUOfTheServerAMicrosecondARequest(t 
 	}
 }
 
-func TestALoadWithAFailedRequestFailsTheRun(t *testing.T) {
+func TestALoadWithAFailedRequestFailsTheRunWithTheServersLog(t *testing.T) {
 	s := helper(t, "ends")
+	ready(t, s)
 	m, err := newMeter(s.pid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{bins: binaries{benchmark: "sh"}}
 	_, _, err = e.load(t.Context(), s, m, 1000, []string{"-c", "printf 'Requests/sec: 9\\n\\nError distribution:\\n  [1]\\tcontext deadline exceeded\\n'"})
-	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") || !strings.Contains(err.Error(), "the end of its log:\nready") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestALoadThatExitsWithAnErrorFailsTheRunWithTheServersLog(t *testing.T) {
+	s := helper(t, "ends")
+	ready(t, s)
+	m, err := newMeter(s.pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{bins: binaries{benchmark: "sh"}}
+	_, _, err = e.load(t.Context(), s, m, 1000, []string{"-c", "x=gave; echo \"the client $x up\" >&2; exit 1"})
+	if err == nil || !strings.Contains(err.Error(), "the client gave up") || !strings.Contains(err.Error(), "the end of its log:\nready") {
 		t.Errorf("got %v", err)
 	}
 }
