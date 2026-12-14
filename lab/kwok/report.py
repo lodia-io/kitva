@@ -5,13 +5,15 @@ usage: report.py <run directory>...
 
 On S3 Standard and S3 Express it also prices the journal's requests at rest for a month, checkpoints among them.
 A journal with no price below gets its requests and no price.
+A directory that cannot be read is named on stderr, leaves the others in the table and makes the exit status 1.
 """
+import math
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 # Prices in US dollars of eu-central-1, from AWS's price list published 2026-12-10, read on the day below.
-# write: a PUT, COPY, POST or LIST request. read: a GET request. upload_gb: a GB of a request's upload past 512 KiB.
+# write: a PUT, COPY, POST or LIST request. read: a GET request. upload_gb: a GB of a request's upload, all its bytes.
 PRICES_READ = "2026-12-14"
 PRICES = {
     "S3 Standard": {"write": 5.40e-6, "read": 4.30e-7, "upload_gb": 0.0},
@@ -20,11 +22,12 @@ PRICES = {
 
 MONTH = 730 * 3600
 GB = 2**30
-UNPRICED_BYTES = 512 * 1024
 CHECKPOINT_SEGMENTS = 4096
+# What a checkpoint and the collection after it send (internal/ledger/checkpoint.go), each a write: the create; the lists of
+# the checkpoints and of the pins; the replace of the lock that raises its floor; the delete of the checkpoint it lets go;
+# and a trim, which is a DeleteObjects too, for each 100 of the segments it lets go.
+CHECKPOINT_REQUESTS = {"create": 1, "list": 2, "replace": 1, "delete": 1, "trim": math.ceil(CHECKPOINT_SEGMENTS / 100)}
 OPS = ("append", "replace", "list", "trim", "create", "delete", "get", "read")
-WRITES = ("append", "replace", "list", "trim")
-READS = ("get", "read")
 
 BEFORE = (
     ("nodes_ready_s", "nodes Ready after their creation (s)", "{:.1f}", 1),
@@ -35,7 +38,7 @@ BEFORE = (
     ("store_bytes", "the store's size (MB): etcd's database, Kitva's live keys and values", "{:,.1f}", 1e6),
     ("create_p50_ms", "a create through the API server, median (ms)", "{:.1f}", 1),
     ("create_p90_ms", "a create through the API server, 90th percentile (ms)", "{:.1f}", 1),
-    ("put_p50_ms", "a put straight to the store, median (ms)", "{:.1f}", 1),
+    ("put_p50_ms", "a put straight to the store, median (ms)", "{:.2f}", 1),
 )
 AFTER = (
     ("stop_s", "the store stopped in (s)", "{:.1f}", 1),
@@ -49,12 +52,27 @@ def load(directory):
     """The run's figures as {step: {figure: text}}, the step "-" holding what is true of the whole run."""
     path = Path(directory) / "result.tsv"
     if not path.is_file():
-        sys.exit(f"report.py: {path} is missing")
+        raise ValueError(f"{path} is missing")
     steps = {}
     for line in path.read_text().splitlines():
-        step, figure, value = line.split("\t", 2)
-        steps.setdefault(step, {})[figure] = value
+        parts = line.split("\t", 2)
+        if len(parts) != 3:
+            raise ValueError(f"{path} has a line that is not a step, a figure and a value: {line!r}")
+        steps.setdefault(parts[0], {})[parts[1]] = parts[2]
+    if "store" not in steps.get("-", {}):
+        raise ValueError(f"{path} does not say which store the run used")
     return steps
+
+
+def read(directories):
+    """The runs that can be read as (name, steps), and what is wrong with each directory that cannot be."""
+    runs, problems = [], []
+    for directory in directories:
+        try:
+            runs.append((Path(directory).name, load(directory)))
+        except (OSError, ValueError) as e:
+            problems.append(f"report.py: {e}")
+    return runs, problems
 
 
 def store_kind(url):
@@ -75,16 +93,18 @@ def rates(figures):
 
 
 def price(kind, figures):
-    """The month's price of the requests at rest and of the checkpoints, or None where kind has no price."""
+    """The month's price of the window's appends and reads and of the checkpoints, or None where kind has no price.
+
+    A checkpoint and its collection come once in CHECKPOINT_SEGMENTS appends, so whether the window holds one is chance:
+    the window prices only the appends and the reads, and a checkpoint is priced from its appends' rate.
+    """
     rate = rates(figures)
     if kind not in PRICES or rate is None:
         return None
     p = PRICES[kind]
-    requests = MONTH * (sum(rate[op] for op in WRITES) * p["write"] + sum(rate[op] for op in READS) * p["read"])
-    # A create is a checkpoint, and whether one falls in the window is chance: one comes every CHECKPOINT_SEGMENTS appends.
-    upload = max(0.0, float(figures["store_bytes"]) - UNPRICED_BYTES) / GB * p["upload_gb"]
-    checkpoints = MONTH * rate["append"] / CHECKPOINT_SEGMENTS * (p["write"] + upload)
-    return requests, checkpoints
+    requests = MONTH * (rate["append"] * p["write"] + (rate["get"] + rate["read"]) * p["read"])
+    checkpoint = sum(CHECKPOINT_REQUESTS.values()) * p["write"] + float(figures["store_bytes"]) / GB * p["upload_gb"]
+    return requests, MONTH * rate["append"] / CHECKPOINT_SEGMENTS * checkpoint
 
 
 def column(kind, figures, ops):
@@ -103,8 +123,7 @@ def column(kind, figures, ops):
     return cells
 
 
-def render(directories):
-    runs = [(Path(d).name, load(d)) for d in directories]
+def render(runs):
     kinds = [store_kind(steps["-"]["store"]) for _, steps in runs]
     header = [""] + [name for name, _ in runs]
     rows = [["store"] + kinds]
@@ -128,11 +147,20 @@ def render(directories):
     lines.insert(1, "|" + "---|" * len(header))
     if not any(kind in PRICES for kind in kinds):
         return "\n".join(lines)
-    note = f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours, a checkpoint every {CHECKPOINT_SEGMENTS:,} appends."
+    note = (
+        f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours. The requests at rest are the window's appends and reads; "
+        f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends, is priced as its create, its upload and the {sum(CHECKPOINT_REQUESTS.values()) - 1} "
+        "other requests of its collection. The upload of the appended bytes, under 1 % of the figure, is not counted."
+    )
     return "\n".join([*lines, "", note])
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    print(render(sys.argv[1:]))
+    runs, problems = read(sys.argv[1:])
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if runs:
+        print(render(runs))
+    sys.exit(1 if problems else 0)
