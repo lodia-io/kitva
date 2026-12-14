@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,10 @@ var (
 	errSuperseded = status.Error(codes.Unavailable, "kitva: another writer has taken the log")
 	errStopped    = status.Error(codes.Unavailable, "kitva: stopped")
 )
+
+const giveBackAfter = 1 << 20
+
+var freeOSMemory = debug.FreeOSMemory
 
 type Config struct {
 	// Ledger is nil for a server that keeps nothing.
@@ -75,6 +80,8 @@ type Server struct {
 	// compacting is the revision of the last Compact accepted in the batch being written, which takes effect once
 	// the batch is durable, as a write does; 0 for none.
 	compacting int64
+	// dropped is the bytes of keys and values compactions dropped since memory was last given back.
+	dropped int64
 
 	proposals     chan *proposal
 	stopped       chan struct{}
@@ -152,14 +159,20 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 }
 
 // compact applies a durable compaction to the state and to the watch history; one at or below the compacted
-// revision changes nothing.
+// revision changes nothing. Once giveBackAfter bytes were dropped, memory is given back: after the history is
+// trimmed, for nothing may hold what was dropped, and from a goroutine of its own, since collecting a large state would
+// hold the committer.
 func (s *Server) compact(rev int64) {
-	s.kv.Compact(rev)
+	s.dropped += s.kv.Compact(rev)
 	keep := 0
 	for keep < len(s.history) && s.history[keep].rev <= rev {
 		keep++
 	}
 	s.history = append([]entry(nil), s.history[keep:]...)
+	if s.dropped >= giveBackAfter {
+		s.dropped = 0
+		go freeOSMemory()
+	}
 }
 
 func (s *Server) header() *pb.ResponseHeader {
