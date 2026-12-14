@@ -35,7 +35,7 @@ make test        # the unit tests under the race detector, the differential test
 make generate    # the protobuf code, after a change in proto/kitva
 make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
-make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about 7 minutes on four cores
+make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about a quarter of an hour on a Mac
 ```
 
 The tests run on a journal in memory.
@@ -63,13 +63,13 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
 `make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about 100 seconds at 16 cores of a Mac.
-`make storage`, `make robustness`, `make simulation`, `make mutants`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make storage`, `make robustness`, `make simulation`, `make mutants`, `make bench`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
-CI runs the simulation, the storage tests and the robustness harness's own tests on every pull request.
-The robustness, conformance and mutants workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
+CI runs the simulation, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
+The robustness, conformance, mutants and bench workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
 The workflow `nightly-simulation.yml` runs three departures in twenty-two parts, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
@@ -106,7 +106,7 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
 `:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck), `/alive` (the writer's id, its term and the index of the log's end as JSON, 200 while `/readyz` is, 503 with `-memory`) and `POST /checkpoint`, in plain HTTP.
-`-pprof` serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, as etcd's `--enable-pprof` does; it is off by default.
+`-pprof` serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, as etcd's `--enable-pprof` does, to whoever reaches that port, with no authentication, and `/debug/pprof/cmdline` shows the command line; it is off by default.
 The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own and unchallenged is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.

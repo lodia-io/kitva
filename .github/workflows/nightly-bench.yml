@@ -18,9 +18,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  bench:
+  bench-nightly:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       KUBECONFIG: /nonexistent
     steps:
@@ -33,7 +33,9 @@ jobs:
           cache-dependency-path: |
             go.sum
             test/bench/go.sum
-      - run: make bench KITVA_BENCH_NIGHTLY=1 KITVA_BENCH_TIMEOUT=110m
+      - run: make bench KITVA_BENCH_NIGHTLY=1 KITVA_BENCH_TIMEOUT=45m
+        env:
+          KITVA_BENCH_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

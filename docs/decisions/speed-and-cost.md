@@ -1,7 +1,7 @@
 # Kitva is no dearer and no slower than etcd in what is its own, and a benchmark on every pull request holds it
 
 Decided 2026-12-14.
-Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` runs it on every pull request and `nightly-bench.yml` runs a longer one every night.
+Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` runs it on every pull request and the job `bench-nightly` of `nightly-bench.yml` runs a longer one every night.
 
 ## Decision
 
@@ -10,7 +10,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   What the journal itself costs, its syncs on a directory and its requests to a bucket, is not this promise, and the `disk` workload only reports it.
 - **etcd's own `benchmark` sends the load** of every workload but `tenant`, whose work the harness sends itself through `clientv3`, since `benchmark` has no such load; `benchmark` is built from the module proxy at v3.7.4 beside `etcd` itself, by the `tool` lines of `test/bench/go.mod`, and Kitva is built from the tree.
   All three are built as the image builds Kitva, `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w'`.
-  Each server is a process of its own on 127.0.0.1, fresh for each round, with its data in a temporary directory, which `KITVA_BENCH_DIR` may name, and is stopped in order at the end of the round.
+  Each server is a process of its own on 127.0.0.1, fresh for each round, with its data in a temporary directory, and is stopped in order at the end of the round.
   A server that dies, or a load that fails by its exit or by one failed request in its report, fails the run with the server's log.
   etcd runs with `--quota-backend-bytes 8589934592`.
   The load is `put` with `--sequential-keys --key-space-size=<total> --val-size 1024`, and `range` of one key, linearizable.
@@ -34,7 +34,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   After the compaction of `tenant`, a read at the revision before it must answer `ErrCompacted`.
   After the gets, the key they read is read once through `clientv3` and must hold one value of the size the puts wrote, since `benchmark` does not look at what a get answers.
 - **Noise is handled by rounds.**
-  A workload runs in rounds, each round every server once, in an order that turns by one each round: three rounds on a pull request and five at night (`KITVA_BENCH_ROUNDS`).
+  A workload runs in rounds, each round every server once, in an order that turns by one each round: three rounds on a pull request and five at night.
   A bound compares the medians of the rounds, never one round.
   A bound that is broken is measured again, the same workload over as many rounds more, and is broken only if the median of all the rounds breaks it too.
   A bound that held at the first rounds is not judged again.
@@ -58,8 +58,10 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   `rest`, for `mem://`: no journal request but a get; no more gets than one every `-lock-renew` and two over; exactly one append for each of the 2,000 puts.
   The `disk` workload has no bound yet: the journal on a directory syncs the staged file and then the directory for each commit, and the bound comes when it pays fewer.
 - **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, then its bounds, or the first line of the error it ended with; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
-  When a workload ends, its table is printed to the test's log and appended to `$GITHUB_STEP_SUMMARY`, and `work/bench/report.md` and `rounds.json` are written again, so that a run that ends in a timeout keeps what it measured.
-  The commit is the pull request's head, which the workflow passes in `KITVA_BENCH_COMMIT`, since the runner checks out a merge of it, and `git rev-parse HEAD` otherwise.
+  When a workload ends, its table is printed to the test's log and appended to the job's step summary, and `work/bench/report.md` and `rounds.json` are written again, so that a run that ends in a timeout keeps what it measured.
+  The commit is the pull request's head, which the workflow passes, since the runner checks out a merge of it, and `git rev-parse HEAD` otherwise.
+- **`make bench` reads** `KITVA_BENCH`, `all` or workload names separated by commas; `KITVA_BENCH_NIGHTLY=1`, five rounds, ten minutes of rest and `crowd`; `KITVA_BENCH_ROUNDS`, the rounds of a workload that is measured, over three or five; `KITVA_BENCH_DIR`, where the servers' data lives, a temporary directory by default; `KITVA_BENCH_OUT`, where the report goes, `work/bench`; `KITVA_BENCH_COMMIT`, the commit the report names; and `KITVA_BENCH_TIMEOUT`, the timeout of `go test`, 15 minutes.
+  The test also appends to the file `GITHUB_STEP_SUMMARY` names, when the runner sets one.
 - **`kitva run -pprof`** serves `net/http/pprof` under `/debug/pprof/` on the `-admin` port, off by default as etcd's `--enable-pprof` is, so that a running Kitva can be profiled.
 
 ## Why
@@ -68,10 +70,10 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   The promise is "no dearer than etcd", and a bound against etcd cannot creep: a pull request that costs 3 % more passes against its base every time, and thirty of them double a figure.
   The cost is that a bound is as loose as the gap to etcd, which today is 1.1 to 2 times in CPU, less the quarter each bound leaves for another runner and for honest change; a bound is made tighter only by what the runner shows.
 - **How others do it.**
-  [bbolt](https://github.com/etcd-io/bbolt/blob/main/.github/workflows/benchmark-template.yaml) runs base and head on one runner, ten times each, and fails past 5 %.
-  [CockroachDB](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/config/pull-request-suite.yml) runs 15 times, retries three times before a regression counts, and has a threshold for each metric.
-  [etcd](https://github.com/kubernetes/test-infra/blob/master/config/jobs/etcd/etcd-benchmarks-periodic.yaml) charts its own benchmark daily and gates nothing.
-  What they share, and Kitva takes, is both sides on one machine in one job, several alternating runs, a threshold in the repository, and a second measurement before a failure.
+  [bbolt](https://github.com/etcd-io/bbolt/blob/main/.github/workflows/benchmark-template.yaml)'s workflow fails when the geometric mean of its benchmarks is more than 5 % off the base's, and its [script](https://github.com/etcd-io/bbolt/blob/main/scripts/compare_benchmarks.sh) runs all ten rounds of the pull request and then all ten of the base on one machine, and measures nothing again.
+  [CockroachDB](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/config/pull-request-suite.yml)'s config has 15 iterations and a threshold for each metric, and `retries: 3`, which [its loop](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/run.go) takes as three attempts in all, two more than the first, each running the new and the old binary alternately, and a further one only while a metric keeps the same change.
+  [etcd](https://github.com/kubernetes/test-infra/blob/master/config/jobs/etcd/etcd-benchmarks-periodic.yaml)'s job is a periodic that runs its `make bench-put` every 24 hours and tags the result for a performance dashboard.
+  Kitva takes from them both sides on one machine in one job, several rounds of each, a threshold in the repository, and from CockroachDB alternating rounds and a second measurement before a failure.
 
 ## Consequences
 
@@ -98,12 +100,14 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 - **`disk`** is where Kitva is behind: 1,258 puts a second from one client against etcd's 3,707, and 18,478 against 21,343 from 32, on Linux in a container.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
-- **A run of the job takes about 7 minutes in that container with the caches empty**: 50 s for the module's own tests, 27 s to build, 41 s for `software`, 19 s for `disk`, 2 minutes for `tenant` and 3 for `rest`.
-  A failing bound doubles the rounds of its workload.
+- **A run of the job takes about 5 minutes in that container with the caches empty**: 50 s for the module's own tests, 27 s to build, 41 s for `software`, 19 s for `disk`, 2 minutes for `tenant` and 1 for `rest`.
+  A failing bound doubles the rounds of its workload, `rest` excepted.
+- **A night's run takes 19 minutes on the runner**: 42 s to build, 142 s for `software`, 37 s for `disk`, 210 s for `tenant`, 601 s for `rest` in its one round and about 105 s for `crowd` in five.
+  Every workload but `rest` measured again would add 8 minutes, so the job `bench-nightly` is allowed 60 minutes and its test 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.
 
 ## Code
 
-- `test/bench` — the harness; `bounds.go` holds the bounds, `workloads.go` the workloads, `rounds.go` the rounds and the second measurement, `report.go` the report; `make bench` in the `Makefile`; the job `bench` in `.github/workflows/ci.yml` and `.github/workflows/nightly-bench.yml`.
+- `test/bench` — the harness; `bounds.go` holds the bounds, `workloads.go` the workloads, `rounds.go` the rounds and the second measurement, `report.go` the report; `make bench` in the `Makefile`; the job `bench` in `.github/workflows/ci.yml` and the job `bench-nightly` in `.github/workflows/nightly-bench.yml`.
 - `cmd/kitva/main.go` — `-pprof`, with `cmd/kitva/main_test.go`.
