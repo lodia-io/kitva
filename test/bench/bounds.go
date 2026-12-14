@@ -47,7 +47,7 @@ func etcd(figure string, factor float64) Ref {
 	return Ref{Server: "etcd", Figure: figure, Factor: factor}
 }
 
-func own(figure string) Ref { return Ref{Figure: figure, Factor: 1} }
+func own(figure string, factor float64) Ref { return Ref{Figure: figure, Factor: factor} }
 
 func constant(v float64) Ref { return Ref{Value: v} }
 
@@ -72,9 +72,11 @@ var Bounds = []Bound{
 	{"-memory: resident memory after the compaction at most 0.75 of etcd's", "tenant", "kitva-memory", "rss_compact_mib", AtMost, etcd("rss_compact_mib", 0.75)},
 	{"file://: resident memory after the writes at most 0.75 of etcd's", "tenant", "kitva-file", "rss_writes_mib", AtMost, etcd("rss_writes_mib", 0.75)},
 	{"file://: resident memory after the compaction at most 0.75 of etcd's", "tenant", "kitva-file", "rss_compact_mib", AtMost, etcd("rss_compact_mib", 0.75)},
+	{"-memory: resident memory after the compaction at most 2 of its own when empty", "tenant", "kitva-memory", "rss_compact_mib", AtMost, own("rss_empty_mib", 2)},
+	{"file://: resident memory after the compaction at most 2 of its own when empty", "tenant", "kitva-file", "rss_compact_mib", AtMost, own("rss_empty_mib", 2)},
 	{"at rest: no request but a get", "rest", "kitva-mem", "other_requests", AtMost, constant(0)},
-	{"at rest: no more gets than one every -lock-renew and two over", "rest", "kitva-mem", "gets", AtMost, own("gets_allowed")},
-	{"at rest: one append for each put before it", "rest", "kitva-mem", "appends", Equal, own("puts")},
+	{"at rest: no more gets than one every -lock-renew and two over", "rest", "kitva-mem", "gets", AtMost, own("gets_allowed", 1)},
+	{"at rest: one append for each put before it", "rest", "kitva-mem", "appends", Equal, own("puts", 1)},
 }
 
 type Verdict struct {

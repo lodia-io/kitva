@@ -41,7 +41,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A bound that held at the first rounds is not judged again.
   `rest` is a count and not a measurement: one request at rest is a fault, so its bounds hold in every round and are not measured again, and it runs one round, on a pull request and at night.
 - **The bounds** are data in `test/bench/bounds.go`, each a workload, a server, a figure, a comparison and what it is held to, and a function that tests reach with made-up numbers evaluates them.
-  A bound against etcd is held to a factor of etcd's median, and its printed name says the factor.
+  A bound against etcd is held to a factor of etcd's median, and its printed name says the factor; so does one against another figure of its own server, when the factor is not 1.
   A bound that names a server with no figure, or a figure with no factor, is an error, as a misspelt one is.
 
 | `software`, held to etcd's | `-memory` | `mem://` |
@@ -55,7 +55,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 1 client | at least 1.1 | at least 1.1 |
 | gets a second, 32 clients | at least 1.2 | at least 1.2 |
 
-  `tenant`: resident memory after the writes, and 10 s after the compaction, for `-memory` and for `file://`, each at most 0.75 of etcd's.
+  `tenant`: resident memory after the writes, and 10 s after the compaction, for `-memory` and for `file://`, each at most 0.75 of etcd's; and 10 s after the compaction at most 2 of the same server's when empty.
   `rest`, for `mem://`: no journal request but a get; no more gets than one every `-lock-renew` and two over; exactly one append for each of the 2,000 puts.
   The `disk` workload has no bound yet: the journal on a directory syncs the staged file and then the directory for each commit, and the bound comes when it pays fewer.
 - **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, then its bounds, or the first line of the error it ended with; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
@@ -70,6 +70,8 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 - **The other side is etcd, not the pull request's base.**
   The promise is "no dearer than etcd", and a bound against etcd cannot creep: a pull request that costs 3 % more passes against its base every time, and thirty of them double a figure.
   The cost is that a bound is as loose as the gap to etcd, which today is 1.1 to 2 times in CPU, less the quarter each bound leaves for another runner and for honest change; a bound is made tighter only by what the runner shows.
+- **Memory after a compaction is held to the server's own when empty as well**, since etcd's stays at 122 to 130 MiB there and a Kitva that gave nothing back, at 72 and 74 MiB, was far under 0.75 of it.
+  Memory is given back once a compaction has dropped 1 MiB ([watch and compaction](watch-and-compaction.md)), which brings the tenant to 1.6 to 1.8 times its own when empty; the bound stands at 2, about 9 % above the highest round.
 - **How others do it.**
   [bbolt](https://github.com/etcd-io/bbolt/blob/main/.github/workflows/benchmark-template.yaml)'s workflow fails when the geometric mean of its benchmarks is more than 5 % off the base's, and its [script](https://github.com/etcd-io/bbolt/blob/main/scripts/compare_benchmarks.sh) runs all ten rounds of the pull request and then all ten of the base on one machine, and measures nothing again.
   [CockroachDB](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/config/pull-request-suite.yml)'s config has 15 iterations and a threshold for each metric, and `retries: 3`, which [its loop](https://github.com/cockroachdb/cockroach/blob/master/pkg/cmd/microbench-ci/run.go) takes as three attempts in all, two more than the first, each running the new and the old binary alternately, and a further one only while a metric keeps the same change.
@@ -93,8 +95,9 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory there, in each of the four figures: 70 to 75 MiB against 123 to 126.
+- **`tenant`** ends with Kitva at 0.56 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 123 to 125.
   etcd's counts its database file where it is mapped, about 33 MiB.
+  10 s after the compaction, in a Linux container of four CPUs and in two runs of three rounds, `-memory` ends at 39 to 42 MiB and `file://` at 41 to 43, 0.32 to 0.34 of etcd's, which ends at 122 to 130, and 1.6 to 1.8 times their own when empty, at 22 to 27 MiB; before memory was given back they stayed at 72 and 74.
 - **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
@@ -102,6 +105,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A broken bound doubles the rounds of its workload, so the test of the job `bench` is allowed 25 minutes and that of `bench-nightly` 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.
+  Natively on macOS the two bounds to a server's own memory when empty fail, at 75 MiB for `-memory` and 79 for `file://` against 25 and 27 when empty, since the system does not take back the memory Go frees; they are proved in a Linux container.
 
 ## Code
 
