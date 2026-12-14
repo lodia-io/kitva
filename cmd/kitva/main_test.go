@@ -21,6 +21,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/pprof/profile"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
@@ -578,6 +579,29 @@ func TestRunWithMemoryServesAtOnceAndKeepsNoJournal(t *testing.T) {
 	r := start(t, "-memory")
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, r)
+}
+
+func TestPprofIsServedOnTheAdminPortOnlyWithTheFlag(t *testing.T) {
+	without := start(t, "-memory")
+	eventually(t, "a ready /readyz", without, func() bool { return without.ready() == http.StatusOK })
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/heap", "/debug/pprof/profile", "/debug/pprof/cmdline"} {
+		if got := without.status(path); got != http.StatusNotFound {
+			t.Errorf("%s answered %d without -pprof", path, got)
+		}
+	}
+
+	with := start(t, "-memory", "-pprof")
+	eventually(t, "a ready /readyz", with, func() bool { return with.ready() == http.StatusOK })
+	heap, err := profile.ParseData([]byte(with.body("/debug/pprof/heap")))
+	if err != nil {
+		t.Fatalf("the heap profile does not parse: %v", err)
+	}
+	if got := heap.SampleType; len(got) == 0 || got[len(got)-1].Type != "inuse_space" {
+		t.Errorf("the heap profile has the sample types %v, want it to end in inuse_space", got)
+	}
+	if index := with.body("/debug/pprof/"); !strings.Contains(index, "goroutine") {
+		t.Errorf("/debug/pprof/ lists no goroutine profile:\n%s", index)
+	}
 }
 
 func TestForkRefusesAJournalOtherThanTheSourcesAndNamesPass9(t *testing.T) {

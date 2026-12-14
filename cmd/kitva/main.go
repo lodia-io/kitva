@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"net/url"
 	"os"
 	"os/signal"
@@ -200,6 +201,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	listen := fs.String("listen", ":2379", "where the etcd API is served")
 	admin := fs.String("admin", ":9090", "where /metrics, /livez, /readyz, /alive and /checkpoint are served")
+	profiling := fs.Bool("pprof", false, "serve net/http/pprof under /debug/pprof/ on -admin")
 	advertise := fs.String("advertise", "", "the host:port at which other nodes reach this one's -admin: a node that waits for the lock asks the writer there whether it lives, and without it challenges the writer in the lock and takes over later")
 	memory := fs.Bool("memory", false, "keep nothing: no journal, no lock, and an empty state at every start")
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
@@ -261,6 +263,13 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	})
+	if *profiling {
+		mux.HandleFunc("/debug/pprof/", pprof.Index)
+		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	}
 	adminServer := &http.Server{Addr: *admin, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		if err := adminServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
