@@ -31,6 +31,7 @@ jobs:
       - run: |
           mkdir "$RUNNER_TEMP/journal"
           KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" make test
+      - run: python3 lab/kwok/report_test.py
 
   simulation:
     runs-on: ubuntu-24.04
