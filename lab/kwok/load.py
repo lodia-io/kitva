@@ -56,7 +56,7 @@ def deployment(i):
 def probe(port, pki, tag, n):
     ctx = ssl.create_default_context(cafile=f"{pki}/ca.crt")
     ctx.load_cert_chain(f"{pki}/admin.crt", f"{pki}/admin.key")
-    conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx)
+    conn = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=10)
     millis = []
     for i in range(n):
         body = json.dumps(
