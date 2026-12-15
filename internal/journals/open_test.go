@@ -263,9 +263,11 @@ func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *tes
 	opened.Close()
 	user := os.Geteuid()
 	if user != 0 {
-		_, err := Open(t.Context(), parsed(t, "file:///var"))
-		if says := fmt.Sprintf("/var/log/ belongs to the user 0, and this process runs as %d", user); err == nil || !strings.Contains(err.Error(), says) {
-			t.Errorf("a directory whose log is root's answered %v, not %q", err, says)
+		for _, url := range []string{"file:///var", "file:///var?prefix=log/"} {
+			_, err := Open(t.Context(), parsed(t, url))
+			if says := fmt.Sprintf("/var/log/ belongs to the user 0, and this process runs as %d", user); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%s, whose log or prefix is root's, answered %v, not %q", url, err, says)
+			}
 		}
 		return
 	}
@@ -274,7 +276,8 @@ func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *tes
 	if err := os.Chmod(filepath.Dir(anothers), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	err = errors.Join(os.MkdirAll(filepath.Join(anothers, "t1", "log"), 0o777), os.Mkdir(filepath.Join(anothers, ".tmp"), 0o777),
+	err = errors.Join(os.MkdirAll(filepath.Join(anothers, "t1", "log"), 0o777), os.MkdirAll(filepath.Join(anothers, "!t2", "log"), 0o777),
+		os.Mkdir(filepath.Join(anothers, "b1"), 0o777), os.Mkdir(filepath.Join(anothers, ".tmp"), 0o777),
 		os.WriteFile(filepath.Join(anothers, "t1", "lock"), []byte("lock"), 0o666), os.WriteFile(filepath.Join(anothers, ".tmp", "staged"), nil, 0o666))
 	err = errors.Join(err, filepath.WalkDir(anothers, func(name string, _ fs.DirEntry, err error) error {
 		return errors.Join(err, os.Chown(name, owner, owner), os.Chmod(name, 0o777))
@@ -299,12 +302,17 @@ func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *tes
 	if err := errors.Join(syscall.Setegid(another), syscall.Seteuid(another)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix=t1/"))
+	refused := map[string]error{}
+	for _, prefix := range []string{"t1/", "T2/", "b1/"} {
+		_, refused[prefix] = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix="+prefix))
+	}
 	if err := errors.Join(syscall.Seteuid(0), syscall.Setegid(0)); err != nil {
 		t.Fatal(err)
 	}
-	if says := fmt.Sprintf("t1/log/ belongs to the user %d, and this process runs as %d", owner, another); err == nil || !strings.Contains(err.Error(), says) {
-		t.Errorf("a directory whose log is another user's answered %v, not %q", err, says)
+	for prefix, dir := range map[string]string{"t1/": "t1/log", "T2/": "!t2/log", "b1/": "b1"} {
+		if says := fmt.Sprintf("%s/%s/ belongs to the user %d, and this process runs as %d", anothers, dir, owner, another); refused[prefix] == nil || !strings.Contains(refused[prefix].Error(), says) {
+			t.Errorf("the prefix %s of another user answered %v, not %q", prefix, refused[prefix], says)
+		}
 	}
 	if after := held(); after != before {
 		t.Errorf("the refused open left %s, where there was %s", after, before)

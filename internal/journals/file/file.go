@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -86,27 +85,39 @@ func New(root string) (*Journal, error) {
 	return &Journal{root: r, opened: opened, disk: rootDisk{r}, partMost: partMost, zerosMost: zerosMost, ready: map[string]bool{}, logs: map[string]*log{}}, nil
 }
 
-// CheckOwner answers the error that a file of the log of prefix would answer this process, where the log's directory
-// is there under root and this process is neither its owner nor root, so that such a process is refused before New
-// empties .tmp/ and before it takes a lock.
+// CheckOwner answers the error that a file of the log of prefix would answer this process, where the log's directory,
+// or else the prefix's own, is there under root and this process is neither its owner nor root, so that such a process
+// is refused before New empties .tmp/ and before it takes a lock. A branch's server begins files of its source's log
+// before its own log is there.
 func CheckOwner(root, prefix string) error {
 	name, err := encode(prefix + "log")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(root, name)
-	fi, err := os.Stat(dir)
-	if errors.Is(err, syscall.ENOENT) {
-		return nil
-	}
+	r, err := os.OpenRoot(root)
 	if err != nil {
-		return err
-	}
-	owner, user := int(fi.Sys().(*syscall.Stat_t).Uid), os.Geteuid()
-	if user == owner || user == 0 {
 		return nil
 	}
-	return notTheOwner(dir, owner, user)
+	defer r.Close()
+	dirs := []string{name}
+	if prefix != "" {
+		dirs = append(dirs, path.Dir(name))
+	}
+	for _, dir := range dirs {
+		fi, err := r.Stat(dir)
+		if errors.Is(err, syscall.ENOENT) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		owner, user := int(fi.Sys().(*syscall.Stat_t).Uid), os.Geteuid()
+		if user == owner || user == 0 {
+			return nil
+		}
+		return notTheOwner(root+"/"+dir, owner, user)
+	}
+	return nil
 }
 
 func (j *Journal) inPlace() error {
