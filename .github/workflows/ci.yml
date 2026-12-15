@@ -47,9 +47,10 @@ jobs:
       - run: make log-simulation
       - run: |
           go test -c -o "$RUNNER_TEMP/file.test" ./internal/journals/file
-          for test in TestOnTheRealDiskOnlyTheDirectorysOwnerOrRootBeginsAFile TestRootWithoutCAP_CHOWNBeginsNoFileOfAnotherUsersLog; do
-            sudo "$RUNNER_TEMP/file.test" -test.v -test.run "^$test\$" | tee "$RUNNER_TEMP/file.log"
-            grep -q "^--- PASS: $test " "$RUNNER_TEMP/file.log" || { echo "$test did not pass as root"; exit 1; }
+          go test -c -o "$RUNNER_TEMP/journals.test" ./internal/journals
+          for test in file:TestOnTheRealDiskOnlyTheDirectorysOwnerOrRootBeginsAFile file:TestRootWithoutCAP_CHOWNBeginsNoFileOfAnotherUsersLog journals:TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten; do
+            sudo KUBECONFIG=/nonexistent "$RUNNER_TEMP/${test%%:*}.test" -test.v -test.run "^${test#*:}\$" | tee "$RUNNER_TEMP/root.log"
+            grep -q "^--- PASS: ${test#*:} " "$RUNNER_TEMP/root.log" || { echo "${test#*:} did not pass as root"; exit 1; }
           done
 
   storage:
