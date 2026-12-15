@@ -96,12 +96,13 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.57 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 122 to 125.
+- **`tenant`** ends with Kitva at 0.58 to 0.62 of etcd's resident memory after the writes: 71 to 78 MiB against 121 to 125.
   etcd's counts its database file where it is mapped, about 33 MiB.
-  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 37 to 42 MiB and `file://` at 43 to 44, 0.29 to 0.35 of etcd's 123 to 128, and 1.6 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
+  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 41 to 42 MiB and `file://` at 41 to 45, 0.33 to 0.36 of etcd's 125 to 128, and 1.7 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
 - **`disk`** gives one client 1.26 to 1.32 of etcd's puts a second, and 32 clients 1.84 to 2.29, in four runs in a container of four CPUs on ext4.
   Before the entries of a log [shared a file](journals.md#the-log-on-a-directory) the same container gave 0.40 twice and 0.83 and 0.87, and GitHub's runner 0.58 and 0.63 and 1.09 and 1.05.
-  The bound has not met the runner's disk yet, so it stands two fifths below the lowest of the four.
+  On GitHub's runner a pull request's run and a night's give one client 1.21 and 1.13 of etcd's puts a second, and 32 clients 1.24 and 1.26, for 0.84 and 0.80 of etcd's CPU a put.
+  The bound stands at the promise, 0.75, a third below the lower of the two.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
 - **The job takes 5 to 6 minutes and a night's run under 20**, 10 of them the rest.
