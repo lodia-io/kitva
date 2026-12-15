@@ -168,6 +168,7 @@ func TestWhatAFileLostOrHasWrongIsDamageAndARecordCutShortIsNone(t *testing.T) {
 		{name: "the last record cut in its header, at the file's end", log: inOneFile, hurt: func(b []byte) []byte { return b[:entry7+10] }, isNone: 7},
 		{name: "the last record cut in its body", log: inOneFile, hurt: clearing(entry7+200, end), isNone: 7},
 		{name: "the last record cut in its body, at the file's end", log: inOneFile, hurt: func(b []byte) []byte { return b[:entry7+200] }, isNone: 7},
+		{name: "the last record cut before its body's last byte", log: inOneFile, hurt: clearing(entry7+headerSize+449, end), isNone: 7},
 		{name: "the last record cut in its body, which holds bytes with a header's sum", log: inOneFile, hurt: clearing(end+200, end+1088), isNone: 8,
 			then: appending(value(32) + withARightSumAt(end+headerSize+32) + value(970))},
 		{name: "the last record cut in its body, whose lost end has the sum of zeros", log: inOneFile, hurt: clearing(end+headerSize+100, end+headerSize+128), isNone: 8,

@@ -80,9 +80,11 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A process stopped while it holds a directory's `flock` blocks every replace and delete there, and on a log every append, every trim and a read of the last entry, until it resumes or dies.
   It holds a log's for the microseconds of an append and for the syncs of a new file.
   A process that waits for it ends at SIGKILL and not at SIGTERM alone.
-- One changed byte of a record's header, of a trim or of a log's last record stops every call on the log, where of any other entry it stops that entry's read.
+- One changed byte of a record's header, of a trim or of a log's last record stops every call on the log, where of any other entry it stops that entry's read; but a last record whose body is empty or ends in a zero byte, every trim among them, reads as never written where the disk shows a zero for its last byte.
   A header or a trim does so also where it is of no use any more, until its file is gone, and nothing mends it.
 - An entry whose bytes are made to be a header right for its place, or happen to be one, stops the log when its writer is killed in the middle of that write.
+- In a user namespace that maps the overflow user, `nobody`, and not a log's owner, as Docker's `userns-remap` does, root gives its file of the log to `nobody`, and a process of `nobody` passes for the owner and keeps its own.
+  On a tree that is open to all, either shuts the owner's server out of the log until someone gives the file back with `chown`.
 - What a process of root makes other than a log's files, an object or a directory, stays root's: after a `kitva fork` by root the server of another user fails every collection of the source's log until someone runs `chown` on the source's `pins/`.
 - A server that starts, `kitva fork` and a standby's poll begin a file of the log when they read its last entry, and a writer beside them then another.
   Beside a writer that writes little that is two files an entry, and a collection removes each of them with a sync of the directory.

@@ -31,7 +31,9 @@ type handle interface {
 	// datasync syncs what a file holds, and its size only where that changed.
 	datasync() error
 	// own leaves the file as it is where this process's user owns dir, gives it to dir's owner and group where the
-	// process is root, and refuses any other process.
+	// process is root, and refuses any other process. In a user namespace that does not map dir's owner or group, the
+	// overflow user or group stands in its place: root there gives the file to it, and a process of the overflow user
+	// passes for the owner, where the namespace maps it, and root's call fails only where the namespace maps neither.
 	own(dir handle) error
 	// lock waits for an exclusive flock, which the handle holds until it is closed.
 	lock() error
