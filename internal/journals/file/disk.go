@@ -2,6 +2,7 @@ package file
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"syscall"
@@ -29,8 +30,8 @@ type handle interface {
 	size() (int64, error)
 	// datasync syncs what a file holds, and its size only where that changed.
 	datasync() error
-	// own gives the file the group of dir, the rights to read and write where dir lets its group or others write, and, if
-	// this process may, the owner of dir.
+	// own leaves the file as it is where this process's user owns dir, gives it to dir's owner and group where the
+	// process is root, and refuses any other process.
 	own(dir handle) error
 	// lock waits for an exclusive flock, which the handle holds until it is closed.
 	lock() error
@@ -75,36 +76,20 @@ func (f osFile) size() (int64, error) {
 func (f osFile) datasync() error { return fileutil.Fdatasync(f.File) }
 
 func (f osFile) own(dir handle) error {
-	fi, err := dir.(osFile).Stat()
+	d := dir.(osFile)
+	fi, err := d.Stat()
 	if err != nil {
 		return err
 	}
-	owner := fi.Sys().(*syscall.Stat_t)
-	mode, groups, others := os.FileMode(0o600), fi.Mode()&0o020 != 0, fi.Mode()&0o002 != 0
-	if f.Chown(-1, int(owner.Gid)) != nil {
-		// The group that the file keeps is among the directory's others.
-		groups = others
-	}
-	if groups {
-		mode |= 0o060
-	}
-	if others {
-		mode |= 0o006
-	}
-	if mode != 0o600 {
-		if err := f.Chmod(mode); err != nil {
-			return err
-		}
-	}
-	if int(owner.Uid) == os.Geteuid() {
+	its, user := fi.Sys().(*syscall.Stat_t), os.Geteuid()
+	owner := int(its.Uid)
+	switch user {
+	case owner:
 		return nil
+	case 0:
+		return f.Chown(owner, int(its.Gid))
 	}
-	// Only root may give a file away, and a server that writes here by its group begins files too. A file that its mode
-	// shares with nobody would shut the owner out.
-	if err := f.Chown(int(owner.Uid), -1); mode == 0o600 || !errors.Is(err, syscall.EPERM) {
-		return err
-	}
-	return nil
+	return fmt.Errorf("%s/ belongs to the user %d, and this process runs as %d: run Kitva as %d, or after a change of user run chown -R %d on the journal's directory", d.Name(), owner, user, owner, user)
 }
 
 func (f osFile) lock() error {

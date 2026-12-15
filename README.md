@@ -101,6 +101,8 @@ Credentials and the region are read as the AWS SDK reads them, and `region` over
 An `endpoint` names a store that is not AWS and is reached by path style.
 A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or `unix://`, a parameter the scheme does not take, a repeated parameter, a fragment, user information, or a prefix that does not end in a slash, is longer than 100 bytes or has a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-` is refused; the prefix is a parameter, not a path, so that two tenants never share one by a mistake of spelling.
 The directory of a `file://` journal must exist, its filesystem must be local and have hard links (ext4, XFS, btrfs, APFS, tmpfs; not NFS, SMB or FUSE), and several processes may share it.
+Run Kitva there as the user that owns the directory; root may run a `kitva fork` there too, which gives each file of a log it begins to that user, and a process of any other user cannot begin one, so its server does not start.
+After a change of user, give the directory to the new one with `chown -R <user> <directory>`.
 There the lock, each checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 

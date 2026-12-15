@@ -177,9 +177,9 @@ A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and 
   A process that was stopped and wakes, or whose sync failed, then harms nobody.
 - **A file is whole before it has its name**: staged and synced in `.tmp/`, linked to its number and its directory synced, under the lock.
   It begins with the place where the file before it ends, and what is behind that place is nothing, for every reader and for good.
-  It is for whoever may write in the log's directory, whoever begins it: it takes the directory's group, the right to read and write where the directory lets its group or others write, and, where the process that begins it may give it away, the directory's owner.
-  Where that process may not, and the file would be open to nobody else, its call fails, for the owner's server would be shut out.
-  A `kitva fork` that root runs begins one, and so does a server that reaches a volume by its group, as under Kubernetes' `fsGroup`, and the next server, which may run as another user, must open it.
+  Only the user that owns the log's directory, or root, begins one, as PostgreSQL's server must be started by the user that owns its data directory ([`checkDataDir`](https://github.com/postgres/postgres/blob/master/src/backend/utils/init/miscinit.c)).
+  The owner's file stays its own, with the mode 0600, as every object; root gives its file to the directory's owner and group, and where it may not, as without `CAP_CHOWN` or in a user namespace that does not map the owner, its call fails; anyone else's call fails with an error that names both users.
+  So a `kitva fork` that root runs may begin one, which the owner's server then opens, and a server that runs as another user than the directory's owner does not start until the directory is given to that user.
 - **The last record that another journal wrote is in doubt**, since its sync may not have happened or have failed; those before it are certain, for a writer writes one only once the one before it is on the disk.
   Nothing is answered from a record in doubt: a call that needs it begins a new file with that record again, and so does anyone who writes behind it.
 - **An append** takes the lock, reads what is new, checks its index and writes, and syncs after it has let the lock go.

@@ -46,10 +46,11 @@ jobs:
       - run: make simulation
       - run: make log-simulation
       - run: |
-          test=TestTheRealDiskGivesAFileToWhoeverMayWriteInItsDirectory
           go test -c -o "$RUNNER_TEMP/file.test" ./internal/journals/file
-          sudo "$RUNNER_TEMP/file.test" -test.v -test.run "^$test\$" | tee "$RUNNER_TEMP/file.log"
-          grep -q "^--- PASS: $test " "$RUNNER_TEMP/file.log" || { echo "$test did not pass as root"; exit 1; }
+          for test in TestOnTheRealDiskOnlyTheDirectorysOwnerOrRootBeginsAFile TestRootWithoutCAP_CHOWNBeginsNoFileOfAnotherUsersLog; do
+            sudo "$RUNNER_TEMP/file.test" -test.v -test.run "^$test\$" | tee "$RUNNER_TEMP/file.log"
+            grep -q "^--- PASS: $test " "$RUNNER_TEMP/file.log" || { echo "$test did not pass as root"; exit 1; }
+          done
 
   storage:
     runs-on: ubuntu-24.04

@@ -2,6 +2,7 @@ package file
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -388,15 +389,18 @@ func (h *simHandle) size() (int64, error) {
 	return int64(len(h.file.cache)), nil
 }
 
-func (h *simHandle) own(handle) error {
-	if h.v.user == logsOwner {
+func (h *simHandle) own(dir handle) error {
+	switch h.v.user {
+	case logsOwner:
+		return nil
+	case rootUser:
+		if err := h.before("chown", 0, 0, false); err != nil {
+			return err
+		}
+		h.file.owner = logsOwner
 		return nil
 	}
-	if err := h.before("chown", 0, 0, false); err != nil {
-		return err
-	}
-	h.file.owner = logsOwner
-	return nil
+	return fmt.Errorf("%s/ belongs to the user %d, and this process runs as %d", dir.(*simHandle).name, logsOwner, h.v.user)
 }
 
 func (h *simHandle) datasync() error { return h.syncAs("datasync") }
