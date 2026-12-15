@@ -29,15 +29,9 @@ fi
 IMAGE=golang:$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' "$REPO/go.mod")
 
 TMP=
-STARTED=
+GOT=
 cleanup() {
   trap '' INT TERM HUP
-  local pid
-  if [ -z "$STARTED" ]; then
-    for pid in $(jobs -p); do
-      while kill -0 "$pid" 2> /dev/null; do sleep 0.05; done
-    done
-  fi
   if [ -s "$TMP/id" ]; then
     set -m
     docker rm -fv "$(cat "$TMP/id")" > /dev/null 2>&1 < /dev/null &
@@ -46,17 +40,17 @@ cleanup() {
   fi
   rm -rf "$TMP"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
+# A trap only notes the signal, and the script polls where it would wait: bash 3.2, macOS's, runs a trap from inside its
+# wait, and two signals at once crashed it there, hung it or left the container.
+trap 'GOT=${GOT:-130}' INT
+trap 'GOT=${GOT:-143}' TERM
+trap 'GOT=${GOT:-129}' HUP
 TMP=$(mktemp -d) || exit 1
-mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || exit 1
+mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || { cleanup; exit 1; }
 
 # The client runs in a process group of its own, as the cleanup's does, so that a signal to ours does not cut it between
-# Docker's creating the container and its writing the id, and the cleanup waits for it, whenever the signal came, before it
+# Docker's creating the container and its writing the id, and the script waits for it, whatever signal came, before it
 # removes what it made.
-# It polls, since bash 3.2's wait returns at once after a SIGINT.
 set -m
 docker create --cidfile "$TMP/id" --init --name "$CONTAINER" --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" \
   -v "$REPO:/src:ro" -v "$WORK:/work" -e WORK=/work -e STEPS -e QUIET \
@@ -65,7 +59,15 @@ docker create --cidfile "$TMP/id" --init --name "$CONTAINER" --cpus "$CPUS" --me
     [ ! -f "/work/runs/$1/result.tsv" ] || python3 -I /src/lab/kwok/report.py "/work/runs/$1"
     exit "$code"' bash "$@" > /dev/null < /dev/null &
 set +m
-wait $! || exit $?
-STARTED=1
-docker start -a "$(cat "$TMP/id")" &
-wait $!
+pid=$!
+while kill -0 $pid 2> /dev/null; do sleep 0.05; done
+wait $pid
+code=$?
+if [ -z "$GOT" ] && [ $code -eq 0 ]; then
+  docker start -a "$(cat "$TMP/id")" &
+  pid=$!
+  while [ -z "$GOT" ] && kill -0 $pid 2> /dev/null; do sleep 0.2; done
+  [ -n "$GOT" ] || { wait $pid; code=$?; }
+fi
+cleanup
+exit "${GOT:-$code}"
