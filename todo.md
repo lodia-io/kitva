@@ -69,19 +69,31 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## The directory journal
 
 - It never removes a directory.
-  Each start's probe leaves four empty ones under `<prefix>probe/<id>/`, and a deleted tenant's tree stays as empty directories.
+  Each start's probe leaves four under `<prefix>probe/<id>/`, and a deleted tenant's tree stays as directories.
+  The last file of a log stays too, the probe's among them, which is about 8 KiB a start.
 - A root renamed away under a running process goes on answering from its own tree, creates, appends and a replace under a held tag among them, while a journal opened at the path answers from another.
   Only an answer from an absence checks the root, and closing this needs a `stat` before every answer.
 - A file that an outsider replaces with an empty directory between a delete's `Lstat` and its `Remove` is removed, since `os.Root.Remove` falls back to `rmdir`.
 - A directory removed from outside under a running journal makes the creates into it not known until the journal is opened again, and one made again by a deeper first use leaves its entry in its parent unsynced.
-- A disk that hangs holds the calls made to it, whose contexts the journal does not look at, and the holder sends one more read of its lock every `-lock-renew`.
+- A disk that hangs holds the calls made to it, for the journal looks at a context only until a call has its turn on the log, and the holder sends one more read of its lock every `-lock-renew`.
   Each holds a thread, 1,800 an hour at the defaults, and Go ends a process at 10,000 of them: after some five and a half hours on a mount that hangs.
-- A process stopped while it holds a directory's `flock` blocks every replace, delete and trim there until it resumes or dies.
-- No test names a filesystem, and none loses power: ext4, XFS, btrfs, APFS and the durability of a write through a power loss are not tested.
+- A process stopped while it holds a directory's `flock` blocks every replace and delete there, and on a log every append, every trim and a read of the last entry, until it resumes or dies.
+  It holds a log's for the microseconds of an append and for the syncs of a new file.
+  A process that waits for it ends at SIGKILL and not at SIGTERM alone.
+- One changed byte of a record's header, of a trim or of a log's last record stops every call on the log, where of any other entry it stops that entry's read; but a last record whose body is empty or ends in a zero byte, every trim among them, or whose last byte is the only one set in its sector, reads as never written where the disk shows a zero for that byte.
+  A header or a trim does so also where it is of no use any more, until its file is gone, and nothing mends it.
+- An entry whose bytes are made to be a header right for its place, or happen to be one, stops the log when its writer is killed in the middle of that write.
+- In a user namespace that maps the overflow user, `nobody`, and not a log's owner, as Docker's `userns-remap` does, root gives its file of the log to `nobody`, and a process of `nobody` passes for the owner and keeps its own.
+  On a tree that is open to all, either shuts the owner's server out of the log until someone gives the file back with `chown`.
+- What a process of root makes other than a log's files, an object or a directory, stays root's: after a `kitva fork` by root the server of another user fails every collection of the source's log until someone runs `chown` on the source's `pins/`.
+- A server that starts, `kitva fork` and a standby's poll begin a file of the log when they read its last entry, and a writer beside them then another.
+  Beside a writer that writes little that is two files an entry, and a collection removes each of them with a sync of the directory.
+- On a full disk a trim needs room for a new file after any write that failed there, and so does a read of the last entry by a process that did not write it, such as a start.
+- No test names a filesystem, and none loses the power of a real one: the log's losses of power are simulated, and were tried by hand on ext4 and XFS alone; an object's are not tested.
 - `kitva fork` on this journal can make its pin and the branch's `root` durable over a checkpoint of the source that a power loss then loses, on a filesystem that does not order directory syncs.
   The branch then never starts and its pin holds the source's log; suspected, not shown, and btrfs and APFS are the ones not shown to order them.
 - A failed directory sync fails only the later calls of the same journal value: a call in flight beside it, and other processes on the directory, do not learn of it.
-  The test of it makes the directory unopenable by its mode and does not make `fsync` fail, and a first use of a directory that syncs no parent has no test.
+  For an object the test of it makes the directory unopenable by its mode and does not make `fsync` fail.
 
 ## Providers and the kit
 

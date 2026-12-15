@@ -1,6 +1,6 @@
 # A journal is objects and logs behind eight calls and twelve rules, named by a URL, and checked by a kit and a probe
 
-Decided 2026-12-08.
+Decided 2026-12-08, changed 2026-12-14.
 Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, the journals built in and the request counts, `journal/remote` with `proto/kitva/journal/v1/journal.proto` the provider's wire, `journal/journaltest` the kit, and `internal/ledger/probe.go` the probe.
 
 ## Decision
@@ -14,7 +14,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A key is segments joined by slashes, each one or more of the ASCII letters, the digits, `.`, `_` and `-`, none starting with a dot: Kitva sends no other name, each is a name of its own, in the case of a letter too, and no byte of one is a pattern.
   A segment is at most 100 bytes and a name at most 300, `journal.MaxSegment` and `journal.MaxName`.
   The directory journal writes an upper-case letter in two bytes and a filesystem holds a segment of 255, S3 holds a key of 1,024, and Kitva's longest name is a pin, 104 bytes past a prefix of 100; a length that is stated and tested is what CSI does for a volume's name, 128 bytes in [its specification](https://github.com/container-storage-interface/spec/blob/master/spec.md#size-limits) and a volume of that length in csi-sanity.
-- **The log is apart from the objects**, so that a journal lays entries out for its store: S3 and the directory keep an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own.
+- **The log is apart from the objects**, so that a journal lays entries out for its store: S3 keeps an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own, and the directory as a record in a file of many.
   Kitva names no object under `<log>log/` for any log it writes.
 - **A call has three outcomes.**
   Done: it returned nil and has taken effect.
@@ -121,16 +121,16 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A bucket that is no directory bucket has no session and is asked for none.
   A body in the DynamoDB journal's bucket that no item names is deleted even when its call is cancelled, with 2 s for each try.
   `remote.Dial` gives a provider's `Info` 30 s.
-- **The directory journal** (`internal/journals/file`) keeps an object as the file at its key below a root that must exist, and an entry as the file `<log>log/<20 digits>`.
+- **The directory journal** (`internal/journals/file`) keeps an object as the file at its key below a root that must exist, and a log in files of its own, [below](#the-log-on-a-directory).
   It needs a local filesystem with hard links: ext4, XFS, btrfs, APFS, and tmpfs for tests; not NFS, SMB or FUSE.
   Several processes may share it, a standby, `kitva fork` and the lab's sites among them.
-  `Create` links a file synced in `<root>/.tmp/` to the key and syncs the directory, and ignores `ENOENT` when it removes its staging name afterwards; `Replace`, `Delete` and `Trim` run under an exclusive `flock` on the key's own directory, never on a file in the root, since `file:///data?prefix=t1/` and `file:///data/t1` reach the same files by two roots and only the directory is the same for both.
+  `Create` links a file synced in `<root>/.tmp/` to the key and syncs the directory, and ignores `ENOENT` when it removes its staging name afterwards; `Replace`, `Delete` and whatever writes to a log run under an exclusive `flock` on the key's or the log's own directory, never on a file in the root, since `file:///data?prefix=t1/` and `file:///data/t1` reach the same files by two roots and only the directory is the same for both.
   The tag is the SHA-256 of the content.
   The first time a process uses a directory it syncs each parent up to the root, whoever made it.
   Names are case-encoded as the module proxy protocol does ([case-encoded](https://go.dev/ref/mod#goproxy-protocol)), an upper-case letter written as `!` and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a `!`, a byte at or above 0x80, a NUL, an empty segment or a segment that starts with a dot is refused.
   `.tmp/` is emptied at open, which may take another process's staging file: its `link` or `rename` then fails, which is not known, and its next try stages a new one.
   A failed `fsync` of a directory fails every later call of that journal value until it is opened again, since the kernel may have dropped entries it still shows.
-  Its failure domain, which rule 10 asks a journal to state: a write that was answered survives the crash of any process and, as far as the filesystem's sync holds, a power loss; a write that another call has seen before the sync of its directory survives a crash of a process and may be lost to a power loss.
+  Its failure domain, which rule 10 asks a journal to state: a write that was answered, and an entry or a trim that any call has seen, survives the crash of any process and, as far as the filesystem's sync holds, a power loss; an object's write that another call has seen before the sync of its directory survives a crash of a process and may be lost to a power loss.
   A key that names a directory names no object: its delete succeeds and leaves the directory, and nothing removes one.
   Before it answers from an absence it checks that the root is still the directory it opened, and answers not known when it is not.
 - **The kit** (`journal/journaltest`) checks any journal against the rules a client can see.
@@ -166,6 +166,41 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A call whose answer is not known is sent again, four sends at most, and a refusal where success was due is settled by reading, since it may be the probe's own write whose answer was lost.
   Only an answer that no late write of the probe's own can explain breaks a rule and returns `ledger.ErrBrokenRule`: a write accepted that had to be refused, an empty tag, a tag unchanged by other bytes, a listing that misses a name, a read that returns bytes the probe never wrote, an entry at an index it never appended, and a refusal or not found from a call that cannot answer it.
   Any other failure ends the try without a verdict, and the next try runs under a new id.
+
+## The log on a directory
+
+The files of a log are `<log>log/<20 digits>.log`, numbered from 1 and read in order; each holds records one behind another, an entry or a trim (`internal/journals/file/log.go`, the bytes in `record.go`).
+A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and two on btrfs; an entry in a file of its own took four.
+
+- **A file has one writer, the journal that began it, and nothing written is changed.**
+  Whoever else has something to write begins the next file, and so does a writer after a write or a sync that failed.
+  A process that was stopped and wakes, or whose sync failed, then harms nobody.
+- **A file is whole before it has its name**: staged and synced in `.tmp/`, linked to its number and its directory synced, under the lock.
+  It begins with the place where the file before it ends, and what is behind that place is nothing, for every reader and for good.
+  Only the user that owns the log's directory, or root, begins one, as PostgreSQL's server must be started by the user that owns its data directory ([`checkDataDir`](https://github.com/postgres/postgres/blob/master/src/backend/utils/init/miscinit.c)).
+  The owner's file stays its own, with the mode 0600, as every object; root gives its file to the directory's owner and group, and where it may not, as without `CAP_CHOWN`, its call fails; anyone else's call fails with an error that names both users.
+  A user namespace that does not map the owner shows the overflow user, `nobody`, as the directory's owner: where it maps `nobody`, as Docker's `userns-remap` does, root there gives its file to `nobody` and a process of `nobody` passes for the owner ([todo.md](../../todo.md)); root's call fails only where the namespace maps neither the owner nor `nobody`, or neither the directory's group nor the overflow group.
+  Where the log's directory is there, or else the prefix's own, as on a branch's first start, which begins files of its source's log, anyone else is refused so already at the journal's open, before it empties `.tmp/` or takes the lock, as PostgreSQL's server is refused at its start, before it writes anything: the owner's server, run again as the error says, finds its lock as it was.
+  So a `kitva fork` that root runs may begin one, which the owner's server then opens, and a server that runs as another user than the directory's owner does not start until the directory is given to that user.
+- **The last record that another journal wrote is in doubt**, since its sync may not have happened or have failed; those before it are certain, for a writer writes one only once the one before it is on the disk.
+  Nothing is answered from a record in doubt: a call that needs it begins a new file with that record again, and so does anyone who writes behind it.
+- **An append** takes the lock, reads what is new, checks its index and writes, and syncs after it has let the lock go.
+  The calls of one process on one log take turns, each until its sync has answered, and a call whose context ends before its turn does nothing.
+  An append that uses up the zeros ahead of the records writes the next ones behind its own, up to 1 MiB, since a sync that changes a file's size takes two flushes; a file is left at 16 MiB.
+- **A read takes no lock**, but to settle a record in doubt, to judge what is not whole, or where the directory holds no file yet.
+  It looks for the next file first and then whether the last one still has its name, which a file loses only after a later one is there.
+- **A trim is a record**, and then the files it has gone past are removed, the oldest first and each removal durable before the next, so that no trim is lost while its entry is kept.
+  What still lives in them is first written again to a new file; the last file stays, so that no number is used twice.
+- **Damage is told from a write that died.**
+  A record carries sums of its header, with the place where it stands, and of its body, and the count of its own sectors of zeros; what a kill or a loss of power left of the last write is nothing.
+  Any other wrong byte of an entry fails the read of that entry, and of a header, a trim or the last record every call on the log, with an error that names the file and the byte.
+- **On a full disk** a write that failed is cut back, since ext4 leaves it all the room there was, and the lock could not be renewed.
+  A trim after it needs room for a new file, and so does a read of the last entry by a process that did not write it.
+- **What it cannot tell**: files removed by hand at either end read as trimmed or never written, and so do the last records where a disk has lost them after their sync and shows zeros, and the last one where it shows zeros for a sector of it that held more, or for its last byte behind a body that is empty or ends in a zero byte, as every trim's does.
+  Where whole records are left behind a lost one, that is damage, but a process that had read the log before sees it only once it takes the lock, and until then reads the lost one and those behind it as never written.
+  A disk that answers a flush it did not make, or tears a sector of 512 bytes, is not covered.
+
+Its tests are in the package: a disk in memory, with a page cache and names that a loss of power takes (`simdisk_test.go`), a crash at every system call (`crash_test.go`), a history for what the simulation seldom or never reaches (`log_test.go`), and processes that are stopped and killed on a real directory (`processes_test.go`).
 
 ## Why
 

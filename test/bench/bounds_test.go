@@ -210,6 +210,7 @@ func TestTheBoundsAreTheseAndNoOthersAtTheseFactors(t *testing.T) {
 		{"software", kitvaMem, "put32_rps", AtLeast, "etcd", "put32_rps", 1, 0},
 		{"software", kitvaMem, "get1_rps", AtLeast, "etcd", "get1_rps", 1.1, 0},
 		{"software", kitvaMem, "get32_rps", AtLeast, "etcd", "get32_rps", 1.2, 0},
+		{"disk", kitvaFile, "put1_rps", AtLeast, "etcd", "put1_rps", 0.75, 0},
 		{"tenant", kitvaMemory, "rss_writes_mib", AtMost, "etcd", "rss_writes_mib", 0.75, 0},
 		{"tenant", kitvaMemory, "rss_compact_mib", AtMost, "etcd", "rss_compact_mib", 0.75, 0},
 		{"tenant", kitvaFile, "rss_writes_mib", AtMost, "etcd", "rss_writes_mib", 0.75, 0},

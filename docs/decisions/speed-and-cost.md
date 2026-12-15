@@ -7,7 +7,8 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
 - **The promise** is that Kitva costs no more and answers no slower than etcd in what is its own, the code above the journal.
   With no journal or a journal in memory it uses no more CPU for a put or a get, and serves no fewer puts and gets a second, than etcd with its fsync off; for a tenant's work it keeps no more resident memory, with no journal or on a directory, than etcd with its fsync; at rest it asks the journal for nothing but its lock.
-  What the journal itself costs, its syncs on a directory and its requests to a bucket, is not this promise, and the `disk` workload only reports it.
+  What the journal itself costs, its syncs on a directory and its requests to a bucket, is not this promise.
+  A directory has a bound of its own, since there a put waits for the disk as etcd's does: one client on `file://` gets at least 0.75 of the puts a second that etcd gives it on the same disk.
 - **etcd's own `benchmark` sends the load** of every workload but `tenant`, whose work the harness sends itself through `clientv3`, since `benchmark` has no such load; `benchmark` is built from the module proxy at v3.7.4 beside `etcd` itself, by the `tool` lines of `test/bench/go.mod`, and Kitva is built from the tree.
   All three are built as the image builds Kitva, `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w'`.
   Each server is a process of its own on 127.0.0.1, fresh for each round, with its data in a temporary directory, and is stopped in order at the end of the round.
@@ -57,7 +58,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
   `tenant`: resident memory after the writes, and 10 s after the compaction, for `-memory` and for `file://`, each at most 0.75 of etcd's; and 10 s after the compaction at most 2 of the same server's when empty.
   `rest`, for `mem://`: no journal request but a get; no more gets than one every `-lock-renew` and two over; exactly one append for each of the 2,000 puts.
-  The `disk` workload has no bound yet: the journal on a directory syncs the staged file and then the directory for each commit, and the bound comes when it pays fewer.
+  `disk`, for `file://`: puts a second from 1 client at least 0.75 of etcd's; from 32 clients they are only reported.
 - **A report** is a Markdown table for each workload, the median and the lowest and highest round of each figure, etcd's beside it and the ratio, then its bounds, or the first line of the error it ended with; every round's raw figures, with the machine's core count, its operating system and the commit, are `work/bench/rounds.json`.
   When a workload ends, its table is printed to the test's log and appended to the job's step summary, and `work/bench/report.md` and `rounds.json` are written again, so that a run that ends in a timeout keeps what it measured.
   The commit is the pull request's head, which the workflow passes, since the runner checks out a merge of it, and `git rev-parse HEAD` otherwise.
@@ -95,10 +96,13 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.57 to 0.61 of etcd's resident memory after the writes: 70 to 75 MiB against 122 to 125.
+- **`tenant`** ends with Kitva at 0.58 to 0.62 of etcd's resident memory after the writes: 71 to 78 MiB against 121 to 125.
   etcd's counts its database file where it is mapped, about 33 MiB.
-  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 37 to 42 MiB and `file://` at 43 to 44, 0.29 to 0.35 of etcd's 123 to 128, and 1.6 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
-- **`disk`** is where Kitva is behind with one client, at 0.58 and 0.63 of etcd's puts a second; with 32 it has 1.09 and 1.05 of them.
+  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 41 to 42 MiB and `file://` at 41 to 45, 0.33 to 0.36 of etcd's 125 to 128, and 1.7 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
+- **`disk`** gives one client 1.26 to 1.32 of etcd's puts a second, and 32 clients 1.84 to 2.29, in four runs in a container of four CPUs on ext4.
+  Before the entries of a log [shared a file](journals.md#the-log-on-a-directory) the same container gave 0.40 twice and 0.83 and 0.87, and GitHub's runner 0.58 and 0.63 and 1.09 and 1.05.
+  On GitHub's runner a pull request's run and a night's give one client 1.21 and 1.13 of etcd's puts a second, and 32 clients 1.24 and 1.26, for 0.84 and 0.80 of etcd's CPU a put.
+  The bound stands at the promise, 0.75, a third below the lower of the two.
 - **`rest`** counts 2,000 appends for the 2,000 puts, 30 gets in 60 s where 32 are allowed, and no other request.
   A Kitva with a journal appends three more at its start, which the probe of the journal's contract and the first record of a term make, so the appends are counted from the end of the start to the last put.
 - **The job takes 5 to 6 minutes and a night's run under 20**, 10 of them the rest.

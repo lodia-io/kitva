@@ -3,14 +3,17 @@ package journals
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"go.kitva.io/kitva/internal/journals/dynamodb"
+	"go.kitva.io/kitva/internal/journals/file"
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/journals/s3"
 	"go.kitva.io/kitva/journal"
@@ -246,6 +249,139 @@ func TestADirectoryIsOpenedAndClosed(t *testing.T) {
 func TestADirectoryThatDoesNotExistIsNotOpened(t *testing.T) {
 	if _, err := Open(t.Context(), parsed(t, "file://"+filepath.Join(t.TempDir(), "none"))); err == nil {
 		t.Fatal("Open of a directory that does not exist answered nil")
+	}
+}
+
+func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	mine := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(mine, "t1", "log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Open(t.Context(), parsed(t, "file://"+mine+"?prefix=t1/"))
+	if err != nil {
+		t.Fatalf("a directory whose log is this process's answered %v", err)
+	}
+	opened.Close()
+	user := os.Geteuid()
+	if user != 0 {
+		for _, url := range []string{"file:///var", "file:///var?prefix=log/"} {
+			_, err := Open(t.Context(), parsed(t, url))
+			if says := fmt.Sprintf("/var/log/ belongs to the user 0, and this process runs as %d", user); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%s, whose log or prefix is root's, answered %v, not %q", url, err, says)
+			}
+		}
+		return
+	}
+	const owner, another = 1000, 1001
+	anothers := t.TempDir()
+	if err := os.Chmod(filepath.Dir(anothers), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(os.MkdirAll(filepath.Join(anothers, "t1", "log"), 0o777), os.MkdirAll(filepath.Join(anothers, "!t2", "log"), 0o777),
+		os.Mkdir(filepath.Join(anothers, "b1"), 0o777), os.Mkdir(filepath.Join(anothers, ".tmp"), 0o777),
+		os.WriteFile(filepath.Join(anothers, "t1", "lock"), []byte("lock"), 0o666), os.WriteFile(filepath.Join(anothers, ".tmp", "staged"), nil, 0o666))
+	err = errors.Join(err, filepath.WalkDir(anothers, func(name string, _ fs.DirEntry, err error) error {
+		return errors.Join(err, os.Chown(name, owner, owner), os.Chmod(name, 0o777))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func() string {
+		t.Helper()
+		lock, err := os.Stat(filepath.Join(anothers, "t1", "lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged, err := os.ReadDir(filepath.Join(anothers, ".tmp"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		its := lock.Sys().(*syscall.Stat_t)
+		return fmt.Sprintf("t1/lock %d:%d %v, .tmp/ %v", its.Uid, its.Gid, lock.Mode(), staged)
+	}
+	before := held()
+	if err := errors.Join(syscall.Setegid(another), syscall.Seteuid(another)); err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]error{}
+	for _, prefix := range []string{"t1/", "T2/", "b1/"} {
+		_, refused[prefix] = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix="+prefix))
+	}
+	if err := errors.Join(syscall.Seteuid(0), syscall.Setegid(0)); err != nil {
+		t.Fatal(err)
+	}
+	for prefix, dir := range map[string]string{"t1/": "t1/log", "T2/": "!t2/log", "b1/": "b1"} {
+		if says := fmt.Sprintf("%s/%s/ belongs to the user %d, and this process runs as %d", anothers, dir, owner, another); refused[prefix] == nil || !strings.Contains(refused[prefix].Error(), says) {
+			t.Errorf("the prefix %s of another user answered %v, not %q", prefix, refused[prefix], says)
+		}
+	}
+	if after := held(); after != before {
+		t.Errorf("the refused open left %s, where there was %s", after, before)
+	}
+	opened, err = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix=t1/"))
+	if err != nil {
+		t.Fatalf("root's open of a directory whose log is another user's answered %v", err)
+	}
+	opened.Close()
+}
+
+func TestTheOpenLooksAtThePrefixsLastDirectoryThroughTheJournalsRootAndRefusesWhatItCannotSee(t *testing.T) {
+	if err := file.CheckOwner("/", ""); err != nil {
+		t.Errorf("the empty prefix on root's /, whose log is not there, answered %v", err)
+	}
+	if err := file.CheckOwner("/", "var/kitva-none/"); err != nil {
+		t.Errorf("a prefix whose own directory is not there, under root's /var, answered %v", err)
+	}
+	if os.Geteuid() != 0 {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = errors.Join(os.MkdirAll(filepath.Join(base, "x", "sub"), 0o700), os.MkdirAll(filepath.Join(base, "x", "real", "log"), 0o700), os.MkdirAll(filepath.Join(base, "a"), 0o700),
+			os.Symlink(filepath.Join(base, "x", "sub"), filepath.Join(base, "a", "link")), os.Symlink("/var", filepath.Join(base, "a", "real")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.CheckOwner(base+"/a/link/../real", ""); err != nil {
+			t.Errorf("the owner of the log that the journal at a/link/../real opens answered %v", err)
+		}
+		return
+	}
+	const owner, another = 1000, 1001
+	base := t.TempDir()
+	if err := os.Chmod(filepath.Dir(base), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	for dir, uid := range map[string]int{"e": owner, "j": owner, "j/x": owner, "j/x/y": another, "j/z": owner, "j/z/log": another, "q": owner, "q/k": owner} {
+		name := filepath.Join(base, dir)
+		err = errors.Join(err, os.MkdirAll(name, 0o777), os.Chown(name, uid, uid), os.Chmod(name, 0o777))
+	}
+	if err == nil {
+		err = os.Chmod(filepath.Join(base, "q", "k"), 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(syscall.Setegid(another), syscall.Seteuid(another)); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]error{
+		"the empty prefix on a root of another user, without a log": file.CheckOwner(base+"/e", ""),
+		"x/y/, its own, under x/ of another user":                   file.CheckOwner(base+"/j", "x/y/"),
+		"z/ of another user, whose log is its own":                  file.CheckOwner(base+"/j", "z/"),
+	}
+	unseen := file.CheckOwner(base+"/q", "k/")
+	if err := errors.Join(syscall.Seteuid(0), syscall.Setegid(0)); err != nil {
+		t.Fatal(err)
+	}
+	if unseen == nil {
+		t.Errorf("k/ of another user, of 0700, whose log it cannot see, answered nil")
+	}
+	for row, err := range answers {
+		if err != nil {
+			t.Errorf("%s answered %v", row, err)
+		}
 	}
 }
 

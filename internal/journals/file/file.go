@@ -1,13 +1,13 @@
 // Package file is a journal in a directory on this machine, which several processes may share: an object is the file
-// at its key below the root, and a log's entry the file <log>log/<index, 20 digits>. It needs a local filesystem
-// with hard links, such as ext4, XFS, btrfs or APFS; tmpfs for tests only, since it keeps nothing through a restart;
-// not NFS, SMB or FUSE.
+// at its key below the root, and a log the files <log>log/<20 digits>.log, which hold its records one behind another. It
+// needs a local filesystem with hard links, such as ext4, XFS, btrfs or APFS; tmpfs for tests only, since it keeps
+// nothing through a restart; not NFS, SMB or FUSE.
 //
-// Its failure domain: a write that was answered survives the crash of any process and, as far as the filesystem's
-// sync of a file and of a directory holds and the root's own entry is durable, a crash of the kernel and a power
-// loss. Reads do not sync, and a write is seen from its link, rename or removal on, before the sync of its directory:
-// one that another call has seen and its writer has not yet answered survives the crash of a process and may be lost
-// to a crash of the kernel or a power loss.
+// Its failure domain: a write that was answered, and an entry or a trim that another call has seen, survives the crash
+// of any process and, as far as the filesystem's sync of a file and of a directory holds and the root's own entry is
+// durable, a crash of the kernel and a power loss. Reads of objects do not sync, and an object's write is seen from its
+// link, rename or removal on, before the sync of its directory: one that another call has seen and its writer has not
+// yet answered survives the crash of a process and may be lost to a crash of the kernel or a power loss.
 package file
 
 import (
@@ -31,7 +31,7 @@ import (
 const staging = ".tmp"
 
 // Journal creates an object by a hard link from a synced file in <root>/.tmp/, and replaces one by a compare and a
-// rename under an exclusive flock on its directory; delete and trim take the same lock. An object's tag is the
+// rename under an exclusive flock on its directory; a delete takes the same lock. An object's tag is the
 // SHA-256 of its content. Names are case-encoded as Go's module cache writes module paths, an upper-case letter as
 // '!' and its lower-case one, so that a filesystem that folds case keeps two keys apart; a key with a '!', a byte at
 // or above 0x80, a NUL, an empty segment or one that starts with a dot is refused.
@@ -42,11 +42,15 @@ const staging = ".tmp"
 type Journal struct {
 	root   *os.Root
 	opened os.FileInfo
+	disk   disk
+	// partMost and zerosMost are the constants, but in tests.
+	partMost, zerosMost int64
 
 	mu sync.Mutex
 	// ready holds the directories this journal has made sure of, with each of their parents up to the root synced.
 	// No call removes a directory, so an entry stays true while no one else removes one.
 	ready  map[string]bool
+	logs   map[string]*log
 	broken error
 }
 
@@ -78,7 +82,42 @@ func New(root string) (*Journal, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Journal{root: r, opened: opened, ready: map[string]bool{}}, nil
+	return &Journal{root: r, opened: opened, disk: rootDisk{r}, partMost: partMost, zerosMost: zerosMost, ready: map[string]bool{}, logs: map[string]*log{}}, nil
+}
+
+// CheckOwner answers the error that a file of the log of prefix would answer this process, where the log's directory,
+// or else the prefix's own, is there under root and this process is neither its owner nor root, so that such a process
+// is refused before New empties .tmp/ and before it takes a lock. A branch's server begins files of its source's log
+// before its own log is there.
+func CheckOwner(root, prefix string) error {
+	name, err := encode(prefix + "log")
+	if err != nil {
+		return err
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil
+	}
+	defer r.Close()
+	dirs := []string{name}
+	if prefix != "" {
+		dirs = append(dirs, path.Dir(name))
+	}
+	for _, dir := range dirs {
+		fi, err := r.Stat(dir)
+		if errors.Is(err, syscall.ENOENT) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		owner, user := int(fi.Sys().(*syscall.Stat_t).Uid), os.Geteuid()
+		if user == owner || user == 0 {
+			return nil
+		}
+		return notTheOwner(root+"/"+dir, owner, user)
+	}
+	return nil
 }
 
 func (j *Journal) inPlace() error {
@@ -92,14 +131,25 @@ func (j *Journal) inPlace() error {
 	return nil
 }
 
-func (j *Journal) Close() error { return j.root.Close() }
+// Close closes the files of every log that no call is using.
+func (j *Journal) Close() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, l := range j.logs {
+		select {
+		case l.turn <- struct{}{}:
+			l.forget()
+			<-l.turn
+		default:
+		}
+	}
+	return j.root.Close()
+}
 
 func tag(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
-
-func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }
 
 func encode(key string) (string, error) {
 	var b strings.Builder
@@ -148,7 +198,7 @@ func (j *Journal) check() error {
 // which Kitva does only when it starts: the kernel may have dropped the entries it could not write while it still
 // shows them, and a later sync could succeed without them, so this journal answers nothing more that may rest on
 // them. A call already past its check, and every other journal and process on the directory, go on.
-func (j *Journal) fsync(dir *os.File) error {
+func (j *Journal) fsync(dir handle) error {
 	if err := dir.Sync(); err != nil {
 		return j.fail(err)
 	}
@@ -167,7 +217,7 @@ func (j *Journal) fail(err error) error {
 // sync syncs the directory at name; a directory that cannot be opened for it fails the journal as a failed fsync
 // does, since its entries can no longer be made durable.
 func (j *Journal) sync(name string) error {
-	dir, err := j.root.Open(name)
+	dir, err := j.disk.open(name, os.O_RDONLY)
 	if err != nil {
 		return j.fail(err)
 	}
@@ -209,13 +259,18 @@ func (j *Journal) prepare(dir string) error {
 	return nil
 }
 
-func (j *Journal) stage(data []byte) (string, error) {
+// stage writes data to a file of its own and syncs it. A log's file is for the owner of logDir, whose server must open
+// it, though root's fork may begin it. An object has no logDir.
+func (j *Journal) stage(data []byte, logDir handle) (string, error) {
 	name := staging + "/" + rand.Text()
-	f, err := j.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := j.disk.open(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		return "", err
 	}
-	_, err = f.Write(data)
+	_, err = f.WriteAt(data, 0)
+	if err == nil && logDir != nil {
+		err = f.own(logDir)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -223,7 +278,7 @@ func (j *Journal) stage(data []byte) (string, error) {
 		err = cerr
 	}
 	if err != nil {
-		_ = j.root.Remove(name)
+		_ = j.disk.remove(name)
 		return "", err
 	}
 	return name, nil
@@ -232,8 +287,8 @@ func (j *Journal) stage(data []byte) (string, error) {
 // locked runs fn under an exclusive flock on dir, the key's own directory, and never on a file in the root: two
 // roots, /data with the prefix t1/ and /data/t1, reach the same files, and only the directory is the same for both.
 // A dir that does not exist returns missing, once the root is found in place.
-func (j *Journal) locked(dir string, missing error, fn func(dir *os.File) error) error {
-	f, err := j.root.Open(dir)
+func (j *Journal) locked(dir string, missing error, fn func(dir handle) error) error {
+	f, err := j.disk.open(dir, os.O_RDONLY)
 	if errors.Is(err, syscall.ENOENT) {
 		return cmp.Or(j.inPlace(), missing)
 	}
@@ -241,13 +296,7 @@ func (j *Journal) locked(dir string, missing error, fn func(dir *os.File) error)
 		return err
 	}
 	defer f.Close()
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if err != nil {
+	if err := f.lock(); err != nil {
 		return err
 	}
 	return fn(f)
@@ -280,7 +329,7 @@ func (j *Journal) create(key string, data []byte) error {
 	if err := j.prepare(dir); err != nil {
 		return err
 	}
-	staged, err := j.stage(data)
+	staged, err := j.stage(data, nil)
 	if err != nil {
 		return err
 	}
@@ -303,7 +352,7 @@ func (j *Journal) create(key string, data []byte) error {
 	return nil
 }
 
-func (j *Journal) remove(keys []string) error {
+func (j *Journal) Delete(_ context.Context, keys ...string) error {
 	if err := j.check(); err != nil {
 		return err
 	}
@@ -317,7 +366,7 @@ func (j *Journal) remove(keys []string) error {
 	}
 	var errs []error
 	for dir, names := range dirs {
-		errs = append(errs, j.locked(dir, nil, func(f *os.File) error {
+		errs = append(errs, j.locked(dir, nil, func(f handle) error {
 			var errs []error
 			missing := false
 			for _, name := range names {
@@ -370,11 +419,11 @@ func (j *Journal) Replace(_ context.Context, key string, data []byte, old string
 	if err != nil {
 		return "", err
 	}
-	staged, err := j.stage(data)
+	staged, err := j.stage(data, nil)
 	if err != nil {
 		return "", err
 	}
-	err = j.locked(path.Dir(name), journal.ErrRefused, func(dir *os.File) error {
+	err = j.locked(path.Dir(name), journal.ErrRefused, func(dir handle) error {
 		current, err := j.root.ReadFile(name)
 		switch {
 		case errors.Is(err, syscall.ENOENT):
@@ -400,7 +449,7 @@ func (j *Journal) Replace(_ context.Context, key string, data []byte, old string
 }
 
 // List lists one level, so never a staging file, and in a directory Kitva lists never a log's entry; a list of
-// <log>log/ itself returns the entries' names, which no rule forbids.
+// <log>log/ itself returns its files' names, which no rule forbids.
 func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
 	if err := j.check(); err != nil {
 		return nil, err
@@ -438,24 +487,4 @@ func (j *Journal) List(_ context.Context, dir string) ([]string, error) {
 		}
 	}
 	return keys, nil
-}
-
-func (j *Journal) Delete(_ context.Context, keys ...string) error {
-	return j.remove(keys)
-}
-
-func (j *Journal) Append(_ context.Context, log string, index uint64, data []byte) error {
-	return j.create(entry(log, index), data)
-}
-
-func (j *Journal) Read(_ context.Context, log string, index uint64) ([]byte, error) {
-	return j.read(entry(log, index))
-}
-
-func (j *Journal) Trim(_ context.Context, log string, indexes ...uint64) error {
-	keys := make([]string, len(indexes))
-	for i, index := range indexes {
-		keys[i] = entry(log, index)
-	}
-	return j.remove(keys)
 }

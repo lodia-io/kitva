@@ -255,7 +255,8 @@ def bucket_list_s3(prefix, region):
 
 def bucket_list_file(prefix):
     """Names and sizes of the files under a prefix of the volume a file:// journal lives on, read through a container
-    that is created and never started: docker cp reads a volume of a container that does not run."""
+    that is created and never started: docker cp reads a volume of a container that does not run. A log's files hold
+    many entries each, and zeros laid out behind them."""
     name = "sl-journal-list"
     sh("docker", "rm", "-f", name, check=False)
     sh("docker", "create", "--name", name, "-v", "sl-journal:/journal:ro", os.environ.get("KITVA_IMAGE", "kitva:dev"))
@@ -305,7 +306,8 @@ def bucket_summary(prefix):
         kind = key[len(prefix):].split("/")[0]
         count, total = by.get(kind, (0, 0))
         by[kind] = (count + 1, total + size)
-    return {kind: {"objects": count, "bytes": total} for kind, (count, total) in sorted(by.items())}
+    counted = "files" if os.environ.get("JOURNAL") == "file" else "objects"
+    return {kind: {counted: count, "bytes": total} for kind, (count, total) in sorted(by.items())}
 
 
 class Timeline:
