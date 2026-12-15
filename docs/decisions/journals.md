@@ -194,7 +194,7 @@ A commit is one `fdatasync`, which is one flush of the disk on ext4 and XFS and 
   Any other wrong byte of an entry fails the read of that entry, and of a header, a trim or the last record every call on the log, with an error that names the file and the byte.
 - **On a full disk** a write that failed is cut back, since ext4 leaves it all the room there was, and the lock could not be renewed.
   A trim after it needs room for a new file, and so does a read of the last entry by a process that did not write it.
-- **What it cannot tell**: files removed by hand at either end read as trimmed or never written, and so do the last records where a disk has lost them after their sync and shows zeros.
+- **What it cannot tell**: files removed by hand at either end read as trimmed or never written, and so do the last records where a disk has lost them after their sync and shows zeros, and the last one where it shows zeros for a sector of it that held more, or for its last byte behind a body that ends in a zero byte.
   Where whole records are left behind a lost one, that is damage, but a process that had read the log before sees it only once it takes the lock, and until then reads the lost one and those behind it as never written.
   A disk that answers a flush it did not make, or tears a sector of 512 bytes, is not covered.
 

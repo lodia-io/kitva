@@ -37,10 +37,12 @@ func (h header) whole() int64 { return headerSize + (int64(h.size)/headerSize+1)
 
 func (h header) isEntryOrTrim() bool { return h.kind == kindEntry || h.kind == kindTrim }
 
-// complete reports whether b, read from at on, holds the record of h to its end and without the loss of a sector.
+// complete reports whether b, read from at on, holds the record of h to its end and without the loss of a sector. A
+// write cut short keeps its first bytes, so the end is there where the record's last byte or its body's last byte is
+// set, and an entry whose last byte alone the disk lost is not taken for one cut short.
 func (h header) complete(b []byte, at int64) bool {
 	whole := h.whole()
-	return int64(len(b)) >= whole && b[whole-1] != 0 && zeroSectors(b[:whole], at) <= h.zeros
+	return int64(len(b)) >= whole && (b[whole-1] != 0 || b[headerSize-1+int64(h.size)] != 0) && zeroSectors(b[:whole], at) <= h.zeros
 }
 
 func (h header) holds(body []byte) bool {
