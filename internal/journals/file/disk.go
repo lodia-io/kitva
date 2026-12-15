@@ -89,7 +89,11 @@ func (f osFile) own(dir handle) error {
 	case 0:
 		return f.Chown(owner, int(its.Gid))
 	}
-	return fmt.Errorf("%s/ belongs to the user %d, and this process runs as %d: run Kitva as %d, or after a change of user run chown -R %d on the journal's directory", d.Name(), owner, user, owner, user)
+	return notTheOwner(d.Name(), owner, user)
+}
+
+func notTheOwner(dir string, owner, user int) error {
+	return fmt.Errorf("%s/ belongs to the user %d, and this process runs as %d: run Kitva as %d, or after a change of user run chown -R %d on the journal's directory", dir, owner, user, owner, user)
 }
 
 func (f osFile) lock() error {

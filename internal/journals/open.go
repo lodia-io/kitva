@@ -156,13 +156,17 @@ func (o *Opened) Close() error {
 }
 
 // Open opens the journal u names, each time anew: a mem:// journal is a store of its own. It fails when the store
-// cannot be reached, and a unix:// journal when the provider on the socket does not serve kitva.journal.v1, which is
-// remote.ErrUnimplemented in the error.
+// cannot be reached, a unix:// journal when the provider on the socket does not serve kitva.journal.v1, which is
+// remote.ErrUnimplemented in the error, and a file:// journal, before it writes anything, when the log of u's prefix
+// belongs to another user than this process's, which is not root.
 func Open(ctx context.Context, u *URL) (*Opened, error) {
 	switch u.Scheme {
 	case "mem":
 		return &Opened{Journal: mem.New()}, nil
 	case "file":
+		if err := file.CheckOwner(u.Name, u.Prefix); err != nil {
+			return nil, err
+		}
 		j, err := file.New(u.Name)
 		if err != nil {
 			return nil, err

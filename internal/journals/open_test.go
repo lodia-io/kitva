@@ -3,11 +3,13 @@ package journals
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"go.kitva.io/kitva/internal/journals/dynamodb"
@@ -247,6 +249,71 @@ func TestADirectoryThatDoesNotExistIsNotOpened(t *testing.T) {
 	if _, err := Open(t.Context(), parsed(t, "file://"+filepath.Join(t.TempDir(), "none"))); err == nil {
 		t.Fatal("Open of a directory that does not exist answered nil")
 	}
+}
+
+func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	mine := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(mine, "t1", "log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Open(t.Context(), parsed(t, "file://"+mine+"?prefix=t1/"))
+	if err != nil {
+		t.Fatalf("a directory whose log is this process's answered %v", err)
+	}
+	opened.Close()
+	user := os.Geteuid()
+	if user != 0 {
+		_, err := Open(t.Context(), parsed(t, "file:///var"))
+		if says := fmt.Sprintf("/var/log/ belongs to the user 0, and this process runs as %d", user); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("a directory whose log is root's answered %v, not %q", err, says)
+		}
+		return
+	}
+	const owner, another = 1000, 1001
+	anothers := t.TempDir()
+	if err := os.Chmod(filepath.Dir(anothers), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(os.MkdirAll(filepath.Join(anothers, "t1", "log"), 0o777), os.Mkdir(filepath.Join(anothers, ".tmp"), 0o777),
+		os.WriteFile(filepath.Join(anothers, "t1", "lock"), []byte("lock"), 0o666), os.WriteFile(filepath.Join(anothers, ".tmp", "staged"), nil, 0o666))
+	err = errors.Join(err, filepath.WalkDir(anothers, func(name string, _ fs.DirEntry, err error) error {
+		return errors.Join(err, os.Chown(name, owner, owner), os.Chmod(name, 0o777))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func() string {
+		t.Helper()
+		lock, err := os.Stat(filepath.Join(anothers, "t1", "lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged, err := os.ReadDir(filepath.Join(anothers, ".tmp"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		its := lock.Sys().(*syscall.Stat_t)
+		return fmt.Sprintf("t1/lock %d:%d %v, .tmp/ %v", its.Uid, its.Gid, lock.Mode(), staged)
+	}
+	before := held()
+	if err := errors.Join(syscall.Setegid(another), syscall.Seteuid(another)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix=t1/"))
+	if err := errors.Join(syscall.Seteuid(0), syscall.Setegid(0)); err != nil {
+		t.Fatal(err)
+	}
+	if says := fmt.Sprintf("t1/log/ belongs to the user %d, and this process runs as %d", owner, another); err == nil || !strings.Contains(err.Error(), says) {
+		t.Errorf("a directory whose log is another user's answered %v, not %q", err, says)
+	}
+	if after := held(); after != before {
+		t.Errorf("the refused open left %s, where there was %s", after, before)
+	}
+	opened, err = Open(t.Context(), parsed(t, "file://"+anothers+"?prefix=t1/"))
+	if err != nil {
+		t.Fatalf("root's open of a directory whose log is another user's answered %v", err)
+	}
+	opened.Close()
 }
 
 func TestASocketIsDialedAndNamesItsProvider(t *testing.T) {
