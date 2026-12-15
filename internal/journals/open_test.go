@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"go.kitva.io/kitva/internal/journals/dynamodb"
+	"go.kitva.io/kitva/internal/journals/file"
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/journals/s3"
 	"go.kitva.io/kitva/journal"
@@ -322,6 +323,66 @@ func TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten(t *tes
 		t.Fatalf("root's open of a directory whose log is another user's answered %v", err)
 	}
 	opened.Close()
+}
+
+func TestTheOpenLooksAtThePrefixsLastDirectoryThroughTheJournalsRootAndRefusesWhatItCannotSee(t *testing.T) {
+	if err := file.CheckOwner("/", ""); err != nil {
+		t.Errorf("the empty prefix on root's /, whose log is not there, answered %v", err)
+	}
+	if err := file.CheckOwner("/", "var/kitva-none/"); err != nil {
+		t.Errorf("a prefix whose own directory is not there, under root's /var, answered %v", err)
+	}
+	if os.Geteuid() != 0 {
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = errors.Join(os.MkdirAll(filepath.Join(base, "x", "sub"), 0o700), os.MkdirAll(filepath.Join(base, "x", "real", "log"), 0o700), os.MkdirAll(filepath.Join(base, "a"), 0o700),
+			os.Symlink(filepath.Join(base, "x", "sub"), filepath.Join(base, "a", "link")), os.Symlink("/var", filepath.Join(base, "a", "real")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := file.CheckOwner(base+"/a/link/../real", ""); err != nil {
+			t.Errorf("the owner of the log that the journal at a/link/../real opens answered %v", err)
+		}
+		return
+	}
+	const owner, another = 1000, 1001
+	base := t.TempDir()
+	if err := os.Chmod(filepath.Dir(base), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	for dir, uid := range map[string]int{"e": owner, "j": owner, "j/x": owner, "j/x/y": another, "j/z": owner, "j/z/log": another, "q": owner, "q/k": owner} {
+		name := filepath.Join(base, dir)
+		err = errors.Join(err, os.MkdirAll(name, 0o777), os.Chown(name, uid, uid), os.Chmod(name, 0o777))
+	}
+	if err == nil {
+		err = os.Chmod(filepath.Join(base, "q", "k"), 0o700)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(syscall.Setegid(another), syscall.Seteuid(another)); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]error{
+		"the empty prefix on a root of another user, without a log": file.CheckOwner(base+"/e", ""),
+		"x/y/, its own, under x/ of another user":                   file.CheckOwner(base+"/j", "x/y/"),
+		"z/ of another user, whose log is its own":                  file.CheckOwner(base+"/j", "z/"),
+	}
+	unseen := file.CheckOwner(base+"/q", "k/")
+	if err := errors.Join(syscall.Seteuid(0), syscall.Setegid(0)); err != nil {
+		t.Fatal(err)
+	}
+	if unseen == nil {
+		t.Errorf("k/ of another user, of 0700, whose log it cannot see, answered nil")
+	}
+	for row, err := range answers {
+		if err != nil {
+			t.Errorf("%s answered %v", row, err)
+		}
+	}
 }
 
 func TestASocketIsDialedAndNamesItsProvider(t *testing.T) {
