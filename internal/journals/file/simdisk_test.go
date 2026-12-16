@@ -44,6 +44,7 @@ type simFile struct {
 	pagesOnlyInCache   map[int64]bool
 	failureUntold      bool
 	pageHalfCopied     bool
+	pagesHalfRead      map[int64]int
 }
 
 type simWrite struct {
@@ -116,6 +117,7 @@ func (d *simDisk) clone(r *rand.Rand) *simDisk {
 			c := *f
 			c.cache, c.disk = bytes.Clone(f.cache), bytes.Clone(f.disk)
 			c.writesSinceSync, c.pagesOnlyInCache, c.pageHalfCopied = slices.Clone(f.writesSinceSync), maps.Clone(f.pagesOnlyInCache), false
+			c.pagesHalfRead = nil
 			copies[f] = &c
 		}
 		return copies[f]
@@ -330,7 +332,7 @@ func (h *simHandle) bytesUntilAnotherRuns(n int64) int64 {
 
 func (h *simHandle) ReadAt(b []byte, at int64) (int, error) {
 	for got := 0; got < len(b); {
-		if err := h.before("read", at+int64(got), int64(len(b)-got), got > 0); err != nil {
+		if err := h.beforeRead(at+int64(got), int64(len(b)-got), got > 0); err != nil {
 			return got, err
 		}
 		n := h.bytesUntilAnotherRuns(int64(len(b) - got))
@@ -340,6 +342,18 @@ func (h *simHandle) ReadAt(b []byte, at int64) (int, error) {
 		}
 	}
 	return len(b), nil
+}
+
+func (h *simHandle) beforeRead(at, n int64, halfDone bool) error {
+	if page := at / pageSize * pageSize; halfDone && at != page {
+		f := h.file
+		if f.pagesHalfRead == nil {
+			f.pagesHalfRead = map[int64]int{}
+		}
+		f.pagesHalfRead[page]++
+		defer func() { f.pagesHalfRead[page]-- }()
+	}
+	return h.before("read", at, n, halfDone)
 }
 
 func (h *simHandle) WriteAt(b []byte, at int64) (int, error) {

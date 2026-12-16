@@ -342,6 +342,9 @@ func (d *simDisk) evict() bool {
 	for _, name := range d.parts() {
 		f := d.files[name]
 		for _, at := range slices.Sorted(maps.Keys(f.pagesOnlyInCache)) {
+			if f.pagesHalfRead[at] > 0 {
+				continue
+			}
 			delete(f.pagesOnlyInCache, at)
 			page := slice(f.cache, at, pageSize)
 			clear(page)
