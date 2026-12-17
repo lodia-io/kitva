@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/internal/ledger"
@@ -31,8 +32,16 @@ const (
 	// Version is the etcd release whose API this speaks; kube-apiserver reads it to decide what it may ask.
 	Version = "3.7.0"
 
-	maxBatch      = 512
-	maxBatchBytes = 8 << 20
+	maxBatch = 512
+	// maxSegmentBytes closes a segment once its records hold as much, counted as they are evaluated: with one more
+	// request it stays under the 8 MiB that the journals' kit proves.
+	maxSegmentBytes = 6 << 20
+
+	// maxTxnOps is etcd's default --max-txn-ops, and maxRequestBytes its default --max-request-bytes, beside which gRPC
+	// takes grpcOverheadBytes more, as etcd's does.
+	maxTxnOps         = 128
+	maxRequestBytes   = 1536 << 10
+	grpcOverheadBytes = 512 << 10
 )
 
 var (
@@ -77,8 +86,8 @@ type Server struct {
 	history []entry
 	streams map[*stream]struct{}
 	expiry  map[int64]time.Time
-	// compacting is the revision of the last Compact accepted in the batch being written, which takes effect once
-	// the batch is durable, as a write does; 0 for none.
+	// compacting is the revision of the last Compact accepted in the segment being written, which takes effect once
+	// the segment is durable, as a write does; 0 for none.
 	compacting int64
 	// dropped is the bytes of keys and values compactions dropped since memory was last given back.
 	dropped int64
@@ -92,7 +101,6 @@ type Server struct {
 }
 
 type proposal struct {
-	size int
 	// eval runs under mu and returns what goes to the log, and the events of the revision it made, if any.
 	eval   func() ([]*kitvapb.Record, []*mvccpb.Event, error)
 	rev    int64
@@ -226,13 +234,13 @@ func (s *Server) writable() error {
 // Leads says whether this server answers reads and takes writes now.
 func (s *Server) Leads() bool { return s.writable() == nil && s.lapsed() == nil }
 
-// propose has eval evaluated in a batch and returns once the batch may be answered; commit asks the lock for a batch
-// that appends nothing.
-func (s *Server) propose(ctx context.Context, size int, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
+// propose has eval evaluated in a batch and returns once its segment may be answered; commit asks the lock for a
+// segment that appends nothing.
+func (s *Server) propose(ctx context.Context, eval func() ([]*kitvapb.Record, []*mvccpb.Event, error)) error {
 	if err := s.writable(); err != nil {
 		return err
 	}
-	p := &proposal{size: size, eval: eval, done: make(chan struct{})}
+	p := &proposal{eval: eval, done: make(chan struct{})}
 	select {
 	case s.proposals <- p:
 	case <-s.stopped:
@@ -289,77 +297,86 @@ func (s *Server) Run(ctx context.Context) error {
 		case p := <-s.proposals:
 			batch = []*proposal{p}
 		}
-		size := batch[0].size
 	fill:
-		for len(batch) < maxBatch && size < maxBatchBytes {
+		for len(batch) < maxBatch {
 			select {
 			case p := <-s.proposals:
 				batch = append(batch, p)
-				size += p.size
 			default:
 				break fill
 			}
 		}
-		if err := s.commit(ctx, batch); err != nil {
+		if rest, err := s.commit(ctx, batch); err != nil {
 			if ledger.Canceled(ctx, err) {
-				for _, p := range batch {
+				for _, p := range rest {
 					p.err = errStopped
 					close(p.done)
 				}
 				return nil
 			}
-			s.fail(batch)
+			s.fail(rest)
 			return err
 		}
 		s.checkpoint(ctx, nil)
 	}
 }
 
-// commit evaluates a batch, appends what it wrote and answers it. An append proves that no other writer had written
-// before it, so everything evaluated beside it holds; a batch that appended nothing, whose answers are all reads, an
-// error among them, is answered only if the lock is still valid once it was evaluated.
-func (s *Server) commit(ctx context.Context, batch []*proposal) error {
-	var records []*kitvapb.Record
-	s.mu.Lock()
-	for _, p := range batch {
-		var recs []*kitvapb.Record
-		recs, p.events, p.err = p.eval()
-		p.rev = s.kv.Rev()
-		records = append(records, recs...)
-	}
-	last := s.kv.Rev()
-	s.mu.Unlock()
-	if len(records) == 0 {
-		if err := s.lapsed(); err != nil {
-			for _, p := range batch {
-				p.err = err
+// commit evaluates a batch one segment at a time: it evaluates proposals until their records hold maxSegmentBytes,
+// appends them and answers them, and only then evaluates the rest. An append proves that no other writer had written
+// before it, so everything evaluated beside it holds; a segment that appends nothing, which only the last of a batch
+// can be, its answers all reads, an error among them, is answered only if the lock is still valid once it was
+// evaluated. When an append fails it returns what it has not answered, which nobody may read as written.
+func (s *Server) commit(ctx context.Context, batch []*proposal) ([]*proposal, error) {
+	for len(batch) > 0 {
+		var records []*kitvapb.Record
+		n, size := 0, 0
+		s.mu.Lock()
+		for ; n < len(batch) && size < maxSegmentBytes; n++ {
+			p := batch[n]
+			var recs []*kitvapb.Record
+			recs, p.events, p.err = p.eval()
+			p.rev = s.kv.Rev()
+			for _, r := range recs {
+				size += proto.Size(r)
+			}
+			records = append(records, recs...)
+		}
+		last := s.kv.Rev()
+		s.mu.Unlock()
+		segment := batch[:n]
+		if len(records) == 0 {
+			if err := s.lapsed(); err != nil {
+				for _, p := range segment {
+					p.err = err
+				}
+			}
+		} else if s.Ledger != nil {
+			if err := s.Ledger.Append(ctx, records); err != nil {
+				return batch, err
 			}
 		}
-	} else if s.Ledger != nil {
-		if err := s.Ledger.Append(ctx, records); err != nil {
-			return err
-		}
-	}
-	s.mu.Lock()
-	s.visible = last
-	for _, p := range batch {
-		if len(p.events) > 0 {
-			e := entry{p.rev, p.events}
-			s.history = append(s.history, e)
-			for st := range s.streams {
-				st.deliver(e, last)
+		s.mu.Lock()
+		s.visible = last
+		for _, p := range segment {
+			if len(p.events) > 0 {
+				e := entry{p.rev, p.events}
+				s.history = append(s.history, e)
+				for st := range s.streams {
+					st.deliver(e, last)
+				}
 			}
 		}
+		if s.compacting != 0 {
+			s.compact(s.compacting)
+			s.compacting = 0
+		}
+		s.mu.Unlock()
+		for _, p := range segment {
+			close(p.done)
+		}
+		batch = batch[n:]
 	}
-	if s.compacting != 0 {
-		s.compact(s.compacting)
-		s.compacting = 0
-	}
-	s.mu.Unlock()
-	for _, p := range batch {
-		close(p.done)
-	}
-	return nil
+	return nil, nil
 }
 
 // fail ends a server that lost its ledger: nothing it evaluated and did not write may be answered or read.
@@ -394,15 +411,22 @@ func (s *Server) revoke(id int64) func() ([]*kitvapb.Record, []*mvccpb.Event, er
 	}
 }
 
+// expired proposes a revoke of each lease whose time has run out. Its end is judged again as the revoke is evaluated:
+// a keepalive may renew it while its batch waits for a segment before it.
 func (s *Server) expired() []*proposal {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var batch []*proposal
 	now := time.Now()
 	for id, at := range s.expiry {
 		if now.After(at) {
-			delete(s.expiry, id)
-			batch = append(batch, &proposal{eval: s.revoke(id), done: make(chan struct{})})
+			revoke := s.revoke(id)
+			batch = append(batch, &proposal{eval: func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+				if at, ok := s.expiry[id]; !ok || !time.Now().After(at) {
+					return nil, nil, nil
+				}
+				return revoke()
+			}, done: make(chan struct{})})
 		}
 	}
 	return batch

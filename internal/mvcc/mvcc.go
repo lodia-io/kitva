@@ -271,9 +271,6 @@ func (s *Store) Txn(r *pb.TxnRequest) (*pb.TxnResponse, []*mvccpb.Event, error) 
 			return nil, nil, errNested
 		case *pb.RequestOp_RequestPut:
 			p := o.RequestPut
-			if len(p.Key) == 0 {
-				return nil, nil, rpctypes.ErrGRPCEmptyKey
-			}
 			if (p.IgnoreValue || p.IgnoreLease) && s.get(p.Key, s.rev) == nil {
 				return nil, nil, rpctypes.ErrGRPCKeyNotFound
 			}

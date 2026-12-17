@@ -89,10 +89,24 @@ func writes(ops []*pb.RequestOp) bool {
 	return false
 }
 
+// Txn checks a request as etcd does before it proposes one, and refuses one that writes and is larger than etcd's
+// limit, which bounds a segment.
 func (k *kvServer) Txn(ctx context.Context, r *pb.TxnRequest) (*pb.TxnResponse, error) {
 	s := k.Server
+	if err := checkTxnRequest(r, maxTxnOps); err != nil {
+		return nil, err
+	}
+	if _, _, err := checkIntervals(r.Success); err != nil {
+		return nil, err
+	}
+	if _, _, err := checkIntervals(r.Failure); err != nil {
+		return nil, err
+	}
+	if !isTxnReadonly(r) && proto.Size(r) > maxRequestBytes {
+		return nil, rpctypes.ErrGRPCRequestTooLarge
+	}
 	var out *pb.TxnResponse
-	err := s.propose(ctx, proto.Size(r), func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
 		if s.QuotaBytes > 0 && s.kv.LiveBytes() > s.QuotaBytes && (writes(r.Success) || writes(r.Failure)) {
 			return nil, nil, rpctypes.ErrGRPCNoSpace
 		}
@@ -126,13 +140,13 @@ func (k *kvServer) DeleteRange(ctx context.Context, r *pb.DeleteRangeRequest) (*
 	return out.Responses[0].GetResponseDeleteRange(), nil
 }
 
-// Compact goes through the committer, and the log records it at its place in its batch. It takes effect once its
-// batch is durable, as a write does, so by then every revision up to it is visible. It answers by the compacted
+// Compact goes through the committer, and the log records it at its place in its segment. It takes effect once its
+// segment is durable, as a write does, so by then every revision up to it is visible. It answers by the compacted
 // revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
 func (k *kvServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.CompactionResponse, error) {
 	s := k.Server
 	out := &pb.CompactionResponse{}
-	err := s.propose(ctx, 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
 		if r.Revision > s.kv.Rev() {
 			return nil, nil, rpctypes.ErrGRPCFutureRev
 		}

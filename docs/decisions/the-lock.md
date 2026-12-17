@@ -1,6 +1,6 @@
 # A lock replaced under its tag decides who tries to write, is kept by reading it, and carries the floor that bounds every trim
 
-Decided 2026-12-07, changed 2026-12-13.
+Decided 2026-12-07, changed 2026-12-13 and 2026-12-17.
 Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
@@ -69,7 +69,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   With two that just fit it still lapses then, for about as long as a call takes.
   While its lock is not valid the writer refuses every read with etcd's "no leader", and `/readyz` fails.
   It goes on taking writes, since each is fenced by its append.
-  A batch that appended nothing, of transactions that only read, compares that failed and requests that the state refused, is answered, its errors too, only if the lock is valid once it was evaluated.
+  A segment that appended nothing, which only the last of a batch can be, of transactions that only read, compares that failed and requests that the state refused, is answered, its errors too, only if the lock is valid once it was evaluated.
 - **The holder writes its lock for a reason**: to answer a challenge, to raise the floor for a collection, to confirm its term, and to release it.
   So a writer at rest writes nothing, and one standby adds two writes a challenge.
   One version is written at a time, and once it landed it makes the lock valid from its first send.
@@ -94,7 +94,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   A release that is refused or whose answer is not known is followed by a read, which shows the lock released, another's, or still this instance's under another tag, where a write that the stop cut short has landed or a challenge has.
   It is sent again until the lock is known to be released or another's, for 5 s, and drops a challenge it meets.
   A stop that meets a take which no read has settled writes the lock that take would have made, released, under the tag it named, so at most one of the two lands; where the release is refused, the read tells whose the lock is.
-- **What a stop cuts short is no failure**: a call that it ends logs nothing above INFO, a batch whose append it ends is answered `kitva: stopped`, and `Serve` returns nil, so `kitva run` exits 0.
+- **What a stop cuts short is no failure**: a call that it ends logs nothing above INFO, a segment whose append it ends is answered `kitva: stopped`, and so is the rest of its batch, and `Serve` returns nil, so `kitva run` exits 0.
   The stop cut a call short only if it had begun and the call's error is a cancellation (`ledger.Canceled`): `context.Canceled`, which the ledger returns at its waits and the AWS SDK wraps, or gRPC's `Canceled`, which a provider's socket answers.
   Any other error is a failure, before the stop or after it, a cancellation in another shape among them.
   It warns, and one that ends `Serve`, such as a fence or a lock that does not parse, has `kitva run` log `ERROR msg=stopped` and exit 1.
@@ -149,7 +149,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - **One challenge at a time**: two instances that replaced each other's challenge would each start its watch anew, and a dead holder's lock would never be taken.
 - **A store may never answer a request**: S3's guide has a client send a small one again after 2 s and then after 4 s ([timeouts and retries](https://docs.aws.amazon.com/AmazonS3/latest/userguide/optimizing-performance-design-patterns.html#optimizing-performance-timeouts-retries)).
   Without a deadline one such request held a start, a writer or its collections for good.
-- **A read is checked after its batch was evaluated** and not only when it comes in: a lapsed lock lets writes in, so a transaction that only reads comes in with them, and its answer would be of a state that the next writer has replaced.
+- **A read is checked after its segment was evaluated** and not only when it comes in: a lapsed lock lets writes in, so a transaction that only reads comes in with them, and its answer would be of a state that the next writer has replaced.
 - **A writer is not stuck before a whole validity has passed**: a stall of 5 s that begins as a small append is sent never makes it one at the defaults, since the third send of the append goes out about 6 s after the first.
 
 ## Rejected

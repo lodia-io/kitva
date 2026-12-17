@@ -1,6 +1,6 @@
 # Each watch stream has one queue filled under the lock that makes a revision visible, and history lives in memory back to the oldest revision held
 
-Decided 2026-12-07, changed 2026-12-10 and 2026-12-14.
+Decided 2026-12-07, changed 2026-12-10, 2026-12-14 and 2026-12-17.
 Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` hold it.
 
 ## Decision
@@ -18,9 +18,9 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **`prev_kv` is always known**: compaction keeps the newest version at or under the compacted revision, which is the predecessor of any later event.
 - **A slow watcher.**
   A stream more than 2^20 responses behind is ended with `ResourceExhausted`; etcd's client opens another and resumes each watch after the last revision it received, which the history can serve.
-- **`Compact(rev)` goes through the committer and is a record of the log**, at its place in its batch, after the writes evaluated before it ([the log and the revision](the-log-and-the-revision.md)).
-  It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same batch.
-  It takes effect once its batch is durable, under the lock that makes the batch visible and before any answer of the batch is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
+- **`Compact(rev)` goes through the committer and is a record of the log**, at its place in its segment, after the writes evaluated before it ([the log and the revision](the-log-and-the-revision.md)).
+  It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same segment.
+  It takes effect once its segment is durable, under the lock that makes the segment visible and before any answer of the segment is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
   `kube-apiserver`'s own compactor works unchanged: its transaction on `compact_rev_key` is an ordinary write.
 - **A compaction gives memory back.**
   `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
@@ -34,7 +34,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **Three deviations from etcd.**
   A watch that starts exactly at the oldest revision held is refused here and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet it.
   After a start from a checkpoint at a revision R above the compacted revision C, reads at a revision from C up to below R, and watches from C itself or from any revision between C and R, are refused here and served by etcd; etcd's robustness tests take neither as a violation, since a read that failed is not linearized and a watch cancelled as compacted resumes above the revision of its cancel.
-  A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same batch, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its batch, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
+  A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same segment, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its segment, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
 
 ## Why
 
@@ -70,7 +70,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its batch, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
+- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.
 - `internal/server/compaction_test.go` — `TestACompactionAheadOfWhatIsVisibleHidesNoKey`, `TestACompactionTakesEffectWhenItsBatchIsDurable`, `TestACompactionIsInEffectOnceItHasAnswered`, `TestASecondCompactInABatchIsCheckedAgainstTheFirst`, `TestACompactionOutlivesAKill`, `TestACompactionOutlivesACheckpoint`, `TestTheCompactedRevisionAndTheOldestHeldAnswerApartAcrossStarts`, `TestAReplayNeverLowersTheCompactedRevision`, `TestAReplayedCompactionBelowTheRestoredRevisionRaisesTheCompactedRevision`, `TestATxnsRangeBelowTheOldestHeldIsRefusedAsCompacted`, `TestATxnsRangeBelowTheCompactedRevisionIsRefused`, `TestTwoCompactionsAcceptedInOneBatchBothTakeEffect`, `TestACompactAnswersAtTheRevisionOfTheWritesBeforeIt`, `TestACompactionAtTheCheckpointsRevisionOutlivesIt`, `TestACompactOneAboveTheHeadIsAFutureRevision`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAStandbyFollowsACompaction`, `TestABranchInheritsItsSourcesCompactions`.

@@ -212,7 +212,7 @@ func TestALockThatRunsOutWhileABatchIsEvaluatedRefusesWhatAppendsNothing(t *test
 		renew := a.hold("get")
 		defer renew()
 		valid := false
-		err := a.propose(t.Context(), 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		err := a.propose(t.Context(), func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
 			valid = a.Ledger.Valid()
 			time.Sleep(2 * testTTL)
 			return nil, nil, nil

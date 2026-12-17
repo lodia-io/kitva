@@ -1,13 +1,13 @@
-An answer before the upload: a batch's proposals are answered before its append, and a failure of the append answers no one again
+An answer before the upload: a segment's proposals are answered before its append, and a failure of the append answers no one again
 Fails: ./internal/server TestANodeStoppedWhileItWaitsForItsJournalReturnsNilAndWarnsOfNothing TestANodeStoppedWhileItWaitsForItsJournalWarnsOfAFailure TestAWriteInFlightAtATakeoverIsNotAcknowledged TestAWriterThatWakesAfterATakeoverWritesNothing
 Fails without -race: ./internal/server TestTwoWriters
 diff --git a/internal/server/server.go b/internal/server/server.go
 --- a/internal/server/server.go
 +++ b/internal/server/server.go
-@@ -279,6 +279,11 @@
- 		if err := s.commit(ctx, batch); err != nil {
+@@ -309,6 +309,11 @@
+ 		if rest, err := s.commit(ctx, batch); err != nil {
  			if ledger.Canceled(ctx, err) {
- 				for _, p := range batch {
+ 				for _, p := range rest {
 +					select {
 +					case <-p.done:
 +						continue
@@ -16,30 +16,30 @@ diff --git a/internal/server/server.go b/internal/server/server.go
  					p.err = errStopped
  					close(p.done)
  				}
-@@ -311,7 +316,11 @@
- 				p.err = err
+@@ -350,7 +355,11 @@
+ 					p.err = err
+ 				}
  			}
+-		} else if s.Ledger != nil {
++		}
++		for _, p := range segment {
++			close(p.done)
++		}
++		if len(records) > 0 && s.Ledger != nil {
+ 			if err := s.Ledger.Append(ctx, records); err != nil {
+ 				return batch, err
+ 			}
+@@ -371,9 +380,6 @@
+ 			s.compacting = 0
  		}
--	} else if s.Ledger != nil {
-+	}
-+	for _, p := range batch {
-+		close(p.done)
-+	}
-+	if len(records) > 0 && s.Ledger != nil {
- 		if err := s.Ledger.Append(ctx, records); err != nil {
- 			return err
- 		}
-@@ -332,9 +341,6 @@
- 		s.compacting = 0
+ 		s.mu.Unlock()
+-		for _, p := range segment {
+-			close(p.done)
+-		}
+ 		batch = batch[n:]
  	}
- 	s.mu.Unlock()
--	for _, p := range batch {
--		close(p.done)
--	}
- 	return nil
- }
- 
-@@ -342,6 +348,11 @@
+ 	return nil, nil
+@@ -383,6 +389,11 @@
  func (s *Server) fail(batch []*proposal) {
  	s.dead.Store(true)
  	for _, p := range batch {

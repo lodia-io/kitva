@@ -7,6 +7,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 
 - **The same answers as etcd.**
   1,800 random operations, among them puts, transactions with six kinds of compare, range deletes, ranges at old revisions with limits, streamed or not, leases and compactions, go to an embedded etcd 3.7.0 and to Kitva; every answer and the whole watch stream with `prev_kv` must be equal, revision for revision.
+  So must the answers to requests that etcd refuses or takes for their size or shape: puts of 1.4, 1.6 and 2.5 MiB, transactions past 128 operations, a nested one past what is left of that budget, and a key written twice in each way etcd's check refuses and each way it takes, nested ones in the branch that does not run, since Kitva refuses a nested transaction in the branch that runs ([todo.md](../../todo.md)).
   Kitva implements `Txn`, `Range` and `Watch` by etcd's definitions and does not match the shapes `kube-apiserver` sends today; where it is known to differ from etcd is in [todo.md](../../todo.md), and where it differs by decision in the decisions beside this one.
 - **A journal in memory with S3's conditional semantics**, `internal/journals/mem`, whose tags are digests of the content and which can fail any call on command, so that a test can stop a writer at any call of its own.
   Among the tests: a second instance beside a living one never writes the log; a writer that wakes after a takeover writes nothing, its reads are refused once its window ended, and it stops; a write in flight at a takeover is not acknowledged when the new writer has already answered a read without it.
@@ -138,7 +139,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 
 ## Code
 
-- `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcd`; `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`.
+- `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcd`, `TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests`; `internal/server/linearizable_test.go` — `TestLinearizableAcrossTakeovers`.
 - `internal/server/twowriters_test.go` — `TestTwoWriters`: the two processes, their clients and readers, and the checks.
 - `internal/server/takeover_test.go` — the takeover, checkpoint and branch tests; `internal/server/lapse_test.go` — what a lapsed lock and a stuck writer refuse, and the read after another writer's write, whose history porcupine checks; `internal/server/harness_test.go` — nodes that start, stop and die, the journal's faults, and `KITVA_TEST_JOURNAL`, `KITVA_TEST_SCALE` and `KITVA_TEST_LOG`.
 - `internal/journals/mem/mem.go` — the journal in memory, with `Before` and `After` hooks that fail a call or lose its answer, and `internal/journals/mem/mem_test.go` with `TestTheKitPassesOnTheMemoryJournal`.

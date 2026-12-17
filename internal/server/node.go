@@ -125,7 +125,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	}
 
 	opts := []grpc.ServerOption{
-		grpc.MaxRecvMsgSize(16 << 20),
+		grpc.MaxRecvMsgSize(maxRequestBytes + grpcOverheadBytes),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
 	}
 	if n.TLS != nil {

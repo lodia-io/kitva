@@ -21,10 +21,9 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Unary `Range` ignores the sort order and target, and answers a request with an empty key where etcd refuses it with "key is not provided"; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
 - A range inside a `Txn` at revision -1 answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` refuses a revision below its first, which starts at -1, and Kitva's compacted revision starts at 0.
   Below -1, or after any compaction, both answer "compacted"; the differential test sends no negative revision inside a `Txn`.
-- `Txn`, and unary `Put` and `DeleteRange`, which go through it, skip etcd's checks of a request's shape (`checkTxnRequest` with the checks of each operation, and `checkIntervals`) but for a put with an empty key in the branch that runs: Kitva answers, among others, more than 128 compares or operations in one branch, a key put twice or put and deleted, and `ignore_value` with a value, which etcd refuses.
 - `Txn` refuses with `Unimplemented` a transaction inside a transaction in the branch that runs and a compare over a range that it reaches, both of which etcd serves.
 - A range inside a `Txn` ignores the sort order and target, as unary `Range` does; the mutex of `clientv3/concurrency` reads its owner by a range sorted by create revision inside a `Txn`.
-- Nothing `kube-apiserver` or k3s sends has the shapes of the five lines above.
+- Nothing `kube-apiserver` or k3s sends has the shapes of the four lines above.
 - A watch from a negative revision on a store never compacted nor restored from a checkpoint is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
 - A progress request on a watch stream with no watches is answered; etcd answers through the first watch of the stream (`progressIfSync` in `server/storage/mvcc/watchable_store.go`), so with none it sends nothing.
 - A periodic progress notification goes to every watch that asked for them, where etcd skips a watch that got events since the last tick.

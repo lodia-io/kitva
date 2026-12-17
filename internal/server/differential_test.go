@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,6 +248,77 @@ func TestTheSameAnswersAsEtcd(t *testing.T) {
 			if streams[0][i] != streams[1][i] {
 				t.Fatalf("seed %d: event %d:\netcd:      %s\nkitva:     %s", seed, i, streams[0][i], streams[1][i])
 			}
+		}
+	}
+}
+
+func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	var both [2]*clientv3.Client
+	for i, c := range []*clientv3.Client{startEtcd(t), n.client} {
+		var err error
+		if both[i], err = clientv3.New(clientv3.Config{Endpoints: c.Endpoints(), DialTimeout: 2 * time.Second, MaxCallSendMsgSize: 4 << 20}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { both[i].Close() })
+	}
+	value := func(size int) string { return strings.Repeat("v", size) }
+	txn := func(cmps []clientv3.Cmp, then, els []clientv3.Op) func(c *clientv3.Client) (any, error) {
+		return func(c *clientv3.Client) (any, error) {
+			return c.Txn(short(t)).If(cmps...).Then(then...).Else(els...).Commit()
+		}
+	}
+	nested := func(then, els []clientv3.Op) clientv3.Op { return clientv3.OpTxn(nil, then, els) }
+	put, del := clientv3.OpPut, clientv3.OpDelete
+	holds := []clientv3.Cmp{clientv3.Compare(clientv3.Version("/none"), "=", 0)}
+	many := func(n int) []clientv3.Op {
+		ops := make([]clientv3.Op, n)
+		for i := range ops {
+			ops[i] = put(fmt.Sprintf("/many/%03d", i), "v")
+		}
+		return ops
+	}
+	compares := func(n int) []clientv3.Cmp {
+		cmps := make([]clientv3.Cmp, n)
+		for i := range cmps {
+			cmps[i] = clientv3.Compare(clientv3.Version(fmt.Sprintf("/c/%03d", i)), "=", 0)
+		}
+		return cmps
+	}
+	for _, c := range []struct {
+		name string
+		do   func(c *clientv3.Client) (any, error)
+	}{
+		{"a put of 1.4 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/a", value(1400<<10)) }},
+		{"a put of 1.6 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/b", value(1600<<10)) }},
+		{"a put of 2.5 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/c", value(2560<<10)) }},
+		{"a delete of 1.6 MiB", func(c *clientv3.Client) (any, error) { return c.Delete(short(t), "/size/"+value(1600<<10)) }},
+		{"a transaction of 1.6 MiB that only reads", txn([]clientv3.Cmp{clientv3.Compare(clientv3.Value("/size/a"), "=", value(1600<<10))}, []clientv3.Op{clientv3.OpGet("/size/a")}, nil)},
+		{"129 operations", txn(nil, many(129), nil)},
+		{"128 operations", txn(nil, many(128), nil)},
+		{"129 compares", txn(compares(129), nil, nil)},
+		{"a nested transaction past what is left of the budget", txn(compares(100), []clientv3.Op{nested(many(29), nil)}, nil)},
+		{"a put with ignore_value and a value", txn(nil, []clientv3.Op{put("/size/a", "v", clientv3.WithIgnoreValue())}, nil)},
+		{"a key put twice", txn(nil, []clientv3.Op{put("/d/a", "1"), put("/d/a", "2")}, nil)},
+		{"a key put twice in the branch that does not run", txn(holds, nil, []clientv3.Op{put("/d/a", "1"), put("/d/a", "2")})},
+		{"a key put and deleted", txn(nil, []clientv3.Op{put("/d/a", "1"), del("/d/a")}, nil)},
+		{"a key put inside a range deleted", txn(nil, []clientv3.Op{del("/d/a", clientv3.WithRange("/d/c")), put("/d/b", "1")}, nil)},
+		{"a key put in two nested transactions", txn(nil, []clientv3.Op{nested([]clientv3.Op{put("/d/a", "1")}, nil), nested([]clientv3.Op{put("/d/a", "2")}, nil)}, nil)},
+		{"a key deleted and put in a nested transaction", txn(nil, []clientv3.Op{del("/d/a"), nested([]clientv3.Op{put("/d/a", "1")}, nil)}, nil)},
+		{"a key deleted and put in a nested transaction's other branch", txn(nil, []clientv3.Op{del("/d/a"), nested(nil, []clientv3.Op{put("/d/a", "1")})}, nil)},
+		{"a key put in a nested transaction and in another's other branch", txn(nil, []clientv3.Op{nested([]clientv3.Op{put("/d/a", "1")}, nil), nested(nil, []clientv3.Op{put("/d/a", "2")})}, nil)},
+		{"a key deleted in a nested transaction and put in the next", txn(nil, []clientv3.Op{nested([]clientv3.Op{del("/d/a")}, nil), nested([]clientv3.Op{put("/d/a", "1")}, nil)}, nil)},
+		{"a key put in a nested transaction and beside it", txn(nil, []clientv3.Op{nested([]clientv3.Op{put("/d/a", "1")}, nil), put("/d/a", "2")}, nil)},
+		{"a key put beside a nested delete of it", txn(nil, []clientv3.Op{put("/d/a", "1"), nested([]clientv3.Op{del("/d/a")}, nil)}, nil)},
+		{"a put beside a delete to the end of the keys", txn(nil, []clientv3.Op{del("/z/a", clientv3.WithFromKey()), put("/z/b", "1")}, nil)},
+		{"a put beside an inverted range", txn(nil, []clientv3.Op{del("/i/c", clientv3.WithRange("/i/a")), put("/i/b", "1")}, nil)},
+		{"a put in a nested transaction then a delete of its key in the next", txn(holds, nil, []clientv3.Op{nested([]clientv3.Op{put("/n/a", "1")}, nil), nested([]clientv3.Op{del("/n/a")}, nil)})},
+		{"a key put in both branches of a nested transaction", txn(holds, nil, []clientv3.Op{nested([]clientv3.Op{put("/n/a", "1")}, []clientv3.Op{put("/n/a", "2")})})},
+	} {
+		want := answer(c.do(both[0]))
+		if got := answer(c.do(both[1])); got != want {
+			t.Errorf("%s:\netcd:  %.200s\nkitva: %.200s", c.name, want, got)
 		}
 	}
 }
