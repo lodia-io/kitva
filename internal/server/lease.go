@@ -10,9 +10,17 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/internal/mvcc"
+)
+
+// A grant's TTL is bounded as etcd's lessor bounds it: one above maxLeaseTTL is refused, and one below minLeaseTTL,
+// etcd's least at its default election timeout, is raised to it.
+const (
+	maxLeaseTTL = 9_000_000_000
+	minLeaseTTL = 2
 )
 
 type leaseServer struct {
@@ -30,18 +38,21 @@ func (l *leaseServer) LeaseGrant(ctx context.Context, r *pb.LeaseGrantRequest) (
 		}
 		id = int64(binary.BigEndian.Uint64(raw[:]) >> 1)
 	}
-	out := &pb.LeaseGrantResponse{ID: id, TTL: r.TTL}
+	out := &pb.LeaseGrantResponse{ID: id, TTL: max(r.TTL, minLeaseTTL)}
 	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
 		if err := s.room(mvcc.LeaseWeight, false); err != nil {
 			return nil, nil, err
 		}
-		if err := s.kv.GrantLease(id, r.TTL); err != nil {
+		if r.TTL > maxLeaseTTL {
+			return nil, nil, rpctypes.ErrGRPCLeaseTTLTooLarge
+		}
+		if err := s.kv.GrantLease(id, out.TTL); err != nil {
 			return nil, nil, err
 		}
-		s.expiry[id] = time.Now().Add(time.Duration(r.TTL) * time.Second)
+		s.expiry[id] = time.Now().Add(time.Duration(out.TTL) * time.Second)
 		out.Header = s.header()
 		out.Header.Revision = s.kv.Rev()
-		return []*kitvapb.Record{{Kind: &kitvapb.Record_LeaseGrant{LeaseGrant: &kitvapb.LeaseGrant{Id: id, Ttl: r.TTL}}}}, nil, nil
+		return []*kitvapb.Record{{Kind: &kitvapb.Record_LeaseGrant{LeaseGrant: &kitvapb.LeaseGrant{Id: id, Ttl: out.TTL}}}}, nil, nil
 	})
 	return out, err
 }

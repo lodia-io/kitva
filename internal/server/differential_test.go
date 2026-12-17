@@ -322,3 +322,41 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestALeaseIsGrantedAsEtcdGrantsIt(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	both := []*clientv3.Client{startEtcd(t), n.client}
+	ttls := []int64{0, -5, 1, 9_000_000_000, 9_000_000_001, 9_300_000_000}
+	var granted, held [2][]string
+	for i, ttl := range ttls {
+		for j, c := range both {
+			id := int64(100 + i)
+			g, err := pb.NewLeaseClient(c.ActiveConnection()).LeaseGrant(short(t), &pb.LeaseGrantRequest{ID: id, TTL: ttl})
+			if err == nil {
+				_, err = c.Put(short(t), fmt.Sprint("/lease/", id), "v", clientv3.WithLease(clientv3.LeaseID(id)))
+			}
+			granted[j] = append(granted[j], answer(g, err))
+		}
+	}
+	time.Sleep(time.Second)
+	for i := range ttls {
+		for j, c := range both {
+			id := int64(100 + i)
+			live, err := c.TimeToLive(short(t), clientv3.LeaseID(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys, err := c.Get(short(t), fmt.Sprint("/lease/", id), clientv3.WithCountOnly())
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[j] = append(held[j], fmt.Sprintf("granted %d, %d keys", live.GrantedTTL, keys.Count))
+		}
+	}
+	for i, ttl := range ttls {
+		if granted[0][i] != granted[1][i] || held[0][i] != held[1][i] {
+			t.Errorf("a grant of %d s:\netcd:  %s, a second later %s\nkitva: %s, a second later %s", ttl, granted[0][i], held[0][i], granted[1][i], held[1][i])
+		}
+	}
+}
