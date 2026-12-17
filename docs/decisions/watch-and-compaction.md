@@ -32,6 +32,10 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
   Once 1 MiB was dropped since the last time, the server hands free memory back to the system, after the history, which holds what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state takes tens of milliseconds.
   Go by itself would keep it for two to four minutes more, and does so with what a slow watcher's queue or a checkpoint being written still holds at that moment.
+- **Go collects sooner beside a large state.**
+  Go collects after a growth of 20 %, where by default it waits for the heap to double: while a start reads, and from the time a server's versions first weigh more than the history's least size until the process ends.
+  A smaller state keeps Go's 100 %, and a `GOGC` in the environment is left as it is.
+  The pace is the process's and not a server's, so the servers of one process, as in the tests, set it together: a start that ends leaves it at 20 % while another reads.
 - **A start replays the newest checkpoint, then the segments after it**, whose events become the history again and whose compactions take effect again.
   A checkpoint's header carries the compacted revision ([checkpoints and branches](checkpoints-and-branches.md)), and a compaction at or below the compacted revision changes nothing, so a start keeps the higher of the two and every compaction acknowledged before it.
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
@@ -60,6 +64,9 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A history without a bound outgrows its container.**
   `kube-apiserver` compacts every five minutes, so a client that rewrites a large object in a loop has every version held until then.
   In a container of 512 MiB, 100 MiB of objects of 5.9 KB took 1.2 million rewrites once the least size was an eighth of the limit, and with 256 MiB Kitva was killed at every start.
+- **Beside a large state the garbage weighs as much as the state.**
+  With 1 GiB of values and a million rewrites of 500 B over 5,000 keys, the history at its bound, Go held at most 3,048 MiB at its default and 1,997 at 20 %; 3,591 and 2,441 with 384 puts of 1.4 MiB after them; 3,445 to 3,667 and 2,191 to 2,222 in a start from that log.
+  The first process took 49.4 s of processor time against 38.8, and a start 3.4 to 3.6 s against 2.6 to 2.7: the values hold no pointers for the collector to follow.
 - **The oldest half goes**, so the history keeps the revisions a watch that fell behind is likeliest to resume from, and the next compaction comes only after as much was written again.
 - **A progress below a watch's start would bring back what the watch skips.**
   `clientv3` resumes a watch after the revision of the last response it got other than its creation, a progress included ([watch.go](https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/watch.go)), so a progress at the head to a watch from a later revision would resume it below its start after a lost stream.
@@ -82,7 +89,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit.
+- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `compact`, which gives memory back, `Replay` and `Restore`; `internal/server/collector.go` — Go's pace; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit.
+- `internal/server/collector_test.go` — `TestGoCollectsSoonerWhileAStartReadsAndOnceTheVersionsOutweighTheLeastSize`, `TestStartsSideBySideKeepGoCollectingSoonerUntilTheLastEnds`, `TestAGOGCInTheEnvironmentIsLeftAsItIs`, `TestAStandbyThatFollowsALargeStateHasGoCollectSooner`, `TestAStartFromACheckpointOfALargeStateHasGoCollectSooner`.
 - `internal/server/history_test.go` — `TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows`, `TestTheHistorysLeastSizeIsAnEighthOfTheMemoryAndAtMost256MiB`; `internal/mvcc/mvcc_test.go` — `TestEachVersionWeighsItsKeyItsValueAnd256Bytes`.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.

@@ -150,6 +150,7 @@ func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValu
 	}
 	s.kv.Restored(header.Revision, header.CompactRevision)
 	s.visible, s.history = header.Revision, nil
+	s.weighed()
 }
 
 // Replay implements ledger.State.
@@ -170,6 +171,7 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 		}
 	}
 	s.visible = s.kv.Rev()
+	s.weighed()
 }
 
 // compact applies a durable compaction to the state and to the watch history; one at or below the compacted
@@ -369,6 +371,7 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) ([]*proposal, er
 		}
 		s.mu.Lock()
 		s.visible = last
+		s.weighed()
 		for _, p := range segment {
 			if len(p.events) > 0 {
 				e := entry{p.rev, p.events}

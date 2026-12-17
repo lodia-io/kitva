@@ -107,7 +107,9 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
 		}
+		read := starting()
 		follow()
+		read()
 		err := led.Acquire(ctx, follow)
 		if err == nil {
 			err = led.Begin(ctx, n.Server)
