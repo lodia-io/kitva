@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -91,7 +93,7 @@ var calls = []struct {
 		h.must(a.Append(h.ctx, txn(2)))
 		for rev := int64(3); rev <= 4; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
-			h.must(a.Checkpoint(h.ctx, a.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			h.must(a.Checkpoint(h.ctx, a.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 		}
 		return aw, a.Collect
 	}},
@@ -99,7 +101,7 @@ var calls = []struct {
 		h.sourceUpToA()
 		_, err := Fork(h.ctx, h.mem, "t/", "x/")
 		h.must(err)
-		x, xw := h.branchWithACheckpoint()
+		x, xw := h.branchWithTwoCheckpoints()
 		return xw, x.Collect
 	}},
 }
@@ -400,34 +402,51 @@ func TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore(t *testing.T) {
 	}
 }
 
-func TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, aw := writer(h)
-		for i, c := range []struct {
-			mode mode
-			size int
-			want float64
-		}{{hold, 0, 30}, {fail, 0, 60}, {hold, 5 << 20, 70}, {hold, 0, 120}, {-1, 0, 240}, {-1, 5 << 20, 35}, {fail, 0, 30}, {-1, 0, 30}} {
-			h.must(a.Append(h.ctx, txn(int64(i+2))))
-			at := a.Loaded()
-			if c.mode >= 0 {
-				aw.on("create", key("t/", "checkpoint", at), c.mode)
-			}
-			sent := time.Now()
-			err := a.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: int64(i + 2)}, []*mvccpb.KeyValue{{Key: []byte("/k"), Value: make([]byte, c.size)}}, 0, 0)
-			if (err == nil) != (c.mode < 0) {
-				t.Errorf("checkpoint %d answered %v", i, err)
-			}
-			if got := aw.limits("create", key("t/", "checkpoint", at)); !slices.Equal(got, seconds(c.want)) {
-				t.Errorf("checkpoint %d was sent with %v, want %v s once", i, got, c.want)
-			}
-			if took := time.Since(sent); c.mode == hold && took != seconds(c.want)[0] {
-				t.Errorf("checkpoint %d ended after %v, want %v s", i, took, c.want)
-			}
-		}
-	})
+func TestEachObjectOfACheckpointIsSentFourTimesAtMostWithTwiceAsLongAfterACutAndAWarningForEachFailure(t *testing.T) {
+	random := make([]byte, 5<<20)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(random)
+	for _, c := range []struct {
+		name  string
+		modes []mode
+		value []byte
+		want  []float64
+	}{
+		{"cut once", []mode{hold}, nil, []float64{30, 60}},
+		{"landed with its answer lost, then refused", []mode{lose}, nil, []float64{30, 60}},
+		{"failed four times", []mode{fail, fail, fail, fail}, nil, []float64{30, 30, 30, 30}},
+		{"cut, failed and cut", []mode{hold, fail, hold}, nil, []float64{30, 60, 60, 120}},
+		{"of 5 MiB cut four times", []mode{hold, hold, hold, hold}, random, []float64{35, 70, 140, 280}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				logged := &logLines{}
+				h.log = slog.New(slog.NewTextHandler(logged, nil))
+				a, aw := writer(h)
+				k := key("t/", "checkpoint", a.Loaded())
+				for _, m := range c.modes {
+					aw.on("create", k, m)
+				}
+				err := a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: 1}, nil, []*mvccpb.KeyValue{{Key: []byte("/k"), Value: c.value}})
+				if (err == nil) != (len(c.modes) < 4) {
+					t.Errorf("the checkpoint answered %v", err)
+				}
+				if got := aw.limits("create", k); !slices.Equal(got, seconds(c.want...)) {
+					t.Errorf("sent with %v, want %v s", got, c.want)
+				}
+				warned := 0
+				for _, line := range logged.aboveInfo() {
+					if strings.Contains(line, "an object of a checkpoint cannot be written") {
+						warned++
+					}
+				}
+				if warned != len(c.modes) {
+					t.Errorf("%d warnings, want %d: %q", warned, len(c.modes), logged.aboveInfo())
+				}
+			})
+		})
+	}
 }
 
 func TestTheProbeSendsACallFourTimesAndWithTwiceAsLongAfterACut(t *testing.T) {

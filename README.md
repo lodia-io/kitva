@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no followers, and a checkpoint is built in memory before it is sent.
+It has no followers.
 
 ## What it gives
 
@@ -105,7 +105,7 @@ The directory of a `file://` journal must exist, its filesystem must be local an
 Run Kitva there as the user that owns the directory; root may run a `kitva fork` there too, which gives each file of a log it begins to that user, and a process of any other user cannot begin one, so its server does not start.
 A user namespace that does not map that user shows the overflow user, `nobody`, in its place: where it maps `nobody`, as Docker's `userns-remap` does, root there gives its files to `nobody` and a process of `nobody` passes for the owner, either of which shuts the owner's server out; where it maps neither, root there is refused too.
 After a change of user, give the directory to the new one with `chown -R <user> <directory>`.
-There the lock, each checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
+There the lock, each object of a checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 
 `kitva run` serves `/metrics`, `/livez` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.

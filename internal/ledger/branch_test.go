@@ -203,7 +203,7 @@ func TestABranchWhoseRootReadFailsOnceIsStillABranch(t *testing.T) {
 	})
 }
 
-func TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints(t *testing.T) {
+func TestASourceCollectsThePinnedCheckpointOnceTheBranchHasTwoCheckpoints(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -221,13 +221,18 @@ func TestASourceCollectsThePinnedCheckpointOnceTheBranchCheckpoints(t *testing.T
 		h.must(x.Begin(h.ctx, &recorded{}))
 		h.must(x.Append(h.ctx, txn(10)))
 		h.checkpoint(x, x.Loaded(), 10)
+		if pins := h.list("t/pins/"); len(pins) != 1 {
+			t.Errorf("after the branch's first checkpoint the source holds the pins %v, want the branch's", pins)
+		}
+		h.must(x.Append(h.ctx, txn(11)))
+		h.checkpoint(x, x.Loaded(), 11)
 		h.checkpoint(a, a.Loaded(), 3)
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, a.Loaded(), 4)
 		pins, checkpoints := h.list("t/pins/"), h.list("t/checkpoint/")
-		t.Logf("root %v; after the branch's checkpoint and two of the source's: pins %v, checkpoints %v", root, pins, checkpoints)
+		t.Logf("root %v; after two of the branch's checkpoints and two of the source's: pins %v, checkpoints %v", root, pins, checkpoints)
 		if len(pins) > 0 || len(checkpoints) > 0 && checkpoints[0] == key("t/", "checkpoint", 2) {
-			t.Errorf("the branch checkpointed and its pin still keeps the source's checkpoint 2")
+			t.Errorf("the branch checkpointed twice and its pin still keeps the source's checkpoint 2")
 		}
 	})
 }
@@ -400,10 +405,10 @@ func TestACollectionThatCannotReadAPinDeletesNothing(t *testing.T) {
 		_, err := Fork(h.ctx, h.mem, "t/", "x/")
 		h.must(err)
 		aw.on("get", "t/pins/x", fail, every)
-		h.must(a.Checkpoint(h.ctx, 3, &kitvapb.CheckpointHeader{Revision: 3}, nil, 0, 0))
+		h.must(a.Checkpoint(h.ctx, 3, &kitvapb.CheckpointHeader{Revision: 3}, nil, nil))
 		first := a.Collect(h.ctx)
 		h.must(a.Append(h.ctx, txn(4)))
-		h.must(a.Checkpoint(h.ctx, 4, &kitvapb.CheckpointHeader{Revision: 4}, nil, 0, 0))
+		h.must(a.Checkpoint(h.ctx, 4, &kitvapb.CheckpointHeader{Revision: 4}, nil, nil))
 		second := a.Collect(h.ctx)
 
 		x, _ := h.openAt("x/")
@@ -419,6 +424,40 @@ func TestACollectionThatCannotReadAPinDeletesNothing(t *testing.T) {
 		}
 		if loaded != nil || !state.has(3) {
 			t.Errorf("the branch lost its source to a collection that could not read its pin: Load %v, %s", loaded, state)
+		}
+	})
+}
+
+func TestAPinDeletedBetweenTheListingOfThePinsAndItsReadIsNoPin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, aw := h.open()
+		h.must(a.Acquire(h.ctx, func() {}))
+		h.must(a.Begin(h.ctx, &recorded{}))
+		h.must(a.Append(h.ctx, txn(2)))
+		h.checkpoint(a, 2, 2)
+		h.must(a.Append(h.ctx, txn(3)))
+		_, err := Fork(h.ctx, h.mem, "t/", "x/")
+		h.must(err)
+		x, _ := h.openAt("x/")
+		h.must(x.Load(h.ctx, &recorded{}))
+		h.must(x.Acquire(h.ctx, func() {}))
+		h.must(x.Begin(h.ctx, &recorded{}))
+		h.must(x.Append(h.ctx, txn(10)))
+		h.checkpoint(x, x.Loaded(), 10)
+		h.checkpoint(a, 3, 3)
+		h.must(a.Append(h.ctx, txn(4)))
+		aw.on("get", "t/pins/x", hold, meanwhile(func() {
+			h.must(x.Append(h.ctx, txn(11)))
+			h.checkpoint(x, x.Loaded(), 11)
+		})).open()
+		h.must(a.Checkpoint(h.ctx, 4, &kitvapb.CheckpointHeader{Revision: 4}, nil, nil))
+		err = a.Collect(h.ctx)
+		checkpoints, log := h.list("t/checkpoint/"), h.mem.Indexes("t/")
+		t.Logf("the collection: %v; the pins %v, the checkpoints %v and the log %v", err, h.list("t/pins/"), checkpoints, log)
+		if err != nil || slices.Contains(checkpoints, key("t/", "checkpoint", 2)) || slices.Contains(log, 2) {
+			t.Errorf("a collection whose pin was deleted before it was read: %v, the checkpoints %v and the log %v, want no error and nothing below 3", err, checkpoints, log)
 		}
 	})
 }

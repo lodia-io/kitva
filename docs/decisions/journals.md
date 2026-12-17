@@ -8,7 +8,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 - **A journal holds objects and logs.**
   An object is a whole value under a key: created if absent, replaced under a tag, read with its tag, listed by directory and deleted (`Get`, `Create`, `Replace`, `List`, `Delete`).
   A log is named by a string and holds entries at indexes from 1: an entry is appended if its index is absent, read and trimmed (`Append`, `Read`, `Trim`), and a log is never listed.
-  Kitva's objects are `<prefix>lock`, `<prefix>root`, `<prefix>checkpoint/<20 digits>`, `<prefix>pins/<name>` and the probe's `<prefix>probe/<id>/objects/…`.
+  Kitva's objects are `<prefix>lock`, `<prefix>root`, a checkpoint's header object `<prefix>checkpoint/<20 digits>` and its parts `<prefix>checkpoint/<20 digits>.<64 hex digits>`, `<prefix>pins/<name>` and the probe's `<prefix>probe/<id>/objects/…`.
   Its logs are the one its own prefix names, the probe's `<prefix>probe/<id>/`, and a branch's reads of its source's log up to `through`.
   A prefix is empty or ends in a slash.
   A key is segments joined by slashes, each one or more of the ASCII letters, the digits, `.`, `_` and `-`, none starting with a dot: Kitva sends no other name, each is a name of its own, in the case of a letter too, and no byte of one is a pattern.
@@ -212,7 +212,7 @@ Its tests are in the package: a disk in memory, with a page cache and names that
 - **The probe proves what could let two writers in or lose an acknowledged write**, at every start: that a create and an append are refused when the key or index exists, that a replace under a tag the object no longer has is refused, that tags change with the bytes, and that what was written is read back.
   The rest is the kit's, among it that the tag a create answered is one a replace accepts, and the races: the kit runs when a journal is written, not at every start.
 - **The store's identity is a field of every request, not of every answer**, since a provider that answers from another store has already run the call; it is a field of the first message of a stream, in the proto, so that a provider written in another language sees it.
-- **Streams**, because a checkpoint is as large as the state and gRPC's default limit for a message is 4 MiB.
+- **Streams**, because a segment and an object of a checkpoint are up to 8 MiB and gRPC's default limit for a message is 4 MiB.
 - **The prefix is a parameter and not a path**, since a path is the directory of `file://` and the socket of `unix://`, and on `s3://` a path that a reader drops puts two tenants in one prefix by a mistake of spelling.
 
 ## Rejected

@@ -15,7 +15,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -201,7 +200,9 @@ func TestAStaleCollectorDeletesNothing(t *testing.T) {
 		h.must(w1.Acquire(h.ctx, func() {}))
 		h.must(w1.Begin(h.ctx, &recorded{}))
 		h.must(w1.Append(h.ctx, txn(2)))
+		h.must(w1.Checkpoint(h.ctx, w1.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
 		h.must(w1.Append(h.ctx, txn(3)))
+		h.must(w1.Checkpoint(h.ctx, w1.Cut(), &kitvapb.CheckpointHeader{Revision: 3}, nil, nil))
 		lock := w1w.on("*", "t/lock", hold, every)
 
 		w2, _ := h.open()
@@ -209,22 +210,16 @@ func TestAStaleCollectorDeletesNothing(t *testing.T) {
 		h.must(w2.Begin(h.ctx, &recorded{}))
 		h.must(w2.Append(h.ctx, txn(4)))
 		h.must(w2.Append(h.ctx, txn(5)))
-		h.must(w2.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 4}, nil, 0, 0))
-		h.must(w2.Checkpoint(h.ctx, 6, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0))
+		h.must(w2.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 4}, nil, nil))
+		h.must(w2.Checkpoint(h.ctx, 6, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil))
 		segments := h.mem.Indexes("t/")
 
 		collected := make(chan error, 1)
-		go func() {
-			if err := w1.Checkpoint(h.ctx, 3, &kitvapb.CheckpointHeader{Revision: 3}, nil, 0, 0); err != nil {
-				collected <- err
-				return
-			}
-			collected <- w1.Collect(h.ctx)
-		}()
+		go func() { collected <- w1.Collect(h.ctx) }()
 		synctest.Wait()
 		lock.open()
 		err := <-collected
-		t.Logf("W1's collection, its floor 5 past its loaded 3: %v; log %v, checkpoints %v", err, h.mem.Indexes("t/"), h.list("t/checkpoint/"))
+		t.Logf("W1's collection, its floor 2 below the lock's: %v; log %v, checkpoints %v", err, h.mem.Indexes("t/"), h.list("t/checkpoint/"))
 		if !errors.Is(err, ErrFenced) {
 			t.Errorf("the stale collector was not refused: %v", err)
 		}
@@ -252,7 +247,7 @@ func TestACollectionWaitsForAWriteOfTheLockAskedAfterItsFloor(t *testing.T) {
 
 		collected := make(chan error, 1)
 		go func() {
-			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0); err != nil {
+			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil); err != nil {
 				collected <- err
 				return
 			}
@@ -280,9 +275,9 @@ func TestACollectionCutShortGoesOnFromItsLastWholeBatch(t *testing.T) {
 		for rev := int64(2); rev <= 250; rev++ {
 			h.must(w.Append(h.ctx, txn(rev)))
 		}
-		h.must(w.Checkpoint(h.ctx, 250, &kitvapb.CheckpointHeader{Revision: 250}, nil, 0, 0))
+		h.must(w.Checkpoint(h.ctx, 250, &kitvapb.CheckpointHeader{Revision: 250}, nil, nil))
 		h.must(w.Append(h.ctx, txn(251)))
-		h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, 0, 0))
+		h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, nil))
 		var trimmed []uint64
 		h.mem.OnLanded(func(c mem.Call) {
 			if c.Op == "trim" && c.Log == "t/" {
@@ -324,13 +319,13 @@ func TestACollectionCutShortGoesOnFromItsLastWholeBatch(t *testing.T) {
 		h.must(s.Acquire(h.ctx, func() { _ = s.Load(h.ctx, state) }))
 		h.must(s.Begin(h.ctx, state))
 		trimmed = nil
-		h.must(s.Collect(h.ctx))
+		h.checkpoint(s, s.Loaded(), 252)
 		t.Logf("the next writer's collection trimmed %d indexes; the log %v", len(trimmed), h.mem.Indexes("t/"))
 		if len(trimmed) == 0 || trimmed[0] != 101 {
 			t.Errorf("the next writer's collection did not start right after the first batch's end, 100: %v", trimmed)
 		}
-		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 251, 252}) {
-			t.Errorf("the log keeps %v at or below 250 besides the term start", got)
+		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 252}) {
+			t.Errorf("the log keeps %v at or below 251 besides the term start", got)
 		}
 	})
 }
@@ -366,6 +361,7 @@ func TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver(t *testing.T) {
 		if restores != 0 {
 			t.Fatalf("S restored %d times; it was to keep up by following", restores)
 		}
+		h.checkpoint(s, s.Loaded(), rev)
 		for range 10 {
 			rev++
 			h.must(s.Append(h.ctx, txn(rev)))
@@ -421,7 +417,7 @@ func TestCollectionsAskedWhileOneWaitsForTheLockRunAsOne(t *testing.T) {
 		checkpoint := func() uint64 {
 			rev++
 			h.must(w.Append(h.ctx, txn(rev)))
-			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 			return w.Loaded()
 		}
 		rev++
@@ -478,7 +474,7 @@ func TestACollectionKeepsWhatACheckpointInFlightNeeds(t *testing.T) {
 		h.must(w.Append(h.ctx, txn(5)))
 		inFlight := ww.on("create", key("t/", "checkpoint", 5), hold)
 		written := make(chan error, 1)
-		go func() { written <- w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0) }()
+		go func() { written <- w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil) }()
 		<-inFlight.reached
 		h.must(w.Collect(h.ctx))
 		t.Logf("with checkpoint 5 in flight: checkpoints %v, log %v, the lock's floor %d", h.list("t/checkpoint/"), h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor)
@@ -499,7 +495,7 @@ func TestACallsCancellationEndsOnlyItsOwnWait(t *testing.T) {
 		h.must(w.Begin(h.ctx, &recorded{}))
 		for rev := int64(2); rev <= 4; rev++ {
 			h.must(w.Append(h.ctx, txn(rev)))
-			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 		}
 		held := ww.on("replace", "t/lock", hold, every)
 		ctx, cancel := context.WithCancel(h.ctx)
@@ -546,7 +542,7 @@ func TestACollectionStopsWithItsWriter(t *testing.T) {
 		{"the delete of old checkpoints", "delete", "t/checkpoint/*", false},
 		{"a trim", "trim", "*", false},
 		{"the delete of a branch's pin", "delete", "t/pins/x", true},
-		{"the write of the lock that carries a branch's through", "replace", "x/lock", true},
+		{"the write of the lock that raises a branch's floor", "replace", "x/lock", true},
 	} {
 		for _, e := range ends {
 			t.Run(e.how+" in "+c.call, func(t *testing.T) {
@@ -555,7 +551,7 @@ func TestACollectionStopsWithItsWriter(t *testing.T) {
 					defer h.close()
 					l, lw := h.sourceWithAPin()
 					if c.branch {
-						l, lw = h.branchWithACheckpoint()
+						l, lw = h.branchWithTwoCheckpoints()
 					}
 					held := lw.on(c.op, c.key, hold)
 					collected := make(chan error, 1)
@@ -718,10 +714,10 @@ func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
 	}{
 		{"the list of a branch's checkpoints", func(h *harness) *Ledger {
 			h.sourceWithAPin()
-			x, _ := h.branchWithACheckpoint()
+			x, _ := h.branchWithTwoCheckpoints()
 			h.must(x.Collect(h.ctx))
-			h.must(x.Append(h.ctx, txn(11)))
-			h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 11}, nil, 0, 0))
+			h.must(x.Append(h.ctx, txn(12)))
+			h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 12}, nil, nil))
 			return x
 		}, func(c mem.Call) bool { return c.Op == "list" && c.Keys[0] == "x/checkpoint/" }},
 		{"the read of a pin", func(h *harness) *Ledger {
@@ -735,9 +731,9 @@ func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
 			for rev := int64(2); rev <= 350; rev++ {
 				h.must(w.Append(h.ctx, txn(rev)))
 			}
-			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, nil))
 			h.must(w.Append(h.ctx, txn(351)))
-			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, nil))
 			return w
 		}, func(c mem.Call) bool { return c.Op == "trim" && c.Log == "t/" }},
 	} {
@@ -799,9 +795,9 @@ func TestACollectionSeesItsWritersEndWithoutWaitingForItsContext(t *testing.T) {
 			for rev := int64(2); rev <= 350; rev++ {
 				h.must(w.Append(h.ctx, txn(rev)))
 			}
-			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, nil))
 			h.must(w.Append(h.ctx, txn(351)))
-			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, nil))
 			return w
 		}, func(c mem.Call) bool { return c.Op == "trim" && c.Log == "t/" }},
 	} {
@@ -859,18 +855,18 @@ func TestACollectionAskedAfterItsWriterEndedWritesNothing(t *testing.T) {
 			for rev := int64(2); rev <= 250; rev++ {
 				h.must(w.Append(h.ctx, txn(rev)))
 			}
-			h.must(w.Checkpoint(h.ctx, 250, &kitvapb.CheckpointHeader{Revision: 250}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 250, &kitvapb.CheckpointHeader{Revision: 250}, nil, nil))
 			h.must(w.Append(h.ctx, txn(251)))
-			h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, 251, &kitvapb.CheckpointHeader{Revision: 251}, nil, nil))
 			ww.on("trim", key("t/", "log", 101)+"*", fail)
 			if err := w.Collect(h.ctx); err == nil {
 				h.t.Fatal("the first collection did not fail at its second batch")
 			}
 			return w
 		}},
-		{"a branch whose lock carries through", func(h *harness) *Ledger {
+		{"a branch that deleted its pin", func(h *harness) *Ledger {
 			h.sourceWithAPin()
-			x, _ := h.branchWithACheckpoint()
+			x, _ := h.branchWithTwoCheckpoints()
 			h.must(x.Collect(h.ctx))
 			return x
 		}},
@@ -921,9 +917,9 @@ func TestACollectionQueuedWhenItsWriterEndsWritesNothing(t *testing.T) {
 				for rev := int64(2); rev <= 350; rev++ {
 					h.must(w.Append(h.ctx, txn(rev)))
 				}
-				h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, 0, 0))
+				h.must(w.Checkpoint(h.ctx, 350, &kitvapb.CheckpointHeader{Revision: 350}, nil, nil))
 				h.must(w.Append(h.ctx, txn(351)))
-				h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, 0, 0))
+				h.must(w.Checkpoint(h.ctx, 351, &kitvapb.CheckpointHeader{Revision: 351}, nil, nil))
 				held := ww.on("trim", key("t/", "log", 101)+"*", hold)
 				running := make(chan error, 1)
 				go func() { running <- w.Collect(h.ctx) }()
@@ -993,7 +989,7 @@ func TestEveryCallThatJoinsTheWaitingCollectionReturns(t *testing.T) {
 		h.must(w.Begin(h.ctx, &recorded{}))
 		checkpoint := func(rev int64) {
 			h.must(w.Append(h.ctx, txn(rev)))
-			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 		}
 		checkpoint(2)
 		checkpoint(3)
@@ -1034,7 +1030,7 @@ func TestEveryCallThatAsksForACollectionIsAnswered(t *testing.T) {
 		h.must(w.Begin(h.ctx, &recorded{}))
 		for rev := int64(2); rev <= 3; rev++ {
 			h.must(w.Append(h.ctx, txn(rev)))
-			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+			h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 		}
 		h.must(w.Collect(h.ctx))
 		for round := range 3000 {
@@ -1059,56 +1055,6 @@ func TestEveryCallThatAsksForACollectionIsAnswered(t *testing.T) {
 			case <-answered:
 			case <-time.After(time.Minute):
 				t.Fatalf("round %d: a call that asked for a collection was never answered", round)
-			}
-		}
-	})
-}
-
-func TestMemoryGoesBackOnceOneMiBWentThroughIt(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		state := func(size int) []*mvccpb.KeyValue {
-			return []*mvccpb.KeyValue{{Key: []byte("k"), Value: make([]byte, size), ModRevision: 2, CreateRevision: 2, Version: 1}}
-		}
-		begin := func(l *Ledger) {
-			h.must(l.Acquire(h.ctx, func() {}))
-			h.must(l.Begin(h.ctx, &recorded{}))
-		}
-		write := func(l *Ledger, size int) {
-			h.must(l.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: state(size)[0]}}}}}}))
-		}
-		checkpoint := func(l *Ledger, size int) {
-			h.must(l.Checkpoint(h.ctx, l.Loaded(), &kitvapb.CheckpointHeader{Revision: 2}, state(size), 0, 0))
-		}
-		a, _ := h.open()
-		b, _ := h.open()
-		c, _ := h.open()
-		begin(a)
-		const small, medium, large = 1 << 10, 400 << 10, 1 << 20
-		for _, step := range []struct {
-			name  string
-			do    func()
-			freed uint32
-		}{
-			{"a small checkpoint", func() { write(a, small); checkpoint(a, small) }, 0},
-			{"a checkpoint of 1 MiB", func() { write(a, small); checkpoint(a, large) }, 1},
-			{"a start from it", func() { h.must(b.Load(h.ctx, &recorded{})) }, 1},
-			{"a small checkpoint once that state is gone", func() { write(a, small); checkpoint(a, small) }, 1},
-			{"a small checkpoint after a small one", func() { write(a, small); checkpoint(a, small) }, 0},
-			{"a checkpoint of 400 KiB", func() { write(a, small); checkpoint(a, medium) }, 0},
-			{"a second one", func() { write(a, small); checkpoint(a, medium) }, 0},
-			{"a third one", func() { write(a, small); checkpoint(a, medium) }, 1},
-			{"a small checkpoint after 1 MiB of log", func() { write(a, large); checkpoint(a, small) }, 1},
-			{"a start from 1 MiB of log", func() { write(a, large); a.Release(h.ctx); begin(c) }, 0},
-			{"its first checkpoint, a small one", func() { write(c, small); checkpoint(c, small) }, 1},
-		} {
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			step.do()
-			runtime.ReadMemStats(&after)
-			if got := after.NumForcedGC - before.NumForcedGC; got != step.freed {
-				t.Errorf("%s gave memory back %d times, want %d", step.name, got, step.freed)
 			}
 		}
 	})

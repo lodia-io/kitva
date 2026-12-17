@@ -362,7 +362,7 @@ var busyAtTheStop = []busy{
 		answered := make(chan error, 1)
 		go func() { answered <- n.Checkpoint(ctx) }()
 		return func() { t.Logf("the checkpoint answered %v", <-answered) }
-	}, "checkpoint failed"},
+	}, "an object of a checkpoint cannot be written"},
 }
 
 func (c busy) stop(t *testing.T, cut func(context.Context) error) (aboveInfo []string) {
@@ -919,7 +919,12 @@ func TestAForcedCheckpointThatIsNotWrittenFails(t *testing.T) {
 	if err == nil {
 		t.Errorf("the forced checkpoint answered nil though it was not written")
 	}
-	want := []string{`level=WARN msg="checkpoint failed" err="the checkpoint's create is cut"`}
+	k := fmt.Sprintf("t/checkpoint/%020d", 4)
+	var want []string
+	for send := 1; send <= 4; send++ {
+		want = append(want, fmt.Sprintf(`level=WARN msg="an object of a checkpoint cannot be written" key=%s send=%d err="the checkpoint's create is cut"`, k, send))
+	}
+	want = append(want, fmt.Sprintf(`level=WARN msg="checkpoint failed" err="ledger: %s: the checkpoint's create is cut"`, k))
 	if got := logged.aboveInfo(); !slices.Equal(got, want) {
 		t.Errorf("the forced checkpoint whose create failed logged %q above INFO, want %q", got, want)
 	}
@@ -1056,8 +1061,16 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	}
 
 	checkpoint(y)
+	if pins, _ := mem.List(t.Context(), "t/pins/"); len(pins) != 1 {
+		t.Fatalf("the branch has one checkpoint of its own and the source holds the pins %v", pins)
+	}
+	_, at := counter(t, y.client)
+	if _, err := bump(t.Context(), y.client, at, 1001); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint(y)
 	if pins, _ := mem.List(t.Context(), "t/pins/"); len(pins) != 0 {
-		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
+		t.Fatalf("the branch has two checkpoints of its own and the source holds %v", pins)
 	}
 	write(61, 64)
 	checkpoint(a)
@@ -1067,7 +1080,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	y.stopInOrder(t)
 	z := startNode(t, mem, "x/", nil)
 	z.waitServing(t)
-	if n, _ := counter(t, z.client); n != 1000 {
+	if n, _ := counter(t, z.client); n != 1001 {
 		t.Fatalf("the branch after a restart from its own checkpoint: %d", n)
 	}
 }

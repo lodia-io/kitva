@@ -1,32 +1,55 @@
-# A checkpoint is one object taken from pointers beside the writes, and a branch is a prefix that names its source and copies nothing
+# A checkpoint is a header object and parts taken from pointers beside the writes, and a branch is a prefix that names its source and copies nothing
 
-Decided 2026-12-07, changed 2026-12-13.
+Decided 2026-12-07, changed 2026-12-13 and 2026-12-18.
 Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Checkpoint`, `Collect`) and `internal/ledger/branch.go` (`Fork`) hold it, `kitva fork` and `POST /checkpoint` call it.
 
 ## Decision
 
-- **A checkpoint is one object**, `checkpoint/<index, 20 digits>`: a header (the revision, the compacted revision, the log's index, the term, the leases) and every key that lives at that revision, each a length-delimited `mvccpb.KeyValue`.
+- **A checkpoint is a header object and parts**, all directly under `checkpoint/`.
+  It holds one sequence: the leases, each a length-delimited `LeaseGrant` in the order of their ids, then every key that lives at that revision, each a length-delimited `mvccpb.KeyValue` in order.
+  A part, `<index, 20 digits>.<its SHA-256, 64 hex digits>`, is one zstd frame cut from that sequence.
+  The header object, `<index, 20 digits>`, is the CRC-32C of what follows in four bytes, then zstd frames: the first holds the length-delimited `CheckpointHeader` (the format, 1 now, the revision, the compacted revision, the term, the term starts at or below its index, the numbers of leases and of keys, and each part's SHA-256), the rest what follows the last part.
+  A small state has no part, only the header object.
   A start from it answers `Compact` by the compacted revision and holds nothing below the checkpoint's revision ([watch and compaction](watch-and-compaction.md)).
   It is taken between two batches, where the state and the log's end agree, from pointers, and the write of it runs beside the writes of the log.
+  `Cut` gives the index it is taken at and starts the log's count anew, so one that fails is tried again after as many segments as a checkpoint waits for; `Checkpoint` takes that index.
+- **Writing.**
+  The encoder is klauspost/compress' zstd at its fastest level, with a window of 1 MiB, one goroutine and low memory.
+  A part is cut before a lease or a key once the part's bytes and those the encoder still holds reach 6 MiB, so with a request's limit it stays under the 8 MiB that the journals' kit proves.
+  Two parts are on their way while a third is filled, in three buffers, and a buffer is used again only once the first send of its part was answered with success: a call that was cut may still be reading it, and a part must hold what its name says.
+  The header object is created once every part was answered.
+  A key is let go once it is encoded, so a version replaced since the cut does not stay for the whole checkpoint.
+  A checkpoint that fails before its header object was first sent deletes the parts it sent, with one `Delete`, since no header can name them, unless its node stops: the parts of a node that stops or is killed go with the collections of the next two checkpoints.
+  No index is tried twice by one node, or a late delete could take a part of the second try: at the index of the last checkpoint it wrote `Checkpoint` answers that it is there, and at the index of one that failed with that failure.
+- **Reading.**
+  Both objects are checked whole before a byte of them is decoded, since a frame's own checksum stands at its end, after a damaged length was believed: the header object against its CRC-32C, a part against its name.
+  Four parts are read at a time, each checked and decoded as it arrives, and the numbers of leases and keys must be the header's.
+  A start and `Fork` look at header objects alone: the keys under `checkpoint/` whose last segment has no dot.
 - **When one is written.**
   Once the log after the last has 4,096 segments (`-checkpoint-segments`), or 64 MiB (`-checkpoint-bytes`) and no less than the state holds, and on `POST /checkpoint` on the admin port.
 - **Garbage collection.**
-  The two newest checkpoints are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start, but on a branch with one checkpoint of its own, which deleted its pin at that checkpoint.
-  Everything older is deleted by a collection that starts after the checkpoint is written, but each term's first segment, which an earlier writer's late append must still meet; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
-  The old checkpoints go in one `Delete`.
+  The two newest checkpoints that this node read whole or wrote are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start.
+  The floor comes from those two, never from a listing, and a node that knows fewer collects nothing.
+  Every object under `checkpoint/` whose index is below the floor is deleted, unless a pin names that index, by a collection that starts after the checkpoint is written.
+  So the parts of a checkpoint whose header object never landed go with the next two checkpoints, with no list of orphans, and a header object whose create was cut and landed after its parts were deleted is below the floor, where no start reads it and the next collection deletes it.
+  A part above the floor is never deleted because no header names it yet: its header may be on its way.
+  An index belongs to one writer, since a term begins with an append, so two writers never share a checkpoint's objects.
+  The log after the floor is kept, but each term's first segment, which an earlier writer's late append must still meet, is kept below it too; a checkpoint's header lists the term starts at or below its index, so a start from it keeps them too.
+  The objects go in one `Delete`.
   The log goes by `Trim`, in ascending batches of 100 indexes, from where the last collection stopped, and no log is listed: the collector has restored or followed every index it trims, so it knows each term start among them.
   The lock's `collected` moves up past each batch that was wholly trimmed, so that a collection cut short goes on from there ([the lock](the-lock.md)).
 - **Nothing is deleted or trimmed before the lock carries a floor at or above it.**
   A collection asks for the older checkpoint's index as the lock's floor, waits until a write of the lock that carries it has taken effect, unless the lock carries it already, and only then lists the pins and deletes and trims, so a writer that was replaced removes nothing above the floor its lock already carried ([the lock](the-lock.md)).
 - **Collections are combined.**
   A checkpoint, once written, asks for a collection; one runs at a time, and every checkpoint written while it runs joins the one that starts after it, which lists the checkpoints only then, so it covers them all, and at most one collection waits however fast checkpoints come.
-  No checkpoint waits for its collection but the one `POST /checkpoint` writes, which answers once a collection that listed it is over, with that collection's error; when that error is nil, the lock carries a floor at or above the checkpoint before it.
+  No checkpoint waits for its collection but the one `POST /checkpoint` writes, which answers once a collection that listed it is over, with that collection's error; when that error is nil and the writer knows two checkpoints whole, the lock carries a floor at or above the older of them, and a writer that knows fewer collected nothing (below).
   A collection runs until it is over or its writer is stopped or fenced, whatever becomes of the calls that asked for it: a call's context bounds only its own wait, so a call that joined is never ended by another's.
   One that its writer's stop ends is logged at INFO, since a stop is no failure: a call whose error is a cancellation once the stop has begun ([the lock](the-lock.md)), a wait the stop ends, or a check before a write that finds the writer stopped.
   One that a fence or any other error ends is logged as a warning, a call's error other than a cancellation after the stop among them.
 - **The deadlines of a checkpoint and a collection grow without an end.**
   A checkpoint's read, a delete and a trim get half a minute before they are cut ([the lock](the-lock.md)), and are sent again with twice as long until they end otherwise, a collection's within the same collection, so that no size and no link is too much for them.
-  A checkpoint's write gets half a minute and a second for each MiB, and is not sent again, since the state has moved on: the next checkpoint gets twice as long, and one that lands sets that back.
+  Each create of a checkpoint's object is sent four times at most, with half a minute and a second for each MiB, twice as long after a cut, and a warning for each failure.
+  A create that is refused is one of its own sends that landed: a part's name is its content, and the header object's index is this writer's.
   Before each send a collection checks that its writer is neither stopped nor fenced.
 - **A branch is a prefix whose `root` object names its source**: `{parent, checkpoint, through}`, the source's newest checkpoint and the last segment of its log.
   It starts from that checkpoint and the source's segments up to `through`, read in place, and so inherits every compaction its source made up to there, and writes its own log from `through + 1` under its own prefix.
@@ -35,8 +58,9 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   It lists no log, and a source with neither a checkpoint nor a log is refused.
 - **A pin keeps what a branch reads.**
   `pins/<branch>` in the source names the checkpoint and the segments the branch reads, and collection never deletes or trims past it.
-  The branch deletes the pin once it has a checkpoint of its own, and only after it raised its own floor to `through` the same way, so that a node of the branch still reading the source below `through` starts over from the branch's checkpoint.
-  Two branches whose names flatten alike share one pin, which the first of them to have a checkpoint deletes for both (below).
+  The branch deletes the pin in the collection that raises its own floor to the older of two checkpoints of its own, after the lock carries that floor, so that its source's checkpoint stays until two of its own follow, as every node keeps its last good checkpoint, and a node of the branch still reading the source below `through` starts over from the branch's checkpoint.
+  A pin that a collection listed and no longer finds is no pin.
+  Two branches whose names flatten alike share one pin, which the first of them to have two checkpoints deletes for both (below).
   `Fork` writes the pin, then reads the source's lock: a floor above the pinned checkpoint means a collection may have deleted what the pin names, and a source without a lock has no floor to check, so either fails the fork and leaves the pin behind.
 - **A branch's first writer takes a term above its source's**, the highest its reading of the log has seen, so a branch of a source that had a takeover begins.
 - **`kitva fork -from <url> -to <url>`** makes the branch; the two URLs name one journal, as `-journal` of `kitva run` does ([journals](journals.md)).
@@ -48,6 +72,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
 - **A checkpoint costs as much as the state is large**, so the log must have grown as much to be worth one.
   A rule of a checkpoint every 512 segments whatever the state's size made a writer holding 200 MiB hold 1.7 GiB.
 - **Two checkpoints are kept** because a start must survive the newest being unreadable.
+- **Parts** hold a checkpoint in three buffers of 6 MiB whatever the state's size, where one object of the whole state needed as much memory again for the moment, and S3 takes at most 5 GiB in one `PUT` ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UploadingObjects.html)).
 - **Collections are combined** because each waits for a write of the lock, while a small state can checkpoint faster than a slow journal answers: at `-checkpoint-segments 20` under etcd's `EtcdHighTraffic`, with a collection per checkpoint and a lock written every 2 s whose next write each waited for, a writer wrote 409 checkpoints in its first 16 s, a dump then held 377 of their goroutines waiting in `Collect`, and a `POST /checkpoint` sent 15 s earlier had not answered.
 - **A branch that reads its source in place** is ready as soon as its `root` exists: in the lab, registered in 0.2 s with its instance leading at 0.4 s, its prefix holding 7 objects of 765 bytes and the source never asked for anything.
 
@@ -63,16 +88,16 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   How `Fork` creates and removes its pin is not settled: a fork that fails leaves its pin, and children whose names flatten alike share one pin key, so one branch's checkpoint deletes the other's pin, and the source may then collect what that branch still reads: the branch may serve without writes the source acknowledged, and once the pinned checkpoint is collected it never starts again, so the writes it acknowledged itself are lost.
 - **Each term's first segment stays for good**: a few hundred bytes per takeover.
   Nothing lists the log, so they slow no listing.
-- **A checkpoint is built in memory and written as one `Create`**: a state of 1 GiB needs 1 GiB more for the moment, and S3's limit for one `PUT` is 5 GiB ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UploadingObjects.html)).
-  A multipart upload from a stream is the fix.
-- **A checkpoint is neither compressed nor incremental.**
+- **A checkpoint is not incremental**: each holds the whole state.
+- **A writer collects nothing until it knows two checkpoints whole**: one whose start restored a checkpoint collects after its own first, and a standby that kept up by following the log knows none of the writer's and collects after two of its own.
 - **The collection shares the journal with the holder's reads of the lock**, and a journal that stalls under a large delete makes them miss their window ([the lock](the-lock.md)).
   A request trims 100 indexes at most, since thousands of deletes in one request kept a store from answering a write of the lock for seconds.
 
 ## Code
 
-- `internal/ledger/checkpoint.go` — `Checkpoint`, `Collect`, `CollectSoon`, `ask`, `collectOnce`, `uncut`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
-- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its write of the lock, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestACollectionThatIsOverMakesTheHolderWriteNothing`, `TestCollectionsAskedWhileOneWaitsForTheLockRunAsOne`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionStopsWithItsWriter`, `TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns`, `TestACollectionEndedByAFailedTrimWhileItsWriterLivesWarns`, `TestACallThatFailsOtherwiseThanByItsWritersStopWarns`, `TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced`, `TestACollectionAskedAfterItsWriterEndedWritesNothing`, `TestACollectionQueuedWhenItsWriterEndsWritesNothing`, `TestACollectionLeavesNoGoroutineBehind`, `TestEveryCallThatJoinsTheWaitingCollectionReturns`, `TestEveryCallThatAsksForACollectionIsAnswered`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin deleted at the branch's first checkpoint and not before, a branch's prefix that holds a lock or is empty.
-- `internal/ledger/deadline_test.go` — `TestACheckpointThatWasCutGivesTheNextTwiceAsLongUntilOneLands`, `TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore`, `TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce`.
+- `internal/ledger/checkpoint.go` — `Cut`, `Checkpoint`, `parts`, `create`, `readCheckpoint`, `Collect`, `CollectSoon`, `ask`, `collectOnce`, `uncut`, `collect`; `internal/ledger/branch.go` — `Fork`, `pinKey`; `proto/kitva/v1/kitva.proto` — `CheckpointHeader` and `Root`.
+- `internal/ledger/parts_test.go` — `TestACheckpointIsWrittenAsPartsWithTheLeasesFirstAndRestoresWhole`, `TestAPartIsCutOnceItsBytesAndThoseTheEncoderHoldsReachItsSize`, `TestEachObjectOfACheckpointIsCheckedWholeBeforeAByteOfItIsDecoded`, `TestTwoPartsAreOnTheirWayAtOnceAndABufferIsFilledAgainOnlyOnceItsFirstSendSucceeded`, `TestAKeyIsLetGoOnceItIsEncoded`, `TestCutReturnsTheLastIndexAndStartsTheLogsCountAnew`, `TestNoIndexIsTriedTwice`, `TestAStoreWhoseSpaceEndsMidCheckpointHoldsNoMoreAfterTwentyTriesThanAfterOne`, `TestTheCheckpointOfANodeThatStopsSendsNothingOnceItStopped`, `TestTheStartAndAForkTakeHeadersAlone`, `TestACollectionDeletesEveryObjectOfACheckpointBelowItsFloorUnlessAPinNamesItsIndex`, `TestACollectionsFloorComesFromCheckpointsItsNodeReadWholeOrWroteAndNeverFromAList`.
+- `internal/ledger/checkpoint_test.go` — the term starts kept, a stale collector, a collection that waits for its write of the lock, `TestACollectionCutShortGoesOnFromItsLastWholeBatch`, `TestAStandbyThatKeptUpTrimsOneIntervalOnceItTakesOver`, `TestACollectionThatIsOverMakesTheHolderWriteNothing`, `TestCollectionsAskedWhileOneWaitsForTheLockRunAsOne`, `TestACollectionKeepsWhatACheckpointInFlightNeeds`, `TestACallsCancellationEndsOnlyItsOwnWait`, `TestACollectionStopsWithItsWriter`, `TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns`, `TestACollectionEndedByAFailedTrimWhileItsWriterLivesWarns`, `TestACallThatFailsOtherwiseThanByItsWritersStopWarns`, `TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced`, `TestACollectionAskedAfterItsWriterEndedWritesNothing`, `TestACollectionQueuedWhenItsWriterEndsWritesNothing`, `TestACollectionLeavesNoGoroutineBehind`, `TestEveryCallThatJoinsTheWaitingCollectionReturns`, `TestEveryCallThatAsksForACollectionIsAnswered`; `internal/ledger/branch_test.go` — a branch's standby behind its source's collection, forks racing a collection, a source without a lock, a source that had a takeover, the pin kept until the branch's second checkpoint, a pin deleted between the listing and its read, a branch's prefix that holds a lock or is empty.
+- `internal/ledger/deadline_test.go` — `TestEachObjectOfACheckpointIsSentFourTimesAtMostWithTwiceAsLongAfterACutAndAWarningForEachFailure`, `TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore`, `TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce`.
 - `internal/server/server.go` — `checkpoint`, the rule for when one is written; `cmd/kitva/main.go` — `fork`, `POST /checkpoint`.
 - `internal/server/takeover_test.go` — `TestACheckpointBoundsTheLog`, by automatic checkpoints and then a forced one, `TestCheckpointsWrittenWhileAWriteOfTheLockIsHeldWaitForNoCollection`, `TestAForcedCheckpointAnswersItsCollectionsError`, `TestAForcedCheckpointThatIsNotWrittenFails`, `TestABranchSharesNothingItWrites`, `TestAStartThroughRefusedReads`.

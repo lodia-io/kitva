@@ -601,33 +601,46 @@ func TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten(t *testing.T) {
 }
 
 func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, _ := h.open()
-		h.must(a.Acquire(h.ctx, func() {}))
-		b, _ := h.open()
-		h.must(b.Acquire(h.ctx, func() {}))
-		h.must(b.Begin(h.ctx, &recorded{}))
-		h.must(b.Append(h.ctx, txn(2)))
-		before := h.mem.Indexes("t/")
+	for _, c := range []struct {
+		name         string
+		checkpointed bool
+	}{
+		{"its replacer's term in the log", false},
+		{"its replacer's term only in a checkpoint", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := h.open()
+				h.must(a.Acquire(h.ctx, func() {}))
+				b, _ := h.open()
+				h.must(b.Acquire(h.ctx, func() {}))
+				h.must(b.Begin(h.ctx, &recorded{}))
+				h.must(b.Append(h.ctx, txn(2)))
+				if c.checkpointed {
+					h.checkpoint(b, b.Loaded(), 2)
+				}
+				before := h.mem.Indexes("t/")
 
-		err := a.Begin(h.ctx, &recorded{})
-		after := h.mem.Indexes("t/")
-		t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
-		if !errors.Is(err, ErrFenced) {
-			t.Errorf("A's Begin returned %v, want ErrFenced", err)
-		}
-		if !slices.Equal(after, before) {
-			t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
-		}
-		if err := b.Append(h.ctx, txn(3)); err != nil {
-			t.Errorf("B's next append: %v", err)
-		}
-		select {
-		case <-b.Lost():
-			t.Errorf("B was fenced by a writer that was replaced before it began")
-		default:
-		}
-	})
+				err := a.Begin(h.ctx, &recorded{})
+				after := h.mem.Indexes("t/")
+				t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
+				if !errors.Is(err, ErrFenced) {
+					t.Errorf("A's Begin returned %v, want ErrFenced", err)
+				}
+				if !slices.Equal(after, before) {
+					t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
+				}
+				if err := b.Append(h.ctx, txn(3)); err != nil {
+					t.Errorf("B's next append: %v", err)
+				}
+				select {
+				case <-b.Lost():
+					t.Errorf("B was fenced by a writer that was replaced before it began")
+				default:
+				}
+			})
+		})
+	}
 }

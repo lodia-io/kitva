@@ -139,11 +139,11 @@ func (s *Server) Register(g *grpc.Server) {
 }
 
 // Restore implements ledger.State.
-func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue) {
+func (s *Server) Restore(header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.kv = mvcc.New()
-	for _, l := range header.Leases {
+	for _, l := range leases {
 		_ = s.kv.GrantLease(l.Id, l.Ttl)
 	}
 	for _, kv := range kvs {
@@ -568,14 +568,15 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	}
 	s.mu.RLock()
 	header := &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}
+	var leases []*kitvapb.LeaseGrant
 	for _, l := range s.kv.Leases() {
-		header.Leases = append(header.Leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
+		leases = append(leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
 	}
 	kvs := s.kv.Snapshot(s.visible)
 	s.mu.RUnlock()
-	at := s.Ledger.Loaded()
+	at := s.Ledger.Cut()
 	go func() {
-		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
+		err := s.Ledger.Checkpoint(ctx, at, header, leases, kvs)
 		switch {
 		case err == nil:
 			s.Checkpoints.Add(1)

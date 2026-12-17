@@ -27,7 +27,7 @@ func TestAWriteOfTheLockLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 
 		collected := make(chan error, 1)
 		go func() {
-			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, 0, 0); err != nil {
+			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil); err != nil {
 				collected <- err
 				return
 			}

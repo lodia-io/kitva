@@ -19,8 +19,8 @@ func pinKey(parent, child string) string {
 // Fork makes child a branch of parent as the journal holds it now: parent's newest checkpoint and the log after
 // it, none of it copied. Before it writes anything it refuses an empty child, and a child that holds a lock, which
 // every prefix a node has served keeps since a lock is never deleted; a node that starts on child while Fork runs
-// goes unseen. A pin in parent keeps those objects until the branch has a checkpoint of its own, or until
-// another branch whose name flattens alike has one, since the two share the pin. A collection lists the pins only
+// goes unseen. A pin in parent keeps those objects until the branch has two checkpoints of its own, or until
+// another branch whose name flattens alike has two, since the two share the pin. A collection lists the pins only
 // once the source's lock carries its floor, so Fork reads that lock after it pins: a floor above the pinned
 // checkpoint, or no lock and so no floor, fails the fork, and the pin stays. Each of its calls gets half a minute and is
 // sent once.
@@ -30,11 +30,11 @@ func Fork(ctx context.Context, j journal.Journal, parent, child string) (*kitvap
 	}
 	j = patient{j}
 	root := &kitvapb.Root{Parent: parent}
-	checkpoints, err := list(ctx, j, parent+"checkpoint/")
+	keys, err := list(ctx, j, parent+"checkpoint/")
 	if err != nil {
 		return nil, err
 	}
-	if len(checkpoints) > 0 {
+	if checkpoints := headers(keys); len(checkpoints) > 0 {
 		root.Checkpoint, _ = index(checkpoints[len(checkpoints)-1])
 	}
 	if root.Through, err = end(ctx, j, parent, root.Checkpoint); err != nil {

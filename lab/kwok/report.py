@@ -24,9 +24,11 @@ PRICES = {
 MONTH = 730 * 3600
 GB = 2**30
 CHECKPOINT_SEGMENTS = 4096
-# What a checkpoint and the collection after it send (internal/ledger/checkpoint.go), each a write: the create; the lists of
-# the checkpoints and of the pins; the replace of the lock that raises its floor; the delete of the checkpoint it lets go;
-# and a trim, which is a DeleteObjects too, for each 100 of the segments it lets go.
+PART_BYTES = 6 * 2**20
+# What a checkpoint and the collection after it send (internal/ledger/checkpoint.go), each a write: the create of its
+# header object; the lists of the checkpoints and of the pins; the replace of the lock that raises its floor; the delete
+# of the objects it lets go; and a trim, which is a DeleteObjects too, for each 100 of the segments it lets go. A create
+# of a part for each PART_BYTES of its upload comes on top.
 CHECKPOINT_REQUESTS = {"create": 1, "list": 2, "replace": 1, "delete": 1, "trim": math.ceil(CHECKPOINT_SEGMENTS / 100)}
 OPS = ("append", "replace", "list", "trim", "create", "delete", "get", "read")
 
@@ -122,7 +124,8 @@ def price(kind, figures):
         return None
     p = PRICES[kind]
     requests = MONTH * (rate["append"] * p["write"] + (rate["get"] + rate["read"]) * p["read"])
-    checkpoint = sum(CHECKPOINT_REQUESTS.values()) * p["write"] + float(figures["store_bytes"]) / GB * p["upload_gb"]
+    upload = float(figures["store_bytes"])
+    checkpoint = (sum(CHECKPOINT_REQUESTS.values()) + upload // PART_BYTES) * p["write"] + upload / GB * p["upload_gb"]
     return requests, MONTH * rate["append"] / CHECKPOINT_SEGMENTS * checkpoint
 
 
@@ -168,9 +171,10 @@ def render(runs):
         return "\n".join(lines)
     note = (
         f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours. The requests at rest are the window's appends and reads; "
-        f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends, is priced as its create, its upload and the {sum(CHECKPOINT_REQUESTS.values()) - 1} "
-        "other requests of its collection. Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes "
-        "for each version and each lease. The upload of the appended bytes, under 1 % of the figure, is not counted."
+        f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends, is priced as the create of its header object and of a part for each "
+        f"{PART_BYTES // 2**20} MiB of its upload, its upload and the {sum(CHECKPOINT_REQUESTS.values()) - 1} other requests of its collection. "
+        "Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes for each version and each lease, "
+        "and as if nothing compressed it. The upload of the appended bytes, under 1 % of the figure, is not counted."
     )
     return "\n".join([*lines, "", note])
 

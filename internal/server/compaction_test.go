@@ -495,7 +495,7 @@ func TestAReplayNeverLowersTheCompactedRevision(t *testing.T) {
 	compaction := func(rev int64) *kitvapb.Segment {
 		return &kitvapb.Segment{Records: []*kitvapb.Record{{Kind: &kitvapb.Record_Compaction{Compaction: &kitvapb.Compaction{Revision: rev}}}}}
 	}
-	s.Restore(&kitvapb.CheckpointHeader{Revision: 12, CompactRevision: 10}, nil)
+	s.Restore(&kitvapb.CheckpointHeader{Revision: 12, CompactRevision: 10}, nil, nil)
 	s.Replay(compaction(5))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

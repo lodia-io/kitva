@@ -45,7 +45,7 @@ var ErrRoot = errors.New("ledger: the root cannot be read as a root")
 // State is what a ledger loads a journal's content into.
 type State interface {
 	// Restore replaces the state with a checkpoint's.
-	Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue)
+	Restore(header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue)
 	// Replay applies one segment of the log.
 	Replay(segment *kitvapb.Segment)
 }
@@ -63,6 +63,8 @@ type Config struct {
 	// Deadline is how long a small call of the journal may go unanswered before it is cut, 2 s if zero; how long the
 	// others may are multiples of it.
 	Deadline time.Duration
+	// PartBytes is where a checkpoint's part is cut, 6 MiB if zero.
+	PartBytes int
 	// Address is where this node's admin port is reached, which its lock carries for the nodes that wait; empty if nobody
 	// told.
 	Address string
@@ -95,9 +97,6 @@ type Ledger struct {
 	validUntil time.Time
 	sinceCkptN int
 	sinceCkptB int
-	// passed is how many bytes of checkpoints and segments went through memory since it was last given back, with the
-	// checkpoint it was given back at.
-	passed int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
 	// want is the floor a collection asks the lock for, and raised says that it has asked; written is closed and
@@ -116,8 +115,11 @@ type Ledger struct {
 	// stuckAt is when the append in flight makes the writer stuck, zero while none is.
 	stuckAt time.Time
 
-	// cuts is how many writes of checkpoints were cut since the last that landed, which Checkpoint alone counts.
-	cuts int
+	// whole holds the indexes of the two newest checkpoints of this prefix that this node read whole or wrote, the
+	// newest last; tried is the index of the last checkpoint it began, and failed what became of it.
+	whole  []uint64
+	tried  uint64
+	failed error
 
 	lost     chan struct{}
 	lostOnce sync.Once
@@ -129,8 +131,16 @@ func key(prefix, kind string, index uint64) string {
 	return fmt.Sprintf("%s%s/%020d", prefix, kind, index)
 }
 
+// index is the index in the key of a segment, a checkpoint or a checkpoint's part.
 func index(key string) (uint64, error) {
-	return strconv.ParseUint(key[strings.LastIndexByte(key, '/')+1:], 10, 64)
+	digits, _, _ := strings.Cut(key[strings.LastIndexByte(key, '/')+1:], ".")
+	return strconv.ParseUint(digits, 10, 64)
+}
+
+// headers returns the keys of checkpoints' header objects among keys under checkpoint/: those whose last segment has no
+// dot, which a part's has and a prefix may have elsewhere.
+func headers(keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return strings.Contains(k[strings.LastIndexByte(k, '/')+1:], ".") })
 }
 
 // Open checks that the journal keeps the rules of its contract and reads the prefix's root, if it is a branch.
@@ -140,6 +150,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 		return nil, err
 	}
 	cfg.Deadline, cfg.Challenge = cmp.Or(cfg.Deadline, deadline), cmp.Or(cfg.Challenge, 5*cfg.TTL)
+	cfg.PartBytes = cmp.Or(cfg.PartBytes, partBytes)
 	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err

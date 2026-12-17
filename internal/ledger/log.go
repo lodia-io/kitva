@@ -1,26 +1,24 @@
 package ledger
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
-	"go.etcd.io/etcd/api/v3/mvccpb"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/protobuf/encoding/protodelim"
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/journal"
 )
 
-// Load brings the state up to the end of the log as the journal holds it now: the newest checkpoint on the
-// first call, and again once the lock's floor has passed where a call started reading, then every segment after
-// it up to the first index that is absent.
+// Load brings the state up to the end of the log as the journal holds it now: a checkpoint on the first call, and again
+// once the lock's floor has passed where a call started reading, then every segment after it up to the first index that
+// is absent.
 func (l *Ledger) Load(ctx context.Context, state State) error {
 	if err := l.start(ctx, state); err != nil {
 		return err
@@ -28,8 +26,8 @@ func (l *Ledger) Load(ctx context.Context, state State) error {
 	return l.follow(ctx, state)
 }
 
-// start restores the newest checkpoint if Load must, and notes where this call starts reading, which the next
-// read of the lock that succeeds, or Begin, checks against the lock's floor.
+// start restores a checkpoint if Load must, and notes where this call starts reading, which the next read of the lock
+// that succeeds, or Begin, checks against the lock's floor.
 func (l *Ledger) start(ctx context.Context, state State) error {
 	if !l.restored || l.again {
 		if err := l.restore(ctx, state); err != nil {
@@ -92,14 +90,15 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 			}
 			l.sinceCkptN++
 			l.sinceCkptB += sizes[i]
-			l.passed += sizes[i]
 		}
 	}
 }
 
+// restore brings the state to the newest checkpoint, or, with none, to where the log begins: the empty state at
+// revision 1, or a branch's checkpoint in its source.
 func (l *Ledger) restore(ctx context.Context, state State) error {
 	if l.restored {
-		state.Restore(&kitvapb.CheckpointHeader{}, nil)
+		state.Restore(&kitvapb.CheckpointHeader{Revision: 1}, nil, nil)
 		l.loaded.Store(0)
 		l.seen = 0
 		l.mu.Lock()
@@ -112,43 +111,40 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		return err
 	}
 	var k string
-	switch {
+	var at uint64
+	switch keys = headers(keys); {
 	case len(keys) > 0:
 		k = keys[len(keys)-1]
+		if at, err = index(k); err != nil {
+			return fmt.Errorf("ledger: %s: %w", k, err)
+		}
 	case l.root != nil && l.root.Checkpoint > 0:
-		k = key(l.root.Parent, "checkpoint", l.root.Checkpoint)
+		k, at = key(l.root.Parent, "checkpoint", l.root.Checkpoint), l.root.Checkpoint
 	default:
 		return nil
 	}
-	data, err := l.get(ctx, k, halfMinute*l.Deadline, endless)
+	c, err := l.readCheckpoint(ctx, k)
 	if err != nil {
 		return fmt.Errorf("ledger: %s: %w", k, err)
 	}
-	in := bufio.NewReader(bytes.NewReader(data))
-	opts := protodelim.UnmarshalOptions{MaxSize: -1}
-	header := &kitvapb.CheckpointHeader{}
-	if err := opts.UnmarshalFrom(in, header); err != nil {
-		return fmt.Errorf("ledger: %s: %w", k, err)
-	}
-	kvs := make([]*mvccpb.KeyValue, header.Keys)
-	for i := range kvs {
-		kvs[i] = &mvccpb.KeyValue{}
-		if err := opts.UnmarshalFrom(in, kvs[i]); err != nil {
-			return fmt.Errorf("ledger: %s: key %d: %w", k, i, err)
-		}
-	}
-	state.Restore(header, kvs)
-	l.giveBack(len(data))
-	l.loaded.Store(header.LogIndex)
-	l.seen = header.Term
+	l.restoreFrom(ctx, state, k, at, c)
+	return nil
+}
+
+func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint64, c *checkpoint) {
+	state.Restore(c.header, c.leases, c.kvs)
+	l.loaded.Store(at)
+	l.seen = c.header.Term
 	l.mu.Lock()
 	l.starts = map[uint64]bool{}
-	for _, n := range header.TermStarts {
+	for _, n := range c.header.TermStarts {
 		l.starts[n] = true
 	}
 	l.mu.Unlock()
-	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", header.Revision, "keys", header.Keys)
-	return nil
+	if strings.HasPrefix(k, l.Prefix+"checkpoint/") {
+		l.knowWhole(at)
+	}
+	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", c.header.Revision, "leases", len(c.leases), "keys", len(c.kvs), "parts", len(c.header.Parts), "bytes", c.stored)
 }
 
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
@@ -255,7 +251,6 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			l.mu.Lock()
 			l.sinceCkptN++
 			l.sinceCkptB += len(data)
-			l.passed += len(data)
 			l.mu.Unlock()
 			return nil
 		}
