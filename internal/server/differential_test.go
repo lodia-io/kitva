@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -357,6 +358,88 @@ func TestALeaseIsGrantedAsEtcdGrantsIt(t *testing.T) {
 	for i, ttl := range ttls {
 		if granted[0][i] != granted[1][i] || held[0][i] != held[1][i] {
 			t.Errorf("a grant of %d s:\netcd:  %s, a second later %s\nkitva: %s, a second later %s", ttl, granted[0][i], held[0][i], granted[1][i], held[1][i])
+		}
+	}
+}
+
+func TestAWatchStreamChoosesIDsAsEtcdChoosesThem(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	var ids [2][]int64
+	for i, c := range []*clientv3.Client{startEtcd(t), n.client} {
+		w, err := pb.NewWatchClient(c.ActiveConnection()).Watch(short(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{0, 2, 0, 0, 0} {
+			if err := w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{WatchId: id, Key: []byte("k")}}}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := w.Recv()
+			if err != nil || !r.Created {
+				t.Fatalf("a create under %d: %v, %v", id, r, err)
+			}
+			ids[i] = append(ids[i], r.WatchId)
+		}
+	}
+	if !slices.Equal(ids[0], ids[1]) {
+		t.Fatalf("creates under the ids 0, 2, 0, 0 and 0 made etcd's watches %v and kitva's %v", ids[0], ids[1])
+	}
+}
+
+func TestAWatchStreamAnswersCreatesAsEtcdAnswersThem(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	creates := []struct {
+		name    string
+		req     *pb.WatchCreateRequest
+		answers int
+	}{
+		{"a range whose end is below its key", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte("a")}, 1},
+		{"a range whose end is its key", &pb.WatchCreateRequest{Key: []byte("a"), RangeEnd: []byte("a")}, 1},
+		{"a negative revision", &pb.WatchCreateRequest{Key: []byte("a"), StartRevision: -3}, 1},
+		{"a range whose end is below its key from a negative revision", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte("a"), StartRevision: -1}, 1},
+		{"a revision below the compacted one", &pb.WatchCreateRequest{Key: []byte("a"), StartRevision: 2}, 2},
+		{"a range from its key to the end", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte{0}}, 1},
+		{"an id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}, 1},
+		{"the id again", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}, 1},
+		{"a range whose end is below its key under the id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("b"), RangeEnd: []byte("a")}, 1},
+		{"a negative revision under the id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a"), StartRevision: -1}, 1},
+		{"no id", &pb.WatchCreateRequest{Key: []byte("a")}, 1},
+	}
+	var got [2][]string
+	for i, c := range []*clientv3.Client{startEtcd(t), n.client} {
+		var head int64
+		for j := range 6 {
+			p, err := c.Put(short(t), "a", fmt.Sprint(j))
+			if err != nil {
+				t.Fatal(err)
+			}
+			head = p.Header.Revision
+		}
+		if _, err := c.Compact(short(t), head-2); err != nil {
+			t.Fatal(err)
+		}
+		w, err := pb.NewWatchClient(c.ActiveConnection()).Watch(short(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, create := range creates {
+			if err := w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: create.req}}); err != nil {
+				t.Fatal(err)
+			}
+			for range create.answers {
+				r, err := w.Recv()
+				if err != nil {
+					t.Fatalf("%s: %v", create.name, err)
+				}
+				got[i] = append(got[i], fmt.Sprintf("%s: id %d, created %v, canceled %v, compacted at %d, reason %q, header at %d", create.name, r.WatchId, r.Created, r.Canceled, r.CompactRevision, r.CancelReason, r.Header.GetRevision()))
+			}
+		}
+	}
+	for i := range got[0] {
+		if got[0][i] != got[1][i] {
+			t.Errorf("\netcd:  %s\nkitva: %s", got[0][i], got[1][i])
 		}
 	}
 }

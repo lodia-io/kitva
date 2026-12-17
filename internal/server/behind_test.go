@@ -13,7 +13,6 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"golang.org/x/net/http2"
 
@@ -92,7 +91,7 @@ func describe(rs []*pb.WatchResponse) string {
 			out = append(out, fmt.Sprintf("%d refused", r.WatchId))
 		case r.Created:
 			out = append(out, fmt.Sprintf("%d created", r.WatchId))
-		case r.Canceled && r.CompactRevision != 0 && r.CancelReason == rpctypes.ErrGRPCCompacted.Error():
+		case r.Canceled && r.CompactRevision != 0 && r.CancelReason == "" && r.Header.Revision == 0:
 			out = append(out, fmt.Sprintf("%d compacted at %d", r.WatchId, r.CompactRevision))
 		case r.Canceled:
 			out = append(out, fmt.Sprintf("%d canceled", r.WatchId))
@@ -131,7 +130,7 @@ func TestAStreamNotReadHoldsNoMoreThan32MiBAndItsWatchesEndCompactedOnceACompact
 		t.Fatalf("a stream not read with 40 versions of 1 MiB for two watches holds %d bytes of versions, want %d and less than one revision more", weight, streamBounds.weight)
 	}
 	const last = 12
-	if held := queued(st); describe(of(held, 1)) != eventsFrom(1, 2, last, "") || describe(of(held, 2)) != eventsFrom(2, 2, last, "") || describe(of(held, 3)) != "3 created" {
+	if held := queued(st); describe(of(held, 0)) != eventsFrom(0, 2, last, "") || describe(of(held, 1)) != eventsFrom(1, 2, last, "") || describe(of(held, 2)) != "2 created" {
 		t.Fatalf("a stream not read with 40 versions of 1 MiB for a watch with prev_kv and one without holds %s, want each given the revisions 2 to %d", describe(held), last)
 	}
 
@@ -158,22 +157,22 @@ func TestAStreamNotReadHoldsNoMoreThan32MiBAndItsWatchesEndCompactedOnceACompact
 	b := putMiBs(t, s, "b", 1)
 
 	got := read(s, st)
+	if want := eventsFrom(0, 2, last, fmt.Sprintf("0 compacted at %d", head)); describe(of(got, 0)) != want {
+		t.Fatalf("a watch with prev_kv of a stream read after a compaction passed it got %s, want %s", describe(of(got, 0)), want)
+	}
 	if want := eventsFrom(1, 2, last, fmt.Sprintf("1 compacted at %d", head)); describe(of(got, 1)) != want {
-		t.Fatalf("a watch with prev_kv of a stream read after a compaction passed it got %s, want %s", describe(of(got, 1)), want)
+		t.Fatalf("a watch of a stream read after a compaction passed it got %s, want %s", describe(of(got, 1)), want)
 	}
-	if want := eventsFrom(2, 2, last, fmt.Sprintf("2 compacted at %d", head)); describe(of(got, 2)) != want {
-		t.Fatalf("a watch of a stream read after a compaction passed it got %s, want %s", describe(of(got, 2)), want)
-	}
-	if want := fmt.Sprintf("3 created, 3 progress, 3 b at %d", b); describe(of(got, 3)) != want {
-		t.Fatalf("the watch that was up to date got %s, want %s", describe(of(got, 3)), want)
+	if want := fmt.Sprintf("2 created, 2 progress, 2 b at %d", b); describe(of(got, 2)) != want {
+		t.Fatalf("the watch that was up to date got %s, want %s", describe(of(got, 2)), want)
 	}
 	if rest := of(got, -1); len(rest) != 0 {
 		t.Fatalf("a progress asked for while two watches are behind was answered: %s", describe(rest))
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if len(st.watchers) != 1 || st.watchers[3] == nil || st.weight != 0 || st.asked != 0 || st.behind {
-		t.Fatalf("a stream read to its end has %d watches, holds %d bytes and %d answers to its requests, behind: %v; want watch 3 alone and nothing", len(st.watchers), st.weight, st.asked, st.behind)
+	if len(st.watchers) != 1 || st.watchers[2] == nil || st.weight != 0 || st.asked != 0 || st.behind {
+		t.Fatalf("a stream read to its end has %d watches, holds %d bytes and %d answers to its requests, behind: %v; want watch 2 alone and nothing", len(st.watchers), st.weight, st.asked, st.behind)
 	}
 }
 
@@ -213,11 +212,11 @@ func TestAStreamNotReadHolds1024AnswersAndItsWatchReadsOnInOrder(t *testing.T) {
 	}
 	put()
 	got = append(got, read(s, st)...)
-	if want := eventsFrom(1, 2, head, ""); describe(of(got, 1)) != want {
-		t.Fatalf("a watch behind, read after a commit found room in its queue, got %s, want %s", describe(of(got, 1)), want)
+	if want := eventsFrom(0, 2, head, ""); describe(of(got, 0)) != want {
+		t.Fatalf("a watch behind, read after a commit found room in its queue, got %s, want %s", describe(of(got, 0)), want)
 	}
-	if want := "2 created"; describe(of(got, 2)) != want {
-		t.Fatalf("the watch of b got %s, want %s", describe(of(got, 2)), want)
+	if want := "1 created"; describe(of(got, 1)) != want {
+		t.Fatalf("the watch of b got %s, want %s", describe(of(got, 1)), want)
 	}
 }
 
@@ -240,7 +239,7 @@ func TestACreateFarBehindReplaysNothingAndAReadOfTheHistoryLooksAt1024RevisionsA
 		}
 		return revisions, st.behind
 	}
-	if revisions, _ := looked(); revisions != 0 || describe(queued(st)) != "1 created, 2 created" {
+	if revisions, _ := looked(); revisions != 0 || describe(queued(st)) != "0 created, 1 created" {
 		t.Fatalf("two creates %d revisions behind looked at %d and queued %s, want none and their two answers", n, revisions, describe(queued(st)))
 	}
 	s.fill(st)
@@ -364,18 +363,18 @@ func TestAWatchNotReadOverTheNetworkGetsWhatItsQueueTookThenCompactedAndAnotherO
 		t.Fatal(err)
 	}
 	var got []*pb.WatchResponse
-	for len(of(got, 1)) < 2 || len(of(got, 2)) < 2 || !of(got, 2)[len(of(got, 2))-1].Canceled {
+	for len(of(got, 0)) < 2 || len(of(got, 1)) < 2 || !of(got, 1)[len(of(got, 1))-1].Canceled {
 		r, err := w.Recv()
 		if err != nil {
 			t.Fatalf("after %s: %v", describe(got), err)
 		}
 		got = append(got, r)
 	}
-	if want := fmt.Sprintf("1 created, 1 b at %d", b.Header.Revision); describe(of(got, 1)) != want {
-		t.Fatalf("the watch of b got %s, want %s", describe(of(got, 1)), want)
+	if want := fmt.Sprintf("0 created, 0 b at %d", b.Header.Revision); describe(of(got, 0)) != want {
+		t.Fatalf("the watch of b got %s, want %s", describe(of(got, 0)), want)
 	}
-	two := of(got, 2)
-	if want := eventsFrom(2, 2, int64(len(two)-1), fmt.Sprintf("2 compacted at %d", head)); describe(two) != want || len(two)-2 > 32 {
+	two := of(got, 1)
+	if want := eventsFrom(1, 2, int64(len(two)-1), fmt.Sprintf("1 compacted at %d", head)); describe(two) != want || len(two)-2 > 32 {
 		t.Fatalf("a watch from 2 not read while 40 MiB of its events wait for it, compacted at %d: %s, want 32 events at most, each the next, then compacted", head, describe(two))
 	}
 }
@@ -399,6 +398,19 @@ func TestAWatchIDUsedAgainKeepsItsNewWatch(t *testing.T) {
 	st.mu.Unlock()
 	if kept != again {
 		t.Fatal("the watch made again under its id is gone")
+	}
+}
+
+func TestAWatchBehindAtTheOldestRevisionHeldEndsCompactedThere(t *testing.T) {
+	s, st := unread(t)
+	s.create(st, &pb.WatchCreateRequest{Key: []byte("a")})
+	putMiBs(t, s, "a", 40)
+	st.mu.Lock()
+	place := st.watchers[0].next
+	st.mu.Unlock()
+	compactAt(t, s, place)
+	if got, want := describe(read(s, st)), eventsFrom(0, 2, place-1, fmt.Sprintf("0 compacted at %d", place)); got != want {
+		t.Fatalf("a watch behind at %d, compacted there: %s, want %s", place, got, want)
 	}
 }
 
@@ -427,10 +439,18 @@ func TestAStreamThatAsksAndReadsNoAnswerIsHeldAt128(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const asks = 1 << 14
+	create := &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}}}
+	asks := []*pb.WatchRequest{
+		create,
+		create,
+		{RequestUnion: &pb.WatchRequest_ProgressRequest{ProgressRequest: &pb.WatchProgressRequest{}}},
+		{RequestUnion: &pb.WatchRequest_CancelRequest{CancelRequest: &pb.WatchCancelRequest{WatchId: 7}}},
+	}
+	answers := []string{"7 created", "-1 refused", "-1 progress", "7 canceled"}
+	const rounds = 1 << 12
 	go func() {
-		for range 1 + asks {
-			if w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}}}) != nil {
+		for i := range rounds * len(asks) {
+			if w.Send(asks[i%len(asks)]) != nil {
 				return
 			}
 		}
@@ -451,13 +471,13 @@ func TestAStreamThatAsksAndReadsNoAnswerIsHeldAt128(t *testing.T) {
 			t.Fatalf("a stream whose client asks and reads nothing holds %d answers to requests among %d, want %d at most", asked, queued, streamBounds.asked)
 		}
 	}
-	for i := range 1 + asks {
+	for i := range rounds * len(asks) {
 		r, err := w.Recv()
 		if err != nil {
 			t.Fatalf("answer %d: %v", i, err)
 		}
-		if want := "-1 refused"; i == 0 && describe([]*pb.WatchResponse{r}) != "7 created" || i > 0 && describe([]*pb.WatchResponse{r}) != want {
-			t.Fatalf("answer %d: %s, want 7 created first and -1 refused after it", i, describe([]*pb.WatchResponse{r}))
+		if got, want := describe([]*pb.WatchResponse{r}), answers[i%len(answers)]; got != want {
+			t.Fatalf("answer %d: %s, want %s", i, got, want)
 		}
 	}
 }

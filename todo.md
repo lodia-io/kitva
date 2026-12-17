@@ -24,7 +24,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `Txn` refuses with `Unimplemented` a transaction inside a transaction in the branch that runs and a compare over a range that it reaches, both of which etcd serves.
 - A range inside a `Txn` ignores the sort order and target, as unary `Range` does; the mutex of `clientv3/concurrency` reads its owner by a range sorted by create revision inside a `Txn`.
 - Nothing `kube-apiserver` or k3s sends has the shapes of the four lines above.
-- A watch from a negative revision on a store never compacted nor restored from a checkpoint is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
+- After a compacted cancel etcd keeps the watch's id taken until the client cancels it, and answers that cancel; Kitva frees the id at once and answers nothing.
+  An automatic id never goes back to a freed one, so only a client that chooses ids of its own meets the difference.
 - A progress request on a watch stream with no watches is answered; etcd answers through the first watch of the stream (`progressIfSync` in `server/storage/mvcc/watchable_store.go`), so with none it sends nothing.
 - A periodic progress notification goes to every watch that asked for them, where etcd skips a watch that got events since the last tick.
 - A watch stream that is not read holds 1,024 answers, 32 MiB and one revision of versions, and 128 answers to its requests, and nothing limits how many such streams there are.

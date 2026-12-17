@@ -453,6 +453,43 @@ func TestALapsedLockRefusesEveryOtherRead(t *testing.T) {
 	})
 }
 
+type heldWatches struct {
+	watches
+	release chan struct{}
+}
+
+func (w *heldWatches) Send(r *pb.WatchResponse) error {
+	<-w.release
+	return w.watches.Send(r)
+}
+
+func TestAStreamBehindReadsNoFurtherOnceItsLockHasLapsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := startQuietNode(t, mem.New())
+		a.waitServing(t)
+		fill(t, a)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		behind := &heldWatches{watches: watches{ctx: ctx, in: make(chan *pb.WatchRequest, 1)}, release: make(chan struct{})}
+		ended := make(chan error, 1)
+		go func() { ended <- (&watchServer{Server: a.Server}).Watch(behind) }()
+		behind.in <- &pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{Key: []byte("/k"), StartRevision: 3}}}
+		synctest.Wait()
+		renew := a.lapse(t)
+		defer renew()
+		close(behind.release)
+		synctest.Wait()
+		select {
+		case err := <-ended:
+			if !noLeader(err) || behind.sent != 1 {
+				t.Errorf("a stream behind whose lock lapsed while it sent its creation ended with %v after %d answers, want no leader after one", err, behind.sent)
+			}
+		default:
+			t.Error("a stream behind whose lock lapsed while it sent its creation goes on")
+		}
+	})
+}
+
 func TestAWriteInFlightIsNotAnsweredWhileItsWriterIsStuck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := startQuietNode(t, mem.New())

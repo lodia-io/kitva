@@ -12,7 +12,6 @@ import (
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 )
 
 type made struct {
@@ -309,15 +308,16 @@ func everyWatch(t *testing.T, compacting bool, seed uint64) {
 				}
 				req := creates[0]
 				creates = creates[1:]
+				empty := len(req.RangeEnd) > 0 && string(req.RangeEnd) != "\x00" && string(req.Key) >= string(req.RangeEnd)
 				if resp.Canceled {
-					if resp.WatchId != -1 || req.WatchId == 0 || active[req.WatchId] == nil || resp.CancelReason != rpctypes.ErrGRPCDuplicateKey.Error() {
-						wrong("a create of the id %d refused as %d: %q", req.WatchId, resp.WatchId, resp.CancelReason)
+					if resp.WatchId != -1 || empty && resp.CancelReason != emptyRange || !empty && (req.WatchId == 0 || active[req.WatchId] == nil || resp.CancelReason != duplicateID) {
+						wrong("a create of the id %d from %s to %s refused as %d: %q", req.WatchId, req.Key, req.RangeEnd, resp.WatchId, resp.CancelReason)
 					}
 					refused++
 					continue
 				}
-				if w != nil || req.WatchId != 0 && resp.WatchId != req.WatchId {
-					wrong("a watch made under the id %d, asked for %d, which is taken: %v", resp.WatchId, req.WatchId, w != nil)
+				if empty || w != nil || req.WatchId != 0 && resp.WatchId != req.WatchId {
+					wrong("a watch from %s to %s made under the id %d, asked for %d, which is taken: %v", req.Key, req.RangeEnd, resp.WatchId, req.WatchId, w != nil)
 				}
 				if req.WatchId != 0 && gone[req.WatchId] {
 					reused++
@@ -331,7 +331,7 @@ func everyWatch(t *testing.T, compacting bool, seed uint64) {
 			case w == nil && resp.WatchId != -1:
 				wrong("an answer to a watch that is not there")
 			case resp.Canceled && resp.CompactRevision != 0:
-				if !compacting && resp.CompactRevision > 0 || resp.CancelReason != rpctypes.ErrGRPCCompacted.Error() {
+				if !compacting && resp.CompactRevision > 0 || resp.CancelReason != "" || resp.Header.Revision != 0 {
 					wrong("a watch ended compacted at %d: %q", resp.CompactRevision, resp.CancelReason)
 				}
 				if resp.CompactRevision < max(w.start, w.reached+1) || resp.CompactRevision > highest {
