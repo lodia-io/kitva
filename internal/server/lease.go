@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/mvcc"
 )
 
 type leaseServer struct {
@@ -30,7 +31,10 @@ func (l *leaseServer) LeaseGrant(ctx context.Context, r *pb.LeaseGrantRequest) (
 		id = int64(binary.BigEndian.Uint64(raw[:]) >> 1)
 	}
 	out := &pb.LeaseGrantResponse{ID: id, TTL: r.TTL}
-	err := s.propose(ctx, 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		if err := s.room(mvcc.LeaseWeight, false); err != nil {
+			return nil, nil, err
+		}
 		if err := s.kv.GrantLease(id, r.TTL); err != nil {
 			return nil, nil, err
 		}
@@ -46,7 +50,7 @@ func (l *leaseServer) LeaseRevoke(ctx context.Context, r *pb.LeaseRevokeRequest)
 	s := l.Server
 	out := &pb.LeaseRevokeResponse{}
 	revoke := s.revoke(r.ID)
-	err := s.propose(ctx, 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
 		records, events, err := revoke()
 		if err != nil {
 			return nil, nil, err

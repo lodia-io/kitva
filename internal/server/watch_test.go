@@ -171,7 +171,7 @@ func TestNoProgressReachesAWatchBelowItsStartWhileTheBatchThatReachesItIsInFligh
 	defer cancel()
 	w := c.Watch(ctx, "k", clientv3.WithRev(head+1), clientv3.WithCreatedNotify())
 	next(t, w, "the watch from 5")
-	st := &stream{watchers: map[int64]*watcher{}, wake: make(chan struct{}, 1)}
+	st := newStream()
 	n.create(st, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: head + 1, ProgressNotify: true})
 	h.armed.Store(true)
 	p := putAsync(c, "k", "x")
@@ -182,13 +182,11 @@ func TestNoProgressReachesAWatchBelowItsStartWhileTheBatchThatReachesItIsInFligh
 	n.mu.RLock()
 	n.periodicProgress(st)
 	n.mu.RUnlock()
-	st.mu.Lock()
-	for _, r := range st.queue {
+	for _, r := range queued(st) {
 		if !r.Created {
 			t.Errorf("a periodic progress below the start while 5 is in flight: %+v", r)
 		}
 	}
-	st.mu.Unlock()
 	quiet(t, "a progress asked for while the batch of 5 is in flight", w)
 	h.armed.Store(false)
 	h.release <- struct{}{}
@@ -206,22 +204,18 @@ func TestNoPeriodicProgressReachesAWatchBelowItsStart(t *testing.T) {
 	defer cancel()
 	go func() { _ = s.Run(ctx) }()
 	k := &kvServer{Server: s}
-	st := &stream{watchers: map[int64]*watcher{}, wake: make(chan struct{}, 1)}
+	st := listening(s)
 	s.create(st, &pb.WatchCreateRequest{Key: []byte("k"), ProgressNotify: true})
 	s.create(st, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: 3, ProgressNotify: true})
 	s.create(st, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: 2})
 	progressTo := func() []int64 {
-		st.mu.Lock()
-		st.queue = nil
-		st.mu.Unlock()
+		read(s, st)
 		s.mu.RLock()
 		visible := s.visible
 		s.periodicProgress(st)
 		s.mu.RUnlock()
-		st.mu.Lock()
-		defer st.mu.Unlock()
 		var ids []int64
-		for _, r := range st.queue {
+		for _, r := range queued(st) {
 			if len(r.Events) != 0 || r.Header.Revision != visible {
 				t.Fatalf("a periodic progress: %+v", r)
 			}
@@ -254,18 +248,14 @@ func TestAWatchFromAHeldRevisionGetsProgressOnAnIdleStore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st := &stream{watchers: map[int64]*watcher{}, wake: make(chan struct{}, 1)}
+	st := newStream()
 	s.create(st, &pb.WatchCreateRequest{Key: []byte("k"), StartRevision: 2, ProgressNotify: true})
 	count := func(f func(*stream)) int {
-		st.mu.Lock()
-		st.queue = nil
-		st.mu.Unlock()
+		read(s, st)
 		s.mu.RLock()
 		f(st)
 		s.mu.RUnlock()
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		return len(st.queue)
+		return len(queued(st))
 	}
 	if n := count(s.periodicProgress); n != 1 {
 		t.Fatalf("periodic progress to a watch from 2 at 4: %d responses", n)
@@ -300,16 +290,16 @@ func TestAWatchCreatedWhileACompactionIsInFlightIsServed(t *testing.T) {
 }
 
 func TestEveryWatchOfAStreamGetsTheEventsBelowAnothersStart(t *testing.T) {
-	st := &stream{watchers: map[int64]*watcher{}, wake: make(chan struct{}, 1)}
-	st.watchers[0] = &watcher{id: 0, key: []byte("k")}
+	st := newStream()
+	st.watchers[0] = &watcher{id: 0, key: []byte("k"), next: 5}
 	for id := int64(1); id <= 32; id++ {
-		st.watchers[id] = &watcher{id: id, key: []byte("k"), start: 100}
+		st.watchers[id] = &watcher{id: id, key: []byte("k"), start: 100, next: 100}
 	}
 	for rev := int64(5); rev <= 8; rev++ {
 		st.deliver(entry{rev: rev, events: []*mvccpb.Event{{Type: mvccpb.PUT, Kv: &mvccpb.KeyValue{Key: []byte("k"), ModRevision: rev}}}}, rev)
 	}
 	var got []int64
-	for _, r := range st.queue {
+	for _, r := range queued(st) {
 		if r.WatchId != 0 {
 			t.Fatalf("the watch from 100 got %v at %d", r.Events, r.Header.Revision)
 		}

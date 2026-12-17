@@ -1,6 +1,6 @@
 # Leases are records of the log whose expiry is kept in memory, and an instance with `-memory` keeps Leases and Events apart
 
-Decided 2026-12-07.
+Decided 2026-12-07, changed 2026-12-17.
 Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -memory` the scratch.
 
 ## Decision
@@ -9,6 +9,8 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
   A lease's expiry deletes its keys in one revision, as a transaction of the log with its events, in the order etcd sorts them.
 - **When a lease ends is kept in memory only**, as in etcd.
   A start gives every lease its full time again, since nobody kept time between the writer before it and this one, so a lease may end late but never early.
+- **A lease's end is judged when its revoke is evaluated**, not when the revoke is put into a batch: a lease renewed while its batch waits for a segment before it lives on ([the log and the revision](the-log-and-the-revision.md)).
+- **A lease that lives weighs 256 bytes against the quota**, and a grant is refused once it would pass the quota and a sixteenth; a keepalive and a revoke never are ([watch and compaction](watch-and-compaction.md)).
 - **`kitva run -memory` is a scratch**: the same binary with no journal, no lock and an empty state at every start.
   It holds what `kube-apiserver` writes in volume and can lose: with `--etcd-servers-overrides=/events#<scratch>,coordination.k8s.io/leases#<scratch>`, a cluster's Events and Leases stay out of the log.
 
@@ -29,4 +31,4 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 ## Code
 
 - `internal/server/lease.go` — the lease calls; `internal/mvcc/mvcc.go` — `GrantLease`, `RevokeLease`, `DropLease`; `cmd/kitva/main.go` — `-memory`.
-- `internal/server/server_test.go` — `TestALeaseTakesItsKeysWithIt`; `internal/server/differential_test.go` — leases among the random operations.
+- `internal/server/server_test.go` — `TestALeaseTakesItsKeysWithIt`; `internal/server/differential_test.go` — leases among the random operations; `internal/server/segments_test.go` — `TestALeaseRenewedWhileTheSegmentBeforeItsRevokeIsSentKeepsItsKeys`; `internal/server/quota_test.go` — `TestAGrantIsRefusedASixteenthPastTheQuotaAndAKeepaliveAndARevokeAreTakenThere`.

@@ -69,7 +69,7 @@ func TestALargeRangeStreamsInChunksUpToTheBound(t *testing.T) {
 	n := startNode(t, testBucket(t), "t/", nil)
 	n.waitServing(t)
 	c := n.client
-	big := strings.Repeat("b", maxChunkBytes+64<<10)
+	big := strings.Repeat("b", maxChunkBytes-64<<10)
 	create(t, c, "/r/0", big, 0)
 	for i := range 40 {
 		create(t, c, fmt.Sprintf("/r/1-%02d", i), strings.Repeat("v", 100<<10), 0)

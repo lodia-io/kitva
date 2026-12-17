@@ -1,6 +1,6 @@
 # Each watch stream has one queue filled under the lock that makes a revision visible, and history lives in memory back to the oldest revision held
 
-Decided 2026-12-07, changed 2026-12-10 and 2026-12-14.
+Decided 2026-12-07, changed 2026-12-10, 2026-12-14 and 2026-12-17.
 Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` hold it.
 
 ## Decision
@@ -10,31 +10,64 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   The oldest revision held is the compacted revision, or the revision of the checkpoint a start restored if that is later.
   A watch from any revision after it is answered from that list, then from the commits as they come.
 - **Order.**
-  Each gRPC stream has one queue.
-  A commit fills it under the server's lock, in the log's order; a progress request and the periodic progress notifications put their answers on the same queue under the same lock, so a progress answer cannot overtake an event.
+  Each gRPC stream has one queue, and each watch a place: the first revision it has not been given.
+  A commit gives its revisions, under the server's lock and in the log's order, to every watch that is up to date while the stream's queue has room; a watch with an event in a revision that finds the queue full stays at that revision.
+  Once the stream has sent its queue it reads on for such watches from the history, under the server's read lock, 1,024 revisions at most at a time; a watch from a revision the history holds starts this way, so a create replays nothing under the lock.
+  Progress joins the same queue and goes only to a watch that is up to date, a requested one only when every watch of the stream is, so a progress answer cannot overtake an event.
 - **A watch keeps the revision it asked to start from**, none for a watch from now, as etcd's does.
-  No event below it is sent, no periodic progress goes to it while the visible revision is below it, and a progress request, which is for the whole stream, is dropped while the visible revision is below the start of any watch of the stream: no answer comes then or later, as etcd v3.7.0 drops it.
+  No event below it is sent, no periodic progress goes to it while the visible revision is below it, and a progress request, which is for the whole stream, is dropped while the visible revision is below the start of any watch of the stream or while one is behind: no answer comes then or later, as etcd v3.7.0 drops it.
   A watch from now has no start, so it gets progress on an idle store.
 - **`prev_kv` is always known**: compaction keeps the newest version at or under the compacted revision, which is the predecessor of any later event.
-- **A slow watcher.**
-  A stream more than 2^20 responses behind is ended with `ResourceExhausted`; etcd's client opens another and resumes each watch after the last revision it received, which the history can serve.
-- **`Compact(rev)` goes through the committer and is a record of the log**, at its place in its batch, after the writes evaluated before it ([the log and the revision](the-log-and-the-revision.md)).
-  It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same batch.
-  It takes effect once its batch is durable, under the lock that makes the batch visible and before any answer of the batch is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
+- **A stream sends one response at a time from its queue**, so a send that hangs holds that one alone.
+- **A slow watch reads on.**
+  A queue takes events while it holds fewer than 1,024 answers and less than 32 MiB of versions, each answer's counted, and periodic progress while it holds fewer than 1,024 answers.
+  Past that nothing is added and nothing is ended: the watches read on at the client's pace.
+  A stream reads no further request while 128 answers to its requests wait, as etcd's waits at 16.
+- **A watch that a compaction overtook is ended.**
+  A compaction leaves the streams alone.
+  A watch whose place is at or below the oldest revision held when its stream reads on for it is answered as etcd answers one that a compaction overtook: canceled, with that revision and etcd's reason, after every event it was given.
+  What a queue holds is sent: it is what a healthy watch may still be receiving when a client compacts at the head, two of the largest segments with the values these replace, 0.3 s of a link of 1 Gbit/s; etcd delivers those too.
+  Other watches of the stream go on.
+- **A create refused because its id is taken is answered under the id -1**, as etcd does, and not under the id it asked for, where it would read as the client's own cancel of that id.
+- **The server pings a connection it has heard nothing from for 30 s and closes one that does not answer in 20 s**, so the streams of a client whose process hangs or whose machine is gone end within a minute.
+  The enforcement of clients' pings stays as it was.
+- **`Compact(rev)` goes through the committer and is a record of the log**, at its place in its segment, after the writes evaluated before it ([the log and the revision](the-log-and-the-revision.md)).
+  It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same segment.
+  It takes effect once its segment is durable, under the lock that makes the segment visible and before any answer of the segment is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
   `kube-apiserver`'s own compactor works unchanged: its transaction on `compact_rev_key` is an ordinary write.
+- **Kitva compacts a history that outgrew its bound.**
+  The state weighs each version as its key, its value and 256 bytes, which is what a version costs in memory beside them, and the history is what the versions that no longer live weigh.
+  After each batch the writer looks at it: past its least size and past half of what lives, it proposes a compaction at the revision by which the oldest half of the history was replaced, which it finds by walking the events held for watches, and logs the history's weight and that revision at INFO.
+  The least size is an eighth of the limit on the container's memory, which `kitva run` reads once as it starts, and 256 MiB at most and where nothing limits it.
+  The compaction is a record of the log like a client's, so a standby, a branch and a start follow it, and a `Compact` at or below it answers "compacted", which `kube-apiserver` logs and goes on from.
+  Only a writer proposes one, from its own limit, so every node of one log is given the same memory.
 - **A compaction gives memory back.**
   `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
   Once 1 MiB was dropped since the last time, the server hands free memory back to the system, after the history, which holds what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state takes tens of milliseconds.
   Go by itself would keep it for two to four minutes more, and does so with what a slow watcher's queue or a checkpoint being written still holds at that moment.
+- **Go collects sooner beside a large state.**
+  Go collects after a growth of 20 %, where by default it waits for the heap to double: while a start reads, and from the time a server's versions first weigh more than the history's least size until the process ends.
+  A smaller state keeps Go's 100 %, and a `GOGC` in the environment is left as it is.
+  The pace is the process's and not a server's, so the servers of one process, as in the tests, set it together: a start that ends leaves it at 20 % while another reads.
+- **A quota bounds what lives.**
+  `-quota-bytes` counts the versions that live as the history does, and 256 bytes for each lease that lives; it is a third of the container's limit, 2 GiB at most and where nothing limits it, and 0 is none.
+  A transaction's growth is what its puts add over what they replace, in the branch that runs; its deletes are not counted.
+  One that adds a key is refused with etcd's "database space exceeded" once it would pass the quota, and one that only updates once it would pass the quota and a sixteenth; one that does not grow the state is never refused.
+  A grant is refused once it would pass the quota and a sixteenth; a keepalive and a revoke never are.
+  A quota given above a third of the limit, 0 among them, is taken and logged at start as a warning; a node that holds more than its quota, a writer as it begins or a standby as it follows, warns once.
+  `Status` answers `dbSize` and `dbSizeInUse` with what the quota counts and `dbSizeQuota` with the quota.
 - **A start replays the newest checkpoint, then the segments after it**, whose events become the history again and whose compactions take effect again.
   A checkpoint's header carries the compacted revision ([checkpoints and branches](checkpoints-and-branches.md)), and a compaction at or below the compacted revision changes nothing, so a start keeps the higher of the two and every compaction acknowledged before it.
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
   A watch that asks for a revision at or before the oldest revision held gets etcd's "required revision has been compacted" with that revision, and the API server's cache lists again, as after any compaction it missed.
   A standby applies each compaction as it follows the log and trims its history as the writer does; a branch replays its source up to its point and so inherits every compaction before it.
-- **Three deviations from etcd.**
-  A watch that starts exactly at the oldest revision held is refused here and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet it.
+- **Six deviations from etcd.**
+  Kitva compacts unasked, past the history's bound; etcd compacts only when asked or told to by its `--auto-compaction-*` flags.
+  A queue takes 1,024 answers and 32 MiB where etcd's takes 128 answers of any size, and a stream that reads on looks at each entry of the history once for each watch behind, where etcd reads its file once for up to 512 of them.
+  At the quota Kitva refuses what grows the state, where etcd raises an alarm and then refuses every put and grant until an operator disarms it; etcd charges a grant 64 bytes.
+  A watch that starts exactly at the oldest revision held, or falls behind to it, is canceled here as compacted and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet the first, and its cache lists again after the second, as after any compaction it missed.
   After a start from a checkpoint at a revision R above the compacted revision C, reads at a revision from C up to below R, and watches from C itself or from any revision between C and R, are refused here and served by etcd; etcd's robustness tests take neither as a violation, since a read that failed is not linearized and a watch cancelled as compacted resumes above the revision of its cancel.
-  A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same batch, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its batch, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
+  A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same segment, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its segment, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
 
 ## Why
 
@@ -50,6 +83,20 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A compaction that takes effect before its batch is durable hides keys.**
   Compaction keeps only the newest version at or below its revision, so a key overwritten between the visible revision and that revision reads as absent until the batch lands, and a writer fenced before it lands never makes the compaction at all.
   With twelve clients putting one key, six reading it and one compacting up to five revisions ahead of its read, for 15 s against `kitva run` on a directory, 301,983 of 1,037,361 reads found no key when the compaction took effect as it was evaluated, and none of 980,308 once it took effect with its batch.
+- **A history without a bound outgrows its container.**
+  `kube-apiserver` compacts every five minutes, so a client that rewrites a large object in a loop has every version held until then.
+  In a container of 512 MiB, 100 MiB of objects of 5.9 KB took 1.2 million rewrites once the least size was an eighth of the limit, and with 256 MiB Kitva was killed at every start.
+- **Beside a large state the garbage weighs as much as the state.**
+  With 1 GiB of values and a million rewrites of 500 B over 5,000 keys, the history at its bound, Go held at most 3,048 MiB at its default and 1,997 at 20 %; 3,591 and 2,441 with 384 puts of 1.4 MiB after them; 3,445 to 3,667 and 2,191 to 2,222 in a start from that log.
+  The first process took 49.4 s of processor time against 38.8, and a start 3.4 to 3.6 s against 2.6 to 2.7: the values hold no pointers for the collector to follow.
+- **A queue without a bound holds the versions a compaction drops**, so a client that does not read keeps them all: 4,000 rewrites of 300 KiB left 1,344 MiB with such a stream and 153 without.
+- **Pings find a client whose process hangs**: TCP's keepalive is answered by its machine, and a stream that is not read keeps its queue until its connection ends.
+- **A quota in bytes of keys and values lets small values fill the memory first.**
+  At values of 30 B the heap is 3.7 times their bytes and 0.85 times their weight, at 5.9 KB 1.08 and 1.03, and just over 32 KiB, where Go rounds to pages, 1.21 times their weight; the 256 bytes are what etcd v3.7 charges a put against its quota.
+  A lease costs 207 bytes of heap.
+- **The sixteenth keeps what an API server must write.**
+  A node's heartbeat and the API server's `compact_rev_key` change by a byte or two, and one heartbeat in five is longer than the last; the API server grants a lease for its `masterleases` key every 10 s and one for Events each minute, and a limit on their number would refuse them all past it.
+- **The oldest half goes**, so the history keeps the revisions a watch that fell behind is likeliest to resume from, and the next compaction comes only after as much was written again.
 - **A progress below a watch's start would bring back what the watch skips.**
   `clientv3` resumes a watch after the revision of the last response it got other than its creation, a progress included ([watch.go](https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/watch.go)), so a progress at the head to a watch from a later revision would resume it below its start after a lost stream.
   etcd sends none in that case ([watchable_store.go](https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/watchable_store.go)), which Kubernetes' storage tests note since etcd v3.6.2 ([watcher_tests.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go)).
@@ -57,20 +104,30 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 ## Rejected
 
 - **A watch fed by a poll loop through buffered channels**, which is how kine's progress notification came to overtake events.
+- **Ending a stream that falls behind, or the watches a compaction overtakes, at a bound**: `clientv3` opens another stream at once and resumes each watch after the last revision it received, so the backlog is at the bound again, and a watch that starts further behind than the bound, as the API server's cache after a long list, could never start.
+  A watch reads on from the history, as etcd's reads on from its file.
+- **Every watch reading from the history alone, with no queue that the commits fill**: a client that compacts at the head would end the healthy watches whose last events are not yet sent.
 
 ## Consequences
 
-- **Memory bounds the state and its history.**
-  The quota (`-quota-bytes`) counts the keys and values that live; history between two compactions is not counted, so a client that rewrites a large object in a loop for five minutes holds every version until the next compaction.
-  Not solved.
-- A slow watcher is cut off rather than buffered without bound.
+- **Memory bounds the state, and the history's bound follows the state.**
+  After a batch the history weighs at most the larger of its bound and half of what it weighed with that batch, and a batch adds what its requests replace.
+- **An API server that starts at the quota** cannot create its `masterleases` key and leaves the `kubernetes` Service without its address, as on etcd, until something is deleted or the quota is raised; it serves otherwise.
+  Kubernetes grants a lease for each thousand Event creates, refused ones included, or each minute, each living `--event-ttl` and a minute, so a cluster that stays at the quota with a long `--event-ttl` can fill the sixteenth with them.
+- **A writer that begins above its quota and a sixteenth**, with the quota lowered or in a smaller container, refuses every update that grows, a heartbeat in five among them, and every grant, so each API server's `masterleases` key ends within 15 s, until something is deleted or the quota is raised.
+- **A standby holds what its writer allows**: a writer in a larger container lets a standby in a smaller one hold more history than its own limit would.
+  One that has followed several writers that each took over before their first compaction may hold the bound once for each, since a writer counts only the history it holds itself.
 - A watch from before the newest checkpoint's revision cannot be served after a start, which costs the API server a list.
-- Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes.
+- Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes, and Kitva's own is always alone in its batch.
 - A watch from a revision above the head gets no progress until the head reaches it, as on etcd; Kubernetes' own storage test writes once more before it asks for one.
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its batch, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
+- `internal/server/watch.go` — the streams, their queues and their bounds, a watch's place, its start and its progress, `deliver`, `fill` and `reads`; `internal/server/node.go` — `pings`; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `room` and `holdsPastTheQuota`, the quota, `compact`, which gives memory back, `Replay` and `Restore`; `internal/server/collector.go` — Go's pace; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `InUse`, a transaction's growth, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit and `quotaFor`.
+- `internal/server/behind_test.go` — `TestAStreamNotReadHoldsNoMoreThan32MiBAndItsWatchesEndCompactedOnceACompactionPassesThem`, `TestAStreamNotReadHolds1024AnswersAndItsWatchReadsOnInOrder`, `TestACreateFarBehindReplaysNothingAndAReadOfTheHistoryLooksAt1024RevisionsAtMost`, `TestASlowWatchGetsEveryEventOnceAndInOrderOnOneStream`, `TestAWatchNotReadOverTheNetworkGetsWhatItsQueueTookThenCompactedAndAnotherOfItsStreamLivesOn`, `TestAWatchIDUsedAgainKeepsItsNewWatch`, `TestACreateRefusedForATakenIDIsAnsweredUnderMinusOne`, `TestAStreamThatAsksAndReadsNoAnswerIsHeldAt128`, `TestAHundredWatchesThatReadOnOneStreamAreNotEndedByCompactionsAtTheHead`, `TestAWatchThatReadsBehindAGigabitIsNotEndedByCompactionsAtTheHeadAmongLargeValues`, `TestTheServerPingsAQuietConnectionAndClosesOneThatDoesNotAnswer`; `internal/server/streams_test.go` — `TestEveryWatchGetsEachOfItsRevisionsOnceWholeAndInOrderOrAPrefixAndCompacted`, four streams with small queues read with pauses, whose watches start in the past, now and ahead, with filters, `prev_kv`, both progresses, cancels and ids used again, its seed in each failure.
+- `internal/server/quota_test.go` — `TestHeartbeatsDeletesAndTheCompactRevKeyGoOnAtTheQuota`, `TestACreateIsRefusedAtTheQuotaAndAcceptedAfterADelete`, `TestAnUpdateThatGrowsIsRefusedASixteenthPastTheQuota`, `TestAGrantIsRefusedASixteenthPastTheQuotaAndAKeepaliveAndARevokeAreTakenThere`, `TestACreateBesideAPutThatKeepsItsValueIsRefusedAtTheQuota`, `TestValuesOf30BAreRefusedAtTheQuotasWeightNotAtTheirBytes`, `TestAWriterThatBeginsAboveItsQuotaWarns`, `TestAWriterWhoseOwnLoadAsItBeginsPassesItsQuotaWarns`, `TestAStandbyThatFollowsPastItsQuotaWarnsOnce`; `cmd/kitva/main_test.go` — `TestTheQuotaIsAThirdOfTheContainersMemoryAndAtMost2GiB`, `TestAQuotaGivenAboveAThirdOfTheMemoryOrNoneIsTakenWithAWarning`, `TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault`, `TestTheNodesGaugesHoldTheNodesOwnValues`.
+- `internal/server/collector_test.go` — `TestGoCollectsSoonerWhileAStartReadsAndOnceTheVersionsOutweighTheLeastSize`, `TestStartsSideBySideKeepGoCollectingSoonerUntilTheLastEnds`, `TestAGOGCInTheEnvironmentIsLeftAsItIs`, `TestAStandbyThatFollowsALargeStateHasGoCollectSooner`, `TestAStartFromACheckpointOfALargeStateHasGoCollectSooner`.
+- `internal/server/history_test.go` — `TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows`, `TestTheHistorysLeastSizeIsAnEighthOfTheMemoryAndAtMost256MiB`; `internal/mvcc/mvcc_test.go` — `TestEachVersionWeighsItsKeyItsValueAnd256Bytes`.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.
 - `internal/server/compaction_test.go` — `TestACompactionAheadOfWhatIsVisibleHidesNoKey`, `TestACompactionTakesEffectWhenItsBatchIsDurable`, `TestACompactionIsInEffectOnceItHasAnswered`, `TestASecondCompactInABatchIsCheckedAgainstTheFirst`, `TestACompactionOutlivesAKill`, `TestACompactionOutlivesACheckpoint`, `TestTheCompactedRevisionAndTheOldestHeldAnswerApartAcrossStarts`, `TestAReplayNeverLowersTheCompactedRevision`, `TestAReplayedCompactionBelowTheRestoredRevisionRaisesTheCompactedRevision`, `TestATxnsRangeBelowTheOldestHeldIsRefusedAsCompacted`, `TestATxnsRangeBelowTheCompactedRevisionIsRefused`, `TestTwoCompactionsAcceptedInOneBatchBothTakeEffect`, `TestACompactAnswersAtTheRevisionOfTheWritesBeforeIt`, `TestACompactionAtTheCheckpointsRevisionOutlivesIt`, `TestACompactOneAboveTheHeadIsAFutureRevision`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAStandbyFollowsACompaction`, `TestABranchInheritsItsSourcesCompactions`.

@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no followers, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
+It has no followers, and a checkpoint is built in memory before it is sent.
 
 ## What it gives
 
@@ -36,6 +36,7 @@ make generate    # the protobuf code, after a change in proto/kitva
 make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
 make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about a quarter of an hour on a Mac
+make pod         # Kitva in a container with a memory limit, filled and rewritten, never killed; about two minutes, with Docker
 ```
 
 The tests run on a journal in memory.
@@ -66,7 +67,7 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
 `make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about 100 seconds at 16 cores of a Mac.
-`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
@@ -117,6 +118,10 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own and unchallenged is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
+`kitva run` reads the limit on its container's memory once as it starts, and compacts the history once it weighs more than an eighth of that limit, 256 MiB at most and where nothing limits it, and more than half of what lives ([watch and compaction](docs/decisions/watch-and-compaction.md)).
+`-quota-bytes` is what the versions that live may weigh, each its key, its value and 256 bytes, and the leases 256 bytes each, before a create is refused with etcd's "database space exceeded"; an update that grows, and a grant, are refused a sixteenth past it, and nothing that does not grow the state is.
+It is a third of the limit, 2 GiB at most and where nothing limits it; one given above a third, 0 for none among them, is taken with a warning at the start.
+Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:

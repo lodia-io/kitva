@@ -121,7 +121,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(table["nodes not Ready a minute later"], ["3"])
         self.assertEqual(table["the store's resident memory (MiB)"], ["444"])
         self.assertEqual(table["kube-apiserver's resident memory (MiB)"], ["555"])
-        self.assertEqual(table["the store's size (MB): etcd's database, Kitva's live keys and values"], ["6.6"])
+        self.assertEqual(table["the store's size (MB): etcd's database, the weight of what lives in Kitva"], ["6.6"])
         self.assertEqual(table["a create through the API server, median (ms)"], ["0.7"])
         self.assertEqual(table["a create through the API server, 90th percentile (ms)"], ["0.9"])
         self.assertEqual(table["a put straight to the store, median (ms)"], ["0.07"])
@@ -152,7 +152,7 @@ class ReportTest(unittest.TestCase):
                 ["**1,000 nodes, 6,000 pods**", "", ""],
                 ["nodes Ready after their creation (s)", "2.2", "4.4"],
                 ["the store's resident memory (MiB)", "22", "-"],
-                ["the store's size (MB): etcd's database, Kitva's live keys and values", "-", "1,073.7"],
+                ["the store's size (MB): etcd's database, the weight of what lives in Kitva", "-", "1,073.7"],
                 ["a put straight to the store, median (ms)", "-", "0.44"],
                 ["append requests a second at rest", "-", "10.00"],
                 ["replace requests a second at rest", "-", "0.02"],
@@ -205,6 +205,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(lines[-2], "")
         self.assertTrue(lines[-1].startswith(f"Prices of eu-central-1 read on {report.PRICES_READ}, a month of 730 hours."))
         self.assertIn("a checkpoint, one in 4,096 appends, is priced as its create, its upload and the 45 other requests of its collection.", lines[-1])
+        self.assertIn("Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes for each version and each lease.", lines[-1])
 
     def test_no_note_without_a_price(self):
         for store in ("etcd", "file:///j", "mem://", "dynamodb://t?bucket=b", "s3://bucket?endpoint=http://rustfs:9000"):

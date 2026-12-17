@@ -54,6 +54,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
+	paced(t)
 	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 350, 90_000, 18_000_000}}, twoWriters)
 }
 

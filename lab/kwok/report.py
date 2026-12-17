@@ -36,7 +36,7 @@ BEFORE = (
     ("nodes_not_ready", "nodes not Ready a minute later", "{:,.0f}", 1),
     ("store_rss_mib", "the store's resident memory (MiB)", "{:,.0f}", 1),
     ("apiserver_rss_mib", "kube-apiserver's resident memory (MiB)", "{:,.0f}", 1),
-    ("store_bytes", "the store's size (MB): etcd's database, Kitva's live keys and values", "{:,.1f}", 1e6),
+    ("store_bytes", "the store's size (MB): etcd's database, the weight of what lives in Kitva", "{:,.1f}", 1e6),
     ("create_p50_ms", "a create through the API server, median (ms)", "{:.1f}", 1),
     ("create_p90_ms", "a create through the API server, 90th percentile (ms)", "{:.1f}", 1),
     ("put_p50_ms", "a put straight to the store, median (ms)", "{:.2f}", 1),
@@ -169,7 +169,8 @@ def render(runs):
     note = (
         f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours. The requests at rest are the window's appends and reads; "
         f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends, is priced as its create, its upload and the {sum(CHECKPOINT_REQUESTS.values()) - 1} "
-        "other requests of its collection. The upload of the appended bytes, under 1 % of the figure, is not counted."
+        "other requests of its collection. Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes "
+        "for each version and each lease. The upload of the appended bytes, under 1 % of the figure, is not counted."
     )
     return "\n".join([*lines, "", note])
 

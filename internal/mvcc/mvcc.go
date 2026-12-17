@@ -34,6 +34,8 @@ type Store struct {
 	compactRev int64
 	leases     map[int64]*Lease
 	liveBytes  int64
+	// weight is what every version held weighs, and liveWeight what those that live weigh.
+	weight, liveWeight int64
 	// restored is the revision of the checkpoint the store was restored from: nothing older is held, whatever was
 	// compacted.
 	restored int64
@@ -131,6 +133,26 @@ func size(kv *mvccpb.KeyValue) int64 {
 	return int64(len(kv.Key) + len(kv.Value))
 }
 
+// overhead is what a version costs in memory beside its key and value.
+const overhead = 256
+
+// Weight is what a version costs in memory.
+func Weight(kv *mvccpb.KeyValue) int64 {
+	if kv == nil {
+		return 0
+	}
+	return size(kv) + overhead
+}
+
+// Weights returns what the versions that live weigh, and what the history, the versions that no longer live, weighs.
+func (s *Store) Weights() (live, history int64) { return s.liveWeight, s.weight - s.liveWeight }
+
+// LeaseWeight is what a lease that lives weighs.
+const LeaseWeight = 256
+
+// InUse is what the quota counts: what the versions and the leases that live weigh.
+func (s *Store) InUse() int64 { return s.liveWeight + int64(len(s.leases))*LeaseWeight }
+
 func (s *Store) attach(kv *mvccpb.KeyValue, on bool) {
 	if kv == nil || kv.Lease == 0 {
 		return
@@ -158,9 +180,12 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 	it.vers = append(it.vers, kv)
 	s.attach(prev, false)
 	s.liveBytes -= size(prev)
+	s.liveWeight -= Weight(prev)
+	s.weight += Weight(kv)
 	if kv.Version != 0 {
 		s.attach(kv, true)
 		s.liveBytes += size(kv)
+		s.liveWeight += Weight(kv)
 	}
 	return prev
 }
@@ -249,8 +274,10 @@ func compare(c *pb.Compare, kv *mvccpb.KeyValue) bool {
 }
 
 // Txn runs a transaction against the newest state. A transaction that changes something takes the next
-// revision; the events it returns carry prev_kv. An error leaves the state as it was.
-func (s *Store) Txn(r *pb.TxnRequest) (*pb.TxnResponse, []*mvccpb.Event, error) {
+// revision; the events it returns carry prev_kv. An error leaves the state as it was. room, when not nil, is asked
+// before anything changes with what the puts of the branch that runs add to the weight of what lives over what they
+// replace, and whether one of them adds a key; its error refuses the transaction.
+func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) (*pb.TxnResponse, []*mvccpb.Event, error) {
 	ok := true
 	for _, c := range r.Compare {
 		if len(c.RangeEnd) != 0 {
@@ -265,25 +292,36 @@ func (s *Store) Txn(r *pb.TxnRequest) (*pb.TxnResponse, []*mvccpb.Event, error) 
 	if ok {
 		ops = r.Success
 	}
+	var growth int64
+	adds := false
 	for _, op := range ops {
 		switch o := op.Request.(type) {
 		case *pb.RequestOp_RequestTxn:
 			return nil, nil, errNested
 		case *pb.RequestOp_RequestPut:
 			p := o.RequestPut
-			if len(p.Key) == 0 {
-				return nil, nil, rpctypes.ErrGRPCEmptyKey
-			}
-			if (p.IgnoreValue || p.IgnoreLease) && s.get(p.Key, s.rev) == nil {
+			prev := s.get(p.Key, s.rev)
+			if (p.IgnoreValue || p.IgnoreLease) && prev == nil {
 				return nil, nil, rpctypes.ErrGRPCKeyNotFound
 			}
 			if p.Lease != 0 && s.leases[p.Lease] == nil {
 				return nil, nil, rpctypes.ErrGRPCLeaseNotFound
 			}
+			value := p.Value
+			if p.IgnoreValue {
+				value = prev.Value
+			}
+			growth += int64(len(p.Key)+len(value)) + overhead - Weight(prev)
+			adds = adds || prev == nil
 		case *pb.RequestOp_RequestRange:
 			if err := s.CheckRev(o.RequestRange.Revision, s.rev); err != nil {
 				return nil, nil, err
 			}
+		}
+	}
+	if room != nil {
+		if err := room(growth, adds); err != nil {
+			return nil, nil, err
 		}
 	}
 	rev := s.rev + 1
@@ -408,6 +446,7 @@ func (s *Store) Compact(rev int64) (dropped int64) {
 		if keep > 0 {
 			for _, v := range it.vers[:keep] {
 				dropped += size(v)
+				s.weight -= Weight(v)
 			}
 			it.vers = append([]*mvccpb.KeyValue(nil), it.vers[keep:]...)
 		}

@@ -80,23 +80,25 @@ func (k *kvServer) RangeStream(r *pb.RangeRequest, g pb.KV_RangeStreamServer) er
 	return g.Send(&pb.RangeStreamResponse{RangeResponse: out})
 }
 
-func writes(ops []*pb.RequestOp) bool {
-	for _, op := range ops {
-		if op.GetRequestPut() != nil {
-			return true
-		}
-	}
-	return false
-}
-
+// Txn checks a request as etcd does before it proposes one, and refuses one that writes and is larger than etcd's
+// limit, which bounds a segment.
 func (k *kvServer) Txn(ctx context.Context, r *pb.TxnRequest) (*pb.TxnResponse, error) {
 	s := k.Server
+	if err := checkTxnRequest(r, maxTxnOps); err != nil {
+		return nil, err
+	}
+	if _, _, err := checkIntervals(r.Success); err != nil {
+		return nil, err
+	}
+	if _, _, err := checkIntervals(r.Failure); err != nil {
+		return nil, err
+	}
+	if !isTxnReadonly(r) && proto.Size(r) > maxRequestBytes {
+		return nil, rpctypes.ErrGRPCRequestTooLarge
+	}
 	var out *pb.TxnResponse
-	err := s.propose(ctx, proto.Size(r), func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
-		if s.QuotaBytes > 0 && s.kv.LiveBytes() > s.QuotaBytes && (writes(r.Success) || writes(r.Failure)) {
-			return nil, nil, rpctypes.ErrGRPCNoSpace
-		}
-		resp, events, err := s.kv.Txn(r)
+	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		resp, events, err := s.kv.Txn(r, s.room)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -126,23 +128,10 @@ func (k *kvServer) DeleteRange(ctx context.Context, r *pb.DeleteRangeRequest) (*
 	return out.Responses[0].GetResponseDeleteRange(), nil
 }
 
-// Compact goes through the committer, and the log records it at its place in its batch. It takes effect once its
-// batch is durable, as a write does, so by then every revision up to it is visible. It answers by the compacted
-// revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
+// Compact goes through the committer, so by the time it takes effect every revision up to it is visible. It answers by
+// the compacted revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
 func (k *kvServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.CompactionResponse, error) {
-	s := k.Server
 	out := &pb.CompactionResponse{}
-	err := s.propose(ctx, 0, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
-		if r.Revision > s.kv.Rev() {
-			return nil, nil, rpctypes.ErrGRPCFutureRev
-		}
-		if r.Revision <= max(s.kv.CompactRev(), s.compacting) {
-			return nil, nil, rpctypes.ErrGRPCCompacted
-		}
-		s.compacting = r.Revision
-		out.Header = s.header()
-		out.Header.Revision = s.kv.Rev()
-		return []*kitvapb.Record{{Kind: &kitvapb.Record_Compaction{Compaction: &kitvapb.Compaction{Revision: r.Revision}}}}, nil, nil
-	})
+	err := k.propose(ctx, k.compaction(r.Revision, out))
 	return out, err
 }
