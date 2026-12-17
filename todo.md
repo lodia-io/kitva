@@ -27,6 +27,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A watch from a negative revision on a store never compacted nor restored from a checkpoint is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
 - A progress request on a watch stream with no watches is answered; etcd answers through the first watch of the stream (`progressIfSync` in `server/storage/mvcc/watchable_store.go`), so with none it sends nothing.
 - A periodic progress notification goes to every watch that asked for them, where etcd skips a watch that got events since the last tick.
+- A watch stream that is not read holds 1,024 answers, 32 MiB and one revision of versions, and 128 answers to its requests, and nothing limits how many such streams there are.
+- A stream that reads on from the history looks at each of its entries once for each watch behind, where etcd reads its file once for up to 512 of them.
 - `Compact` at revision 0 on a store never compacted is refused as compacted, where etcd, whose compacted revision starts at -1, accepts it; neither Kubernetes nor etcd's robustness traffic sends 0.
 - The header of a `Txn`'s answer, and so of unary `Put`'s and `DeleteRange`'s, and of a watch response that carries events as they commit, has no `raft_term`, which etcd sets in every answer's header.
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.

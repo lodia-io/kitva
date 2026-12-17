@@ -10,14 +10,27 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   The oldest revision held is the compacted revision, or the revision of the checkpoint a start restored if that is later.
   A watch from any revision after it is answered from that list, then from the commits as they come.
 - **Order.**
-  Each gRPC stream has one queue.
-  A commit fills it under the server's lock, in the log's order; a progress request and the periodic progress notifications put their answers on the same queue under the same lock, so a progress answer cannot overtake an event.
+  Each gRPC stream has one queue, and each watch a place: the first revision it has not been given.
+  A commit gives its revisions, under the server's lock and in the log's order, to every watch that is up to date while the stream's queue has room; a watch with an event in a revision that finds the queue full stays at that revision.
+  Once the stream has sent its queue it reads on for such watches from the history, under the server's read lock, 1,024 revisions at most at a time; a watch from a revision the history holds starts this way, so a create replays nothing under the lock.
+  Progress joins the same queue and goes only to a watch that is up to date, a requested one only when every watch of the stream is, so a progress answer cannot overtake an event.
 - **A watch keeps the revision it asked to start from**, none for a watch from now, as etcd's does.
-  No event below it is sent, no periodic progress goes to it while the visible revision is below it, and a progress request, which is for the whole stream, is dropped while the visible revision is below the start of any watch of the stream: no answer comes then or later, as etcd v3.7.0 drops it.
+  No event below it is sent, no periodic progress goes to it while the visible revision is below it, and a progress request, which is for the whole stream, is dropped while the visible revision is below the start of any watch of the stream or while one is behind: no answer comes then or later, as etcd v3.7.0 drops it.
   A watch from now has no start, so it gets progress on an idle store.
 - **`prev_kv` is always known**: compaction keeps the newest version at or under the compacted revision, which is the predecessor of any later event.
-- **A slow watcher.**
-  A stream more than 2^20 responses behind is ended with `ResourceExhausted`; etcd's client opens another and resumes each watch after the last revision it received, which the history can serve.
+- **A stream sends one response at a time from its queue**, so a send that hangs holds that one alone.
+- **A slow watch reads on.**
+  A queue takes events while it holds fewer than 1,024 answers and less than 32 MiB of versions, each answer's counted, and periodic progress while it holds fewer than 1,024 answers.
+  Past that nothing is added and nothing is ended: the watches read on at the client's pace.
+  A stream reads no further request while 128 answers to its requests wait, as etcd's waits at 16.
+- **A watch that a compaction overtook is ended.**
+  A compaction leaves the streams alone.
+  A watch whose place is at or below the oldest revision held when its stream reads on for it is answered as etcd answers one that a compaction overtook: canceled, with that revision and etcd's reason, after every event it was given.
+  What a queue holds is sent: it is what a healthy watch may still be receiving when a client compacts at the head, two of the largest segments with the values these replace, 0.3 s of a link of 1 Gbit/s; etcd delivers those too.
+  Other watches of the stream go on.
+- **A create refused because its id is taken is answered under the id -1**, as etcd does, and not under the id it asked for, where it would read as the client's own cancel of that id.
+- **The server pings a connection it has heard nothing from for 30 s and closes one that does not answer in 20 s**, so the streams of a client whose process hangs or whose machine is gone end within a minute.
+  The enforcement of clients' pings stays as it was.
 - **`Compact(rev)` goes through the committer and is a record of the log**, at its place in its segment, after the writes evaluated before it ([the log and the revision](the-log-and-the-revision.md)).
   It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same segment.
   It takes effect once its segment is durable, under the lock that makes the segment visible and before any answer of the segment is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
@@ -41,9 +54,10 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
   A watch that asks for a revision at or before the oldest revision held gets etcd's "required revision has been compacted" with that revision, and the API server's cache lists again, as after any compaction it missed.
   A standby applies each compaction as it follows the log and trims its history as the writer does; a branch replays its source up to its point and so inherits every compaction before it.
-- **Four deviations from etcd.**
+- **Five deviations from etcd.**
   Kitva compacts unasked, past the history's bound; etcd compacts only when asked or told to by its `--auto-compaction-*` flags.
-  A watch that starts exactly at the oldest revision held is refused here and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet it.
+  A queue takes 1,024 answers and 32 MiB where etcd's takes 128 answers of any size, and a stream that reads on looks at each entry of the history once for each watch behind, where etcd reads its file once for up to 512 of them.
+  A watch that starts exactly at the oldest revision held, or falls behind to it, is canceled here as compacted and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet the first, and its cache lists again after the second, as after any compaction it missed.
   After a start from a checkpoint at a revision R above the compacted revision C, reads at a revision from C up to below R, and watches from C itself or from any revision between C and R, are refused here and served by etcd; etcd's robustness tests take neither as a violation, since a read that failed is not linearized and a watch cancelled as compacted resumes above the revision of its cancel.
   A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same segment, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its segment, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
 
@@ -67,6 +81,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **Beside a large state the garbage weighs as much as the state.**
   With 1 GiB of values and a million rewrites of 500 B over 5,000 keys, the history at its bound, Go held at most 3,048 MiB at its default and 1,997 at 20 %; 3,591 and 2,441 with 384 puts of 1.4 MiB after them; 3,445 to 3,667 and 2,191 to 2,222 in a start from that log.
   The first process took 49.4 s of processor time against 38.8, and a start 3.4 to 3.6 s against 2.6 to 2.7: the values hold no pointers for the collector to follow.
+- **A queue without a bound holds the versions a compaction drops**, so a client that does not read keeps them all: 4,000 rewrites of 300 KiB left 1,344 MiB with such a stream and 153 without.
+- **Pings find a client whose process hangs**: TCP's keepalive is answered by its machine, and a stream that is not read keeps its queue until its connection ends.
 - **The oldest half goes**, so the history keeps the revisions a watch that fell behind is likeliest to resume from, and the next compaction comes only after as much was written again.
 - **A progress below a watch's start would bring back what the watch skips.**
   `clientv3` resumes a watch after the revision of the last response it got other than its creation, a progress included ([watch.go](https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/watch.go)), so a progress at the head to a watch from a later revision would resume it below its start after a lost stream.
@@ -75,6 +91,9 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 ## Rejected
 
 - **A watch fed by a poll loop through buffered channels**, which is how kine's progress notification came to overtake events.
+- **Ending a stream that falls behind, or the watches a compaction overtakes, at a bound**: `clientv3` opens another stream at once and resumes each watch after the last revision it received, so the backlog is at the bound again, and a watch that starts further behind than the bound, as the API server's cache after a long list, could never start.
+  A watch reads on from the history, as etcd's reads on from its file.
+- **Every watch reading from the history alone, with no queue that the commits fill**: a client that compacts at the head would end the healthy watches whose last events are not yet sent.
 
 ## Consequences
 
@@ -82,14 +101,14 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   The quota (`-quota-bytes`) counts the keys and values that live; after a batch the history weighs at most the larger of its bound and half of what it weighed with that batch, and a batch adds what its requests replace.
 - **A standby holds what its writer allows**: a writer in a larger container lets a standby in a smaller one hold more history than its own limit would.
   One that has followed several writers that each took over before their first compaction may hold the bound once for each, since a writer counts only the history it holds itself.
-- A slow watcher is cut off rather than buffered without bound.
 - A watch from before the newest checkpoint's revision cannot be served after a start, which costs the API server a list.
 - Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes, and Kitva's own is always alone in its batch.
 - A watch from a revision above the head gets no progress until the head reaches it, as on etcd; Kubernetes' own storage test writes once more before it asks for one.
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `compact`, which gives memory back, `Replay` and `Restore`; `internal/server/collector.go` — Go's pace; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit.
+- `internal/server/watch.go` — the streams, their queues and their bounds, a watch's place, its start and its progress, `deliver`, `fill` and `reads`; `internal/server/node.go` — `pings`; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `compact`, which gives memory back, `Replay` and `Restore`; `internal/server/collector.go` — Go's pace; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit.
+- `internal/server/behind_test.go` — `TestAStreamNotReadHoldsNoMoreThan32MiBAndItsWatchesEndCompactedOnceACompactionPassesThem`, `TestAStreamNotReadHolds1024AnswersAndItsWatchReadsOnInOrder`, `TestACreateFarBehindReplaysNothingAndAReadOfTheHistoryLooksAt1024RevisionsAtMost`, `TestASlowWatchGetsEveryEventOnceAndInOrderOnOneStream`, `TestAWatchNotReadOverTheNetworkGetsWhatItsQueueTookThenCompactedAndAnotherOfItsStreamLivesOn`, `TestAWatchIDUsedAgainKeepsItsNewWatch`, `TestACreateRefusedForATakenIDIsAnsweredUnderMinusOne`, `TestAStreamThatAsksAndReadsNoAnswerIsHeldAt128`, `TestAHundredWatchesThatReadOnOneStreamAreNotEndedByCompactionsAtTheHead`, `TestAWatchThatReadsBehindAGigabitIsNotEndedByCompactionsAtTheHeadAmongLargeValues`, `TestTheServerPingsAQuietConnectionAndClosesOneThatDoesNotAnswer`; `internal/server/streams_test.go` — `TestEveryWatchGetsEachOfItsRevisionsOnceWholeAndInOrderOrAPrefixAndCompacted`, four streams with small queues read with pauses, whose watches start in the past, now and ahead, with filters, `prev_kv`, both progresses, cancels and ids used again, its seed in each failure.
 - `internal/server/collector_test.go` — `TestGoCollectsSoonerWhileAStartReadsAndOnceTheVersionsOutweighTheLeastSize`, `TestStartsSideBySideKeepGoCollectingSoonerUntilTheLastEnds`, `TestAGOGCInTheEnvironmentIsLeftAsItIs`, `TestAStandbyThatFollowsALargeStateHasGoCollectSooner`, `TestAStartFromACheckpointOfALargeStateHasGoCollectSooner`.
 - `internal/server/history_test.go` — `TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows`, `TestTheHistorysLeastSizeIsAnEighthOfTheMemoryAndAtMost256MiB`; `internal/mvcc/mvcc_test.go` — `TestEachVersionWeighsItsKeyItsValueAnd256Bytes`.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.

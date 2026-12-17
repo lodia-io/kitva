@@ -68,6 +68,10 @@ func Alive(node func() *Node) http.Handler {
 	})
 }
 
+// pings has the server ping a connection it has heard nothing from for 30 s and close one that does not answer in 20,
+// so the streams of a client whose process hangs or whose machine is gone end within a minute.
+var pings = keepalive.ServerParameters{Time: 30 * time.Second, Timeout: 20 * time.Second}
+
 // Kill ends the node as a crash would: nothing is released, and what it was writing is left as it is.
 func (n *Node) Kill() { n.killOnce.Do(func() { close(n.kill) }) }
 
@@ -129,6 +133,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(maxRequestBytes + grpcOverheadBytes),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
+		grpc.KeepaliveParams(pings),
 	}
 	if n.TLS != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(n.TLS)))
