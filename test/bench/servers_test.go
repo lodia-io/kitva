@@ -2,8 +2,10 @@ package bench
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +161,33 @@ func TestAServerThatLivesHasNoFailure(t *testing.T) {
 	ready(t, s)
 	if err := s.alive(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestFreeAddrsAreNeverDrawnTwiceAndBelowTheEphemeralRanges(t *testing.T) {
+	p := picker{drawn: map[int]bool{}}
+	seen := map[string]bool{}
+	for port := 20000; port < 32768; port += 50 {
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		if l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr); err == nil {
+			t.Cleanup(func() { l.Close() })
+			seen[addr] = true
+		}
+	}
+	for range 500 {
+		addrs, err := p.addrs(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, addr := range addrs {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, _ := strconv.Atoi(port); seen[addr] || host != "127.0.0.1" || n < 20000 || n >= 32768 {
+				t.Fatalf("%s drawn, among %d ports held or drawn before", addr, len(seen))
+			}
+			seen[addr] = true
+		}
 	}
 }

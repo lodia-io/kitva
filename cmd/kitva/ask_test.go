@@ -126,7 +126,7 @@ func TestTheProcessAnotherTestKills(t *testing.T) {
 func TestAStandbyThatIsAnsweredSendsNothingAndServesSoonAfterTheWriterIsKilled(t *testing.T) {
 	const ttl = 3 * time.Second
 	where := "file://" + t.TempDir() + "?prefix=t/"
-	first := &running{finished: make(chan struct{}), listen: freeAddr(t), admin: freeAddr(t)}
+	first := &running{finished: make(chan struct{}), listen: ports.addr(t), admin: ports.addr(t)}
 	writer := child(t, "TestTheProcessAnotherTestKills", "KITVA_TEST_RUN=-journal "+where+" -lock-ttl 3s -lock-renew 1s -listen "+first.listen+" -admin "+first.admin+" -advertise "+first.admin)
 	if err := writer.Start(); err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestAStandbyThatIsAnsweredSendsNothingAndServesSoonAfterTheWriterIsKilled(t
 	eventually(t, "a writer", first, func() bool { return first.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, first)
 
-	admin := freeAddr(t)
+	admin := ports.addr(t)
 	second := start(t, "-journal", where, "-lock-ttl", "3s", "-lock-renew", "1s", "-admin", admin, "-advertise", admin)
 	second.admin = admin
 	requests := func() (all float64) {

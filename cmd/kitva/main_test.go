@@ -10,11 +10,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,14 +41,50 @@ import (
 
 var quiet = slog.New(slog.DiscardHandler)
 
-func freeAddr(t *testing.T) string {
+type picker struct{ drawn map[int]bool }
+
+var ports = picker{drawn: map[int]bool{}}
+
+func (p *picker) addr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 1000 {
+		port := 20000 + rand.IntN(32768-20000)
+		if p.drawn[port] {
+			continue
+		}
+		p.drawn[port] = true
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return l.Addr().String()
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Fatal("no free port below 32768")
+	return ""
+}
+
+func TestFreeAddrsAreNeverDrawnTwiceAndBelowTheEphemeralRanges(t *testing.T) {
+	p := picker{drawn: map[int]bool{}}
+	seen := map[string]bool{}
+	for port := 20000; port < 32768; port += 50 {
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		if l, err := net.Listen("tcp", addr); err == nil {
+			t.Cleanup(func() { l.Close() })
+			seen[addr] = true
+		}
+	}
+	for range 1000 {
+		addr := p.addr(t)
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := strconv.Atoi(port); seen[addr] || host != "127.0.0.1" || n < 20000 || n >= 32768 {
+			t.Fatalf("%s drawn, among %d ports held or drawn before", addr, len(seen))
+		}
+		seen[addr] = true
+	}
 }
 
 func socketPath(t *testing.T) string {
@@ -102,7 +140,7 @@ func start(t *testing.T, args ...string) *running {
 
 func startLogging(t *testing.T, log *slog.Logger, args ...string) *running {
 	t.Helper()
-	r := &running{finished: make(chan struct{}), listen: freeAddr(t), admin: freeAddr(t)}
+	r := &running{finished: make(chan struct{}), listen: ports.addr(t), admin: ports.addr(t)}
 	var ctx context.Context
 	ctx, r.cancel = context.WithCancel(context.Background())
 	args = append([]string{"-listen", r.listen, "-admin", r.admin, "-lock-ttl", "600ms", "-lock-renew", "100ms"}, args...)
@@ -467,7 +505,7 @@ func TestRunEndsAtOnceWhenItsAdminPortIsTaken(t *testing.T) {
 	defer taken.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := run(ctx, quiet, []string{"-memory", "-listen", freeAddr(t), "-admin", taken.Addr().String()}); err == nil || !strings.Contains(err.Error(), "-admin") || ctx.Err() != nil {
+	if err := run(ctx, quiet, []string{"-memory", "-listen", ports.addr(t), "-admin", taken.Addr().String()}); err == nil || !strings.Contains(err.Error(), "-admin") || ctx.Err() != nil {
 		t.Fatalf("run with its admin port taken: %v, after its context ended: %v", err, ctx.Err() != nil)
 	}
 }
@@ -578,7 +616,7 @@ func TestRunRefusesAURLItCannotParseBeforeServingAnything(t *testing.T) {
 			t.Fatal(err)
 		}
 		var lines logged
-		r := &running{finished: make(chan struct{}), listen: freeAddr(t), admin: held.Addr().String()}
+		r := &running{finished: make(chan struct{}), listen: ports.addr(t), admin: held.Addr().String()}
 		var ctx context.Context
 		ctx, r.cancel = context.WithCancel(context.Background())
 		go func() {

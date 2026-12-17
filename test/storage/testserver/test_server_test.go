@@ -358,3 +358,26 @@ func TestDifferences(t *testing.T) {
 		})
 	}
 }
+
+func TestAvailablePortsAreNeverDrawnTwiceAndBelowTheEphemeralRanges(t *testing.T) {
+	p := picker{drawn: map[int]bool{}}
+	seen := map[int]bool{}
+	for port := 20000; port < 32768; port += 50 {
+		if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))); err == nil {
+			t.Cleanup(func() { l.Close() })
+			seen[port] = true
+		}
+	}
+	for range 500 {
+		ports, err := p.getAvailablePorts(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, port := range ports {
+			if seen[port] || port < 20000 || port >= 32768 {
+				t.Fatalf("%d drawn, among %d ports held or drawn before", port, len(seen))
+			}
+			seen[port] = true
+		}
+	}
+}
