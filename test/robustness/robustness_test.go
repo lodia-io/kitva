@@ -33,9 +33,9 @@ func filterFromEnv(t *testing.T) filter {
 
 // draws says whether the draw may pick fp for a cluster of the given size.
 func (f filter) draws(fp Failpoint, processes int) bool {
-	// @todo draw them with one process again once etcd's validator gives a failed delete that persisted a return time,
-	// or once the runner holds such a validation (todo.md, the robustness harness)
-	if _, ok := fp.(flaky); ok && processes == 1 && f.failpoint == "" {
+	// @todo draw it with one process again once etcd's validator, or the adapter from the journal's record, places a
+	// failed delete that persisted (todo.md, the robustness harness)
+	if fp, ok := fp.(flaky); ok && fp.mode == Lose && processes == 1 && f.failpoint == "" {
 		return false
 	}
 	return fp.Available(processes)
@@ -104,25 +104,22 @@ func TestTheDrawReachesEveryScenario(t *testing.T) {
 		}
 	}
 	delete(wantPicks, pick{1, "LoseTheWritersAnswers"})
-	delete(wantPicks, pick{1, "RefuseTheWritersCalls"})
 	require.Equal(t, wantProfiles, gotProfiles)
 	require.Equal(t, map[int]bool{0: true, 20: true, 100: true}, gotSegments)
 	require.Equal(t, wantPicks, gotPicks)
-	require.Len(t, gotPicks, 12)
+	require.Len(t, gotPicks, 13)
 }
 
 func TestNamingAFailpointDrawsItWithOneProcessToo(t *testing.T) {
 	profiles := Profiles(t)
 	rng := rand.New(rand.NewPCG(1, 2))
-	for _, name := range []string{"LoseTheWritersAnswers", "RefuseTheWritersCalls"} {
-		processes := map[int]bool{}
-		for range 200 {
-			s := draw(t, rng, profiles, filter{failpoint: name})
-			require.Equal(t, name, s.Failpoint.Name())
-			processes[s.Processes] = true
-		}
-		require.Equal(t, map[int]bool{1: true, 3: true}, processes, name)
+	processes := map[int]bool{}
+	for range 200 {
+		s := draw(t, rng, profiles, filter{failpoint: "LoseTheWritersAnswers"})
+		require.Equal(t, "LoseTheWritersAnswers", s.Failpoint.Name())
+		processes[s.Processes] = true
 	}
+	require.Equal(t, map[int]bool{1: true, 3: true}, processes)
 }
 
 func TestRobustness(t *testing.T) {
