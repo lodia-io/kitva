@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -219,7 +219,7 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	if got := r.ready(); got != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz answered %d with no provider on the socket", got)
 	}
-	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 0\n") || !strings.Contains(m, `kitva_bucket_requests_total{op="get"} 0`) {
+	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 0\n") || !strings.Contains(m, `kitva_journal_requests_total{op="get"} 0`) {
 		t.Errorf("/metrics while the provider is missing:\n%s", m)
 	}
 	if got := r.status("/livez"); got != http.StatusOK {
@@ -228,7 +228,7 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	provide(t, socket, mem.New())
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, r)
-	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 1\n") || strings.Contains(m, `kitva_bucket_requests_total{op="get"} 0`) {
+	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 1\n") || strings.Contains(m, `kitva_journal_requests_total{op="get"} 0`) {
 		t.Errorf("/metrics once the provider serves:\n%s", m)
 	}
 	if err := r.stop(t); err != nil {
@@ -276,7 +276,7 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	for _, name := range []string{
 		"go_goroutines", "process_resident_memory_bytes",
 		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_quota_bytes", "kitva_history_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
-		"kitva_bucket_requests_total", "kitva_bucket_seconds", "kitva_bucket_failed_total",
+		"kitva_journal_requests_total", "kitva_journal_seconds", "kitva_journal_failed_total",
 		"grpc_server_started_total", "grpc_server_handled_total",
 	} {
 		if families[name] == nil {
@@ -309,10 +309,10 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	if n, ok := counter(families["grpc_server_started_total"], watch); !ok || n != 1 {
 		t.Errorf("grpc_server_started_total%v is %v, want 1", watch, n)
 	}
-	for _, m := range families["kitva_bucket_seconds"].GetMetric() {
+	for _, m := range families["kitva_journal_seconds"].GetMetric() {
 		op := m.GetLabel()[0].GetValue()
 		if h := m.GetHistogram(); op == "append" && (h.GetSampleCount() == 0 || h.GetSampleSum() <= 0) {
-			t.Errorf("kitva_bucket_seconds for append has %d requests and %v seconds", h.GetSampleCount(), h.GetSampleSum())
+			t.Errorf("kitva_journal_seconds for append has %d requests and %v seconds", h.GetSampleCount(), h.GetSampleSum())
 		}
 	}
 }
@@ -340,10 +340,13 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c", "/registry/a"} {
+	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c", "/registry/d", "/registry/a"} {
 		if _, err := c.Put(ctx, k, "value"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := c.Delete(ctx, "/registry/d"); err != nil {
+		t.Fatal(err)
 	}
 	st, err := c.Status(ctx, r.listen)
 	if err != nil {
@@ -365,7 +368,7 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 		"kitva_keys":          float64(keys.Count),
 		"kitva_live_bytes":    float64(st.DbSize),
 		"kitva_quota_bytes":   1000000,
-		"kitva_history_bytes": float64(len("/registry/a") + len("value") + 256),
+		"kitva_history_bytes": float64(2*(len("/registry/a")+len("value")+256) + len("/registry/d") + 256),
 		"kitva_leases":        float64(len(leases.Leases)),
 		"kitva_term":          float64(st.RaftTerm),
 		"kitva_log_index":     float64(st.RaftIndex),
@@ -415,10 +418,7 @@ func TestAQuotaGivenAboveAThirdOfTheMemoryOrNoneIsTakenWithAWarning(t *testing.T
 }
 
 func TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault(t *testing.T) {
-	var limit int64
-	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
-		limit = int64(l)
-	}
+	limit := containerMemory(t.Context(), quiet, memlimit.FromCgroup)
 	byDefault := int64(2 << 30)
 	if limit > 0 {
 		byDefault = min(limit/3, byDefault)
@@ -435,6 +435,40 @@ func TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault(t *testing.T) {
 		if got := gauge(t, r.families(t), "kitva_quota_bytes"); got != float64(c.want) {
 			t.Errorf("a node run with %q has a quota of %v, want %d", c.args, got, c.want)
 		}
+	}
+}
+
+func TestALimitOfTheContainerThatCannotBeReadIsLoggedAsAnError(t *testing.T) {
+	for _, c := range []struct {
+		limit uint64
+		err   error
+		want  int64
+		logs  string
+	}{
+		{512 << 20, nil, 512 << 20, ""},
+		{0, memlimit.ErrNoLimit, 0, ""},
+		{0, memlimit.ErrNoCgroup, 0, ""},
+		{0, memlimit.ErrCgroupsNotSupported, 0, ""},
+		{0, fs.ErrPermission, 0, "level=ERROR msg=\"the container's memory limit cannot be read, so the defaults are those of no limit\" err=\"permission denied\"\n"},
+	} {
+		l := &logged{}
+		got := containerMemory(t.Context(), slog.New(slog.NewTextHandler(l, nil)), func() (uint64, error) { return c.limit, c.err })
+		if got != c.want || !strings.HasSuffix(l.text(), c.logs) || len(l.lines) > 1 || (c.logs == "") != (l.text() == "") {
+			t.Errorf("a read of %d and %v gives %d and logs %q, want %d and %q", c.limit, c.err, got, l.text(), c.want, c.logs)
+		}
+	}
+}
+
+func TestRunEndsAtOnceWhenItsAdminPortIsTaken(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := run(ctx, quiet, []string{"-memory", "-listen", freeAddr(t), "-admin", taken.Addr().String()}); err == nil || !strings.Contains(err.Error(), "-admin") || ctx.Err() != nil {
+		t.Fatalf("run with its admin port taken: %v, after its context ended: %v", err, ctx.Err() != nil)
 	}
 }
 

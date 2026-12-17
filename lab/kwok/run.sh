@@ -255,7 +255,7 @@ store_bytes() {
 requests() {
   local metrics
   metrics=$(admin /metrics) || return 1
-  sed -n 's/^kitva_bucket_requests_total{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' <<< "$metrics"
+  sed -n 's/^kitva_journal_requests_total{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' <<< "$metrics"
 }
 apiserver_ready() { kc get --raw /readyz > /dev/null 2>&1 && echo 1 || echo 0; }
 

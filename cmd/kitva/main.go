@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -272,19 +271,20 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	}
-	adminServer := &http.Server{Addr: *admin, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	adminListener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *admin)
+	if err != nil {
+		return fmt.Errorf("-admin: %w", err)
+	}
+	adminServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
-		if err := adminServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		if err := adminServer.Serve(adminListener); !errors.Is(err, http.ErrServerClosed) {
 			log.ErrorContext(ctx, "admin", "err", err)
 		}
 	}()
 	defer adminServer.Close()
 
 	ask := asker()
-	var limit int64
-	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
-		limit = int64(l)
-	}
+	limit := containerMemory(ctx, log, memlimit.FromCgroup)
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "quota-bytes" })
 	cfg := server.Config{Log: log, Memory: limit, QuotaBytes: quotaFor(ctx, log, given, *quota, limit), CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
@@ -325,6 +325,20 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return n.Serve(ctx, lis)
+}
+
+// containerMemory is the limit on the memory of the process's container that read finds, 0 where nothing limits it. A
+// limit that cannot be read is logged as an error, since the defaults of no limit may have the container killed.
+func containerMemory(ctx context.Context, log *slog.Logger, read func() (uint64, error)) int64 {
+	l, err := read()
+	switch {
+	case errors.Is(err, memlimit.ErrNoLimit) || errors.Is(err, memlimit.ErrNoCgroup) || errors.Is(err, memlimit.ErrCgroupsNotSupported):
+		return 0
+	case err != nil:
+		log.ErrorContext(ctx, "the container's memory limit cannot be read, so the defaults are those of no limit", "err", err)
+		return 0
+	}
+	return int64(l)
 }
 
 // quotaFor is the quota a node takes: a third of the container's memory and 2 GiB at most, unless one is given. One

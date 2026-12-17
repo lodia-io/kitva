@@ -36,6 +36,7 @@ type Store struct {
 	liveBytes  int64
 	// weight is what every version held weighs, and liveWeight what those that live weigh.
 	weight, liveWeight int64
+	liveKeys           int
 	// restored is the revision of the checkpoint the store was restored from: nothing older is held, whatever was
 	// compacted.
 	restored int64
@@ -53,7 +54,7 @@ func New() *Store {
 func (s *Store) Rev() int64        { return s.rev }
 func (s *Store) CompactRev() int64 { return s.compactRev }
 func (s *Store) LiveBytes() int64  { return s.liveBytes }
-func (s *Store) Keys() int         { return s.tree.Len() }
+func (s *Store) Keys() int         { return s.liveKeys }
 
 // Oldest is the oldest revision the store can read: the compacted revision, or the restored one if that is later.
 func (s *Store) Oldest() int64 { return max(s.compactRev, s.restored) }
@@ -178,11 +179,15 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 		prev = it.vers[n-1]
 	}
 	it.vers = append(it.vers, kv)
+	if prev != nil {
+		s.liveKeys--
+	}
 	s.attach(prev, false)
 	s.liveBytes -= size(prev)
 	s.liveWeight -= Weight(prev)
 	s.weight += Weight(kv)
 	if kv.Version != 0 {
+		s.liveKeys++
 		s.attach(kv, true)
 		s.liveBytes += size(kv)
 		s.liveWeight += Weight(kv)

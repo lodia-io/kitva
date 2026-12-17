@@ -1,6 +1,6 @@
 # A journal is objects and logs behind eight calls and twelve rules, named by a URL, and checked by a kit and a probe
 
-Decided 2026-12-08, changed 2026-12-14.
+Decided 2026-12-08, changed 2026-12-14 and 2026-12-18.
 Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, the journals built in and the request counts, `journal/remote` with `proto/kitva/journal/v1/journal.proto` the provider's wire, `journal/journaltest` the kit, and `internal/ledger/probe.go` the probe.
 
 ## Decision
@@ -232,7 +232,7 @@ Its tests are in the package: a disk in memory, with a page cache and names that
   A journal built into Kitva also needs a case in `journals.Open` and a row in its table of parameters; a provider needs neither.
   [`examples/journal-sqlite`](../../examples/journal-sqlite/README.md) is such a provider, on one SQLite file, a module of its own that imports only `journal`, `journal/remote` and `journal/journaltest`; the CI job `example` runs its tests, `kitva journal test` on two of its processes, a restart of it under `kitva run`, and the server's suite on its socket.
 - **A start costs 27 requests of the probe**, and more where an answer is not known.
-- **The metrics keep their names**: `journals.Counted` wraps any journal and counts each call by kind, `append`, `read` and `trim` among them, in `client_golang` vectors it registers on the process's registry: `kitva_bucket_requests_total`, the histogram `kitva_bucket_seconds` (`_bucket`, `_sum` and `_count`) and `kitva_bucket_failed_total`.
+- **The metrics are named for the journal**: `journals.Counted` wraps any journal and counts each call by kind, `append`, `read` and `trim` among them, in `client_golang` vectors it registers on the process's registry: `kitva_journal_requests_total`, the histogram `kitva_journal_seconds` (`_bucket`, `_sum` and `_count`) and `kitva_journal_failed_total`.
   A `Get` or a `Read` that finds nothing is counted as a request and not as a failure: not found is an answer, and a standby's poll reads an absent index every time.
 - **The provider's name and version are logged once**, when the journal is open; its store's identity is not logged and nothing of it is in `/metrics`.
 - **Rule 10 and rule 2 rest on the journal's own tests**: the kit and the probe cannot cause a store's faults or a crash.

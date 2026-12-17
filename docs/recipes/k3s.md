@@ -276,7 +276,7 @@ It checks that
 - the journal's log took no more than 6 appends in the three minutes at rest; with the override of `/apiServerIPInfo` alone left out, it took 18 appends a minute (in Docker on a Mac on 2026-12-10, with TLS).
 
 It prints the seconds, to a tenth, from the start of the restart to Kitva being the writer again, and to the cluster accepting a write; it tries every tenth of a second.
-Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_bucket_seconds_count`.
+Then it leaves the cluster alone for three minutes and prints the requests the journal's Kitva sent the bucket in each minute, by call, from `kitva_journal_seconds_count`.
 At rest the `get` calls are the reads of the lock, and each `append` is a segment of the log.
 
 ## Remove it

@@ -16,7 +16,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   etcd runs with `--quota-backend-bytes 8589934592`.
   The load is `put` with `--sequential-keys --key-space-size=<total> --val-size 1024`, and `range` of one key, linearizable.
 - **The numbers come from one reader for both servers.**
-  CPU seconds and resident memory are read with gopsutil from the operating system before and after each load, and Kitva's `kitva_bucket_requests_total` from its `/metrics`.
+  CPU seconds and resident memory are read with gopsutil from the operating system before and after each load, and Kitva's `kitva_journal_requests_total` from its `/metrics`.
   `benchmark --report-perfdash` writes only the 50th, 90th and 99th percentile of the latency to a file, and `--precise` prints the rate in full, so the rate is read from the `Requests/sec` line of the report, and a report that has an `Error distribution` fails the run, since `benchmark` exits 0 whatever failed.
 - **The workloads.**
 

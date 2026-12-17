@@ -13,7 +13,7 @@ import (
 	"go.kitva.io/kitva/journal"
 )
 
-// bounds are the upper bounds, in seconds, of the buckets of kitva_bucket_seconds.
+// bounds are the upper bounds, in seconds, of the buckets of kitva_journal_seconds.
 var bounds = []float64{0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5}
 
 var ops = []string{"get", "create", "replace", "list", "delete", "append", "read", "trim"}
@@ -32,16 +32,16 @@ type Counted struct {
 func NewCounted() *Counted {
 	c := &Counted{
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kitva_bucket_requests_total",
+			Name: "kitva_journal_requests_total",
 			Help: "Requests the journal was asked, by kind.",
 		}, []string{"op"}),
 		seconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "kitva_bucket_seconds",
+			Name:    "kitva_journal_seconds",
 			Help:    "How long the journal took to answer, by kind.",
 			Buckets: bounds,
 		}, []string{"op"}),
 		failed: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kitva_bucket_failed_total",
+			Name: "kitva_journal_failed_total",
 			Help: "Requests the journal failed, by kind and by status.",
 		}, []string{"op", "status"}),
 	}

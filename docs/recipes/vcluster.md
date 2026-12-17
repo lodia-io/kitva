@@ -204,7 +204,7 @@ It kills the new writer 5 s after the hand-over at the soonest, since the standb
 After the kill it fails unless the standby took the lock, and not the container started again, within 10 s of the kill by the time in its log.
 Before the stop and before the kill it writes a ConfigMap with a value of its own, and after each takeover it reads the ConfigMaps back and fails if one is missing or wrong.
 
-Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_bucket_seconds_count` by call is the number of requests it sent the bucket.
+Then it leaves the cluster at rest and reads each Kitva's `/metrics` before and after three minutes: `kitva_journal_seconds_count` by call is the number of requests it sent the bucket.
 It fails if the writer is another pod after the rest, if a container of either Kitva restarted during it, which resets its counts, if a count went down, if the writer sent no `get`, its log took more than 6 `append` or it sent more than one `replace`, or if the standby sent anything that the log's growth does not explain.
 The writer reads the lock every 2 s, one `get` each, and has no reason to write it.
 The standby sends nothing, but for up to four calls when the writer appends: it reads the new segment and the lock.

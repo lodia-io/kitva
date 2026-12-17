@@ -105,8 +105,8 @@ echo "the cluster accepted a write $(elapsed "$began") s after the restart began
 
 echo "== at rest: the requests the journal's Kitva sent the bucket, per minute"
 sample() {
-  curl -sf --max-time 10 "$JOURNAL/metrics" | sed -n 's/^kitva_bucket_seconds_count{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' > "$1"
-  [ -s "$1" ] || fail "$JOURNAL/metrics has no kitva_bucket_seconds_count"
+  curl -sf --max-time 10 "$JOURNAL/metrics" | sed -n 's/^kitva_journal_seconds_count{op="\([a-z]*\)"} \(.*\)$/\1 \2/p' > "$1"
+  [ -s "$1" ] || fail "$JOURNAL/metrics has no kitva_journal_seconds_count"
 }
 sample "$tmp/0"
 for minute in 1 2 3; do

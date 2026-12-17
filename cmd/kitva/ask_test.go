@@ -142,7 +142,7 @@ func TestAStandbyThatIsAnsweredSendsNothingAndServesSoonAfterTheWriterIsKilled(t
 	second := start(t, "-journal", where, "-lock-ttl", "3s", "-lock-renew", "1s", "-admin", admin, "-advertise", admin)
 	second.admin = admin
 	requests := func() (all float64) {
-		for _, m := range second.families(t)["kitva_bucket_requests_total"].GetMetric() {
+		for _, m := range second.families(t)["kitva_journal_requests_total"].GetMetric() {
 			all += m.GetCounter().GetValue()
 		}
 		return all

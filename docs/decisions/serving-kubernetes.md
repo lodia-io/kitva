@@ -1,6 +1,6 @@
 # Kitva serves `kube-apiserver` and k3s as etcd does: TLS from files, `RangeStream`, `/metrics`, `/livez`
 
-Decided 2026-12-10.
+Decided 2026-12-10, changed 2026-12-18.
 Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and `internal/server/node.go` hold it, and the tests under Code check it.
 
 ## Decision
@@ -17,9 +17,10 @@ Built; `cmd/kitva/main.go`, `cmd/kitva/metrics.go`, `internal/server/kv.go` and 
   `serving()`, then under the state's read lock the revision's check and the same walk as `Range`, the header taken there; the lock is released, and the answer is sent in chunks that end where the next key would take a chunk past 1.5 MiB, etcd's default request size, the last one carrying the header, `more` and `count`.
   Where Kitva differs: etcd reads each chunk afresh at the pinned revision, so a compaction during a stream ends it with "compacted"; Kitva's chunks come from one read that nothing cuts short.
   Kitva also refuses sort order none with a target other than the key, which etcd answers sorted by that target and, past its first chunk, wrongly.
-- **`/metrics` comes from a registry of the process's own** through `client_golang`: the Go and process collectors, gRPC counters registered as etcd registers them by default (no handling-time histogram), the node's gauges read at each scrape, and the journal's requests and their times as `kitva_bucket_seconds`.
+- **`/metrics` comes from a registry of the process's own** through `client_golang`: the Go and process collectors, gRPC counters registered as etcd registers them by default (no handling-time histogram), the node's gauges read at each scrape, and the journal's requests and their times as `kitva_journal_seconds`.
 - **`/livez` passes once the state's read lock can be taken** before the request's context ends, and answers 503 when it cannot; it passes on a standby and while the journal is still opening too, and `/readyz` passes on the writer only.
   Both stay on the admin port in plain HTTP, as kubeadm probes etcd's metrics port.
+  A start whose admin port cannot be bound ends with that error, as etcd's does.
 
 ## Why
 

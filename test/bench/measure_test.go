@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-const metrics = `# HELP kitva_bucket_requests_total Requests the journal was asked, by kind.
-# TYPE kitva_bucket_requests_total counter
-kitva_bucket_requests_total{op="append"} 2000
-kitva_bucket_requests_total{op="get"} 31
-kitva_bucket_requests_total{op="trim"} 0
+const metrics = `# HELP kitva_journal_requests_total Requests the journal was asked, by kind.
+# TYPE kitva_journal_requests_total counter
+kitva_journal_requests_total{op="append"} 2000
+kitva_journal_requests_total{op="get"} 31
+kitva_journal_requests_total{op="trim"} 0
 # HELP kitva_keys Keys that live.
 # TYPE kitva_keys gauge
 kitva_keys 2000
@@ -26,7 +26,7 @@ func TestTheJournalRequestsAreReadFromMetricsByKind(t *testing.T) {
 func TestMetricsWithoutTheRequestsOrNotMetricsAtAllAreAnError(t *testing.T) {
 	for name, text := range map[string]string{
 		"no family":  "# TYPE kitva_keys gauge\nkitva_keys 3\n",
-		"not parsed": "kitva_bucket_requests_total{op=\"get\" 1\n",
+		"not parsed": "kitva_journal_requests_total{op=\"get\" 1\n",
 	} {
 		if got, err := requestsOf(text); err == nil {
 			t.Errorf("%s: got %v with no error", name, got)
