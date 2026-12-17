@@ -414,6 +414,9 @@ func TestTheVerdictOfAGoTestRun(t *testing.T) {
 		{"a run that passes", run(
 			"=== RUN   TestA", "--- PASS: TestA (0.00s)", "PASS"), 0,
 			map[string]outcome{"TestA": passes, "TestB": notRun, "TestC": notRun, "TestD": notRun}},
+		{"a pass whose line follows output with no newline", run(
+			"=== RUN   TestA", "out--- PASS: TestA (0.00s)", "PASS"), 0,
+			map[string]outcome{"TestA": passes, "TestB": notRun, "TestC": notRun, "TestD": notRun}},
 		{"a test no name selects", run("testing: warning: no tests to run", "PASS"), 0,
 			map[string]outcome{"TestA": notRun, "TestB": notRun, "TestC": notRun, "TestD": notRun}},
 		{"a test that is not among those asked for", run(
