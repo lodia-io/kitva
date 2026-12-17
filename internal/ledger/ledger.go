@@ -168,7 +168,6 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	return l, nil
 }
 
-func (l *Ledger) ID() string     { return l.id }
 func (l *Ledger) Term() uint64   { return l.term.Load() }
 func (l *Ledger) Loaded() uint64 { return l.loaded.Load() }
 

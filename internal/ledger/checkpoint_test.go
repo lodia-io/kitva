@@ -50,7 +50,7 @@ func TestAStaleCreateCannotRecreateACollectedSegment(t *testing.T) {
 		data, gerr := h.mem.Read(context.Background(), "t/", 3)
 		segment := &kitvapb.Segment{}
 		_ = proto.Unmarshal(data, segment)
-		t.Logf("A's Append answered %v; log/3 now %v, writer %q (A is %q, B is %q)", err, gerr, segment.Writer, a.ID(), b.ID())
+		t.Logf("A's Append answered %v; log/3 now %v, writer %q (A is %q, B is %q)", err, gerr, segment.Writer, a.Sign().Holder, b.Sign().Holder)
 		if err == nil {
 			t.Errorf("A acknowledged revision 3 in a segment below B's floor: no start reads it")
 		}

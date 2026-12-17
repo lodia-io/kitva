@@ -105,7 +105,7 @@ func TestASecondNodeBesideALivingOneNeverWritesTheLog(t *testing.T) {
 	if b.Serving() {
 		t.Fatal("the second node serves beside the first")
 	}
-	if got := writers(t, mem, "t/", a.Ledger.Loaded()); len(got) != 1 || got[a.Ledger.ID()] == 0 {
+	if got := writers(t, mem, "t/", a.Ledger.Loaded()); len(got) != 1 || got[a.Ledger.Sign().Holder] == 0 {
 		t.Fatalf("the log's writers: %v", got)
 	}
 
@@ -222,7 +222,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	if err := <-late; err == nil {
 		t.Fatal("the first node acknowledged a write the second node had already answered without")
 	}
-	if got := writers(t, mem, "t/", b.Ledger.Loaded()); got[a.Ledger.ID()] != 2 {
+	if got := writers(t, mem, "t/", b.Ledger.Loaded()); got[a.Ledger.Sign().Holder] != 2 {
 		t.Fatalf("the first node's segments: %v", got)
 	}
 }
@@ -736,7 +736,7 @@ func TestANodeThatEndsBeforeItServesLeavesNoLockHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			lock := &kitvapb.Lock{}
-			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.ID() {
+			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.Sign().Holder {
 				t.Errorf("the node left the lock %v, %v", lock, err)
 			}
 		})
