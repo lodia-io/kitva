@@ -110,6 +110,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			if err := led.Load(ctx, n.Server); err != nil && !ledger.Canceled(ctx, err) {
 				n.Log.WarnContext(ctx, "the log cannot be followed", "err", err)
 			}
+			n.holdsPastTheQuota(ctx)
 		}
 		read := starting()
 		follow()
@@ -126,6 +127,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			}
 			return stopped(err)
 		}
+		n.holdsPastTheQuota(ctx)
 		rev, keys, _, _, _ := n.Stats()
 		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
 	}

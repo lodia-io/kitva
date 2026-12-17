@@ -80,15 +80,6 @@ func (k *kvServer) RangeStream(r *pb.RangeRequest, g pb.KV_RangeStreamServer) er
 	return g.Send(&pb.RangeStreamResponse{RangeResponse: out})
 }
 
-func writes(ops []*pb.RequestOp) bool {
-	for _, op := range ops {
-		if op.GetRequestPut() != nil {
-			return true
-		}
-	}
-	return false
-}
-
 // Txn checks a request as etcd does before it proposes one, and refuses one that writes and is larger than etcd's
 // limit, which bounds a segment.
 func (k *kvServer) Txn(ctx context.Context, r *pb.TxnRequest) (*pb.TxnResponse, error) {
@@ -107,10 +98,7 @@ func (k *kvServer) Txn(ctx context.Context, r *pb.TxnRequest) (*pb.TxnResponse, 
 	}
 	var out *pb.TxnResponse
 	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
-		if s.QuotaBytes > 0 && s.kv.LiveBytes() > s.QuotaBytes && (writes(r.Success) || writes(r.Failure)) {
-			return nil, nil, rpctypes.ErrGRPCNoSpace
-		}
-		resp, events, err := s.kv.Txn(r)
+		resp, events, err := s.kv.Txn(r, s.room)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -12,6 +12,7 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/mvcc"
 )
 
 type leaseServer struct {
@@ -31,6 +32,9 @@ func (l *leaseServer) LeaseGrant(ctx context.Context, r *pb.LeaseGrantRequest) (
 	}
 	out := &pb.LeaseGrantResponse{ID: id, TTL: r.TTL}
 	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		if err := s.room(mvcc.LeaseWeight, false); err != nil {
+			return nil, nil, err
+		}
 		if err := s.kv.GrantLease(id, r.TTL); err != nil {
 			return nil, nil, err
 		}

@@ -147,6 +147,12 @@ func Weight(kv *mvccpb.KeyValue) int64 {
 // Weights returns what the versions that live weigh, and what the history, the versions that no longer live, weighs.
 func (s *Store) Weights() (live, history int64) { return s.liveWeight, s.weight - s.liveWeight }
 
+// LeaseWeight is what a lease that lives weighs.
+const LeaseWeight = 256
+
+// InUse is what the quota counts: what the versions and the leases that live weigh.
+func (s *Store) InUse() int64 { return s.liveWeight + int64(len(s.leases))*LeaseWeight }
+
 func (s *Store) attach(kv *mvccpb.KeyValue, on bool) {
 	if kv == nil || kv.Lease == 0 {
 		return
@@ -268,8 +274,10 @@ func compare(c *pb.Compare, kv *mvccpb.KeyValue) bool {
 }
 
 // Txn runs a transaction against the newest state. A transaction that changes something takes the next
-// revision; the events it returns carry prev_kv. An error leaves the state as it was.
-func (s *Store) Txn(r *pb.TxnRequest) (*pb.TxnResponse, []*mvccpb.Event, error) {
+// revision; the events it returns carry prev_kv. An error leaves the state as it was. room, when not nil, is asked
+// before anything changes with what the puts of the branch that runs add to the weight of what lives over what they
+// replace, and whether one of them adds a key; its error refuses the transaction.
+func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) (*pb.TxnResponse, []*mvccpb.Event, error) {
 	ok := true
 	for _, c := range r.Compare {
 		if len(c.RangeEnd) != 0 {
@@ -284,22 +292,36 @@ func (s *Store) Txn(r *pb.TxnRequest) (*pb.TxnResponse, []*mvccpb.Event, error) 
 	if ok {
 		ops = r.Success
 	}
+	var growth int64
+	adds := false
 	for _, op := range ops {
 		switch o := op.Request.(type) {
 		case *pb.RequestOp_RequestTxn:
 			return nil, nil, errNested
 		case *pb.RequestOp_RequestPut:
 			p := o.RequestPut
-			if (p.IgnoreValue || p.IgnoreLease) && s.get(p.Key, s.rev) == nil {
+			prev := s.get(p.Key, s.rev)
+			if (p.IgnoreValue || p.IgnoreLease) && prev == nil {
 				return nil, nil, rpctypes.ErrGRPCKeyNotFound
 			}
 			if p.Lease != 0 && s.leases[p.Lease] == nil {
 				return nil, nil, rpctypes.ErrGRPCLeaseNotFound
 			}
+			value := p.Value
+			if p.IgnoreValue {
+				value = prev.Value
+			}
+			growth += int64(len(p.Key)+len(value)) + overhead - Weight(prev)
+			adds = adds || prev == nil
 		case *pb.RequestOp_RequestRange:
 			if err := s.CheckRev(o.RequestRange.Revision, s.rev); err != nil {
 				return nil, nil, err
 			}
+		}
+	}
+	if room != nil {
+		if err := room(growth, adds); err != nil {
+			return nil, nil, err
 		}
 	}
 	rev := s.rev + 1

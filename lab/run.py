@@ -654,7 +654,7 @@ def cold(label):
             ll("site-kill", "b")
         rows.append({
             "entries written": entries, "value bytes": size, "a checkpoint after them": checkpoint, "the fill": fill,
-            "revision": at, "keys and values that live, MiB": round(m.get("kitva_live_bytes", 0) / 2**20, 1), "the first site's resident MiB": round(m.get("process_resident_memory_bytes", 0) / 2**20),
+            "revision": at, "the weight of what lives, MiB": round(m.get("kitva_live_bytes", 0) / 2**20, 1), "the first site's resident MiB": round(m.get("process_resident_memory_bytes", 0) / 2**20),
             "bucket": bucket_summary(prefix), "starts": runs,
         })
         print(json.dumps(rows[-1]), flush=True)

@@ -61,7 +61,8 @@ type Config struct {
 	// Ledger is nil for a server that keeps nothing.
 	Ledger *ledger.Ledger
 	Log    *slog.Logger
-	// QuotaBytes, when not zero, is how many bytes of keys and values may live before a put is refused.
+	// QuotaBytes, when not zero, is what the versions and leases that live may weigh before what grows the state is
+	// refused.
 	QuotaBytes int64
 	// Memory is the limit on the memory of the process's container, 0 when nothing limits it.
 	Memory int64
@@ -103,6 +104,7 @@ type Server struct {
 	checkpointNow chan chan<- error
 	dead          atomic.Bool
 	checkpointing atomic.Bool
+	overQuota     atomic.Bool
 	Checkpoints   atomic.Int64
 }
 
@@ -411,6 +413,33 @@ func txnRecord(rev int64, events []*mvccpb.Event) *kitvapb.Record {
 	return &kitvapb.Record{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: rev, Events: bare}}}
 }
 
+// room refuses what would grow the state past the quota: a transaction that adds a key once it would pass it, and
+// one that only updates, or a grant, once it would pass it and a sixteenth, so that a node's heartbeat and the API
+// server's compact_rev_key, which change by a byte or two, go on there. What does not grow the state is never refused.
+// It runs under mu.
+func (s *Server) room(growth int64, adds bool) error {
+	if s.QuotaBytes <= 0 || growth <= 0 {
+		return nil
+	}
+	limit := s.QuotaBytes
+	if !adds {
+		limit += s.QuotaBytes / 16
+	}
+	if s.kv.InUse()+growth > limit {
+		return rpctypes.ErrGRPCNoSpace
+	}
+	return nil
+}
+
+// holdsPastTheQuota warns, once, that the node holds more than its quota.
+func (s *Server) holdsPastTheQuota(ctx context.Context) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.QuotaBytes > 0 && s.kv.InUse() > s.QuotaBytes && s.overQuota.CompareAndSwap(false, true) {
+		s.Log.WarnContext(ctx, "the state weighs more than the quota", "weight", s.kv.InUse(), "quota", s.QuotaBytes)
+	}
+}
+
 // least is the history's least size: an eighth of the container's memory, leastHistory at most.
 func (s *Server) least() int64 {
 	if s.Memory > 0 {
@@ -579,7 +608,7 @@ func (s *Server) Stats() (rev int64, keys int, live int64, leases int, history i
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	_, history = s.kv.Weights()
-	return s.visible, s.kv.Keys(), s.kv.LiveBytes(), len(s.kv.Leases()), history
+	return s.visible, s.kv.Keys(), s.kv.InUse(), len(s.kv.Leases()), history
 }
 
 func (s *Server) Status(context.Context, *pb.StatusRequest) (*pb.StatusResponse, error) {
@@ -588,7 +617,7 @@ func (s *Server) Status(context.Context, *pb.StatusRequest) (*pb.StatusResponse,
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := &pb.StatusResponse{Header: s.header(), Version: Version, DbSize: s.kv.LiveBytes(), DbSizeInUse: s.kv.LiveBytes(), Leader: memberID}
+	out := &pb.StatusResponse{Header: s.header(), Version: Version, DbSize: s.kv.InUse(), DbSizeInUse: s.kv.InUse(), DbSizeQuota: s.QuotaBytes, Leader: memberID}
 	if s.Ledger != nil {
 		out.RaftIndex, out.RaftAppliedIndex, out.RaftTerm = s.Ledger.Loaded(), s.Ledger.Loaded(), s.Ledger.Term()
 	}

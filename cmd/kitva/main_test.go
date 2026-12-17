@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/google/pprof/profile"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
@@ -273,7 +275,7 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	families := r.families(t)
 	for _, name := range []string{
 		"go_goroutines", "process_resident_memory_bytes",
-		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_history_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
+		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_quota_bytes", "kitva_history_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
 		"kitva_bucket_requests_total", "kitva_bucket_seconds", "kitva_bucket_failed_total",
 		"grpc_server_started_total", "grpc_server_handled_total",
 	} {
@@ -324,7 +326,7 @@ func gauge(t *testing.T, f map[string]*dto.MetricFamily, name string) float64 {
 }
 
 func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
-	r := start(t, "-journal", "file://"+t.TempDir()+"?prefix=t/")
+	r := start(t, "-journal", "file://"+t.TempDir()+"?prefix=t/", "-quota-bytes", "1000000")
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	c, err := clientv3.New(clientv3.Config{Endpoints: []string{r.listen}, DialTimeout: 2 * time.Second})
 	if err != nil {
@@ -355,10 +357,14 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if weight := int64(3*(len("/registry/a")+len("value")+256) + 2*256); st.DbSize != weight || st.DbSizeInUse != weight || st.DbSizeQuota != 1000000 {
+		t.Fatalf("Status answers a size of %d, %d in use and a quota of %d, want %d, %d and 1000000", st.DbSize, st.DbSizeInUse, st.DbSizeQuota, weight, weight)
+	}
 	want := map[string]float64{
 		"kitva_revision":      float64(st.Header.Revision),
 		"kitva_keys":          float64(keys.Count),
 		"kitva_live_bytes":    float64(st.DbSize),
+		"kitva_quota_bytes":   1000000,
 		"kitva_history_bytes": float64(len("/registry/a") + len("value") + 256),
 		"kitva_leases":        float64(len(leases.Leases)),
 		"kitva_term":          float64(st.RaftTerm),
@@ -371,6 +377,63 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 	for name, v := range want {
 		if got := gauge(t, f, name); got != v {
 			t.Errorf("%s is %v, want %v", name, got, v)
+		}
+	}
+}
+
+func TestTheQuotaIsAThirdOfTheContainersMemoryAndAtMost2GiB(t *testing.T) {
+	for _, c := range []struct{ memory, want int64 }{{512 << 20, 178956970}, {0, 2 << 30}, {9 << 30, 2 << 30}} {
+		l := &logged{}
+		if got := quotaFor(t.Context(), slog.New(slog.NewTextHandler(l, nil)), false, 0, c.memory); got != c.want || l.text() != "" {
+			t.Errorf("with %d bytes of memory the quota is %d and %q is logged, want %d and nothing", c.memory, got, l.text(), c.want)
+		}
+	}
+}
+
+func TestAQuotaGivenAboveAThirdOfTheMemoryOrNoneIsTakenWithAWarning(t *testing.T) {
+	for _, c := range []struct {
+		quota, memory int64
+		warns         bool
+	}{
+		{200 << 20, 512 << 20, true},
+		{0, 512 << 20, true},
+		{(512 << 20) / 3, 512 << 20, false},
+		{100 << 20, 512 << 20, false},
+		{0, 0, false},
+		{8 << 30, 0, false},
+	} {
+		l := &logged{}
+		got := quotaFor(t.Context(), slog.New(slog.NewTextHandler(l, nil)), true, c.quota, c.memory)
+		want := fmt.Sprintf("level=WARN msg=\"the quota is above a third of the container's memory\" quota=%d memory=%d\n", c.quota, c.memory)
+		if !c.warns {
+			want = ""
+		}
+		if got != c.quota || !strings.HasSuffix(l.text(), want) || len(l.lines) > 1 || (want == "") != (l.text() == "") {
+			t.Errorf("a quota of %d given with %d bytes of memory is taken as %d and logs %q, want it taken and %q", c.quota, c.memory, got, l.text(), want)
+		}
+	}
+}
+
+func TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault(t *testing.T) {
+	var limit int64
+	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
+		limit = int64(l)
+	}
+	byDefault := int64(2 << 30)
+	if limit > 0 {
+		byDefault = min(limit/3, byDefault)
+	}
+	for _, c := range []struct {
+		args []string
+		want int64
+	}{
+		{[]string{"-quota-bytes", "0"}, 0},
+		{nil, byDefault},
+	} {
+		r := start(t, append([]string{"-memory"}, c.args...)...)
+		eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+		if got := gauge(t, r.families(t), "kitva_quota_bytes"); got != float64(c.want) {
+			t.Errorf("a node run with %q has a quota of %v, want %d", c.args, got, c.want)
 		}
 	}
 }

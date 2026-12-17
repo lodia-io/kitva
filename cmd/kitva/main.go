@@ -209,7 +209,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	where := fs.String("journal", "", "where the state lives: s3://<bucket>, dynamodb://<table>?bucket=<bucket>, file:///<directory> or unix:///<socket>, each with ?prefix=<prefix>/")
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long a challenge in the lock stands unanswered before the node that waits takes it")
 	renew := fs.Duration("lock-renew", 2*time.Second, "how often the writer reads its lock, and a node that waits and cannot ask the writer at its -advertise reads it")
-	quota := fs.Int64("quota-bytes", 0, "refuse puts once this many bytes of keys and values live; 0 for no limit")
+	quota := fs.Int64("quota-bytes", 0, "refuse what grows the state once the versions and leases that live weigh this much, a version its key, its value and 256 bytes and a lease 256 bytes; a third of the container's memory and 2 GiB at most by default, 0 for none")
 	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments")
 	ckptBytes := fs.Int("checkpoint-bytes", 64<<20, "or this many bytes and no fewer than the state has")
 	certFile := fs.String("cert-file", "", "serve the etcd API over TLS with this certificate, read again at every handshake; needs -key-file")
@@ -285,7 +285,9 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
 		limit = int64(l)
 	}
-	cfg := server.Config{Log: log, Memory: limit, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "quota-bytes" })
+	cfg := server.Config{Log: log, Memory: limit, QuotaBytes: quotaFor(ctx, log, given, *quota, limit), CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
 	if !*memory {
 		var opened *journals.Opened
 		err := again(ctx, log, 0, func() error {
@@ -323,6 +325,22 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 		return err
 	}
 	return n.Serve(ctx, lis)
+}
+
+// quotaFor is the quota a node takes: a third of the container's memory and 2 GiB at most, unless one is given. One
+// given above a third of the memory, none among them, is taken with a warning, since a node killed for its memory at
+// every start cannot be mended by a delete.
+func quotaFor(ctx context.Context, log *slog.Logger, given bool, quota, memory int64) int64 {
+	const most = 2 << 30
+	switch {
+	case !given && memory > 0:
+		return min(memory/3, most)
+	case !given:
+		return most
+	case memory > 0 && (quota == 0 || quota > memory/3):
+		log.WarnContext(ctx, "the quota is above a third of the container's memory", "quota", quota, "memory", memory)
+	}
+	return quota
 }
 
 // checkAddress says whether address is a host and a port that a URL can name.
