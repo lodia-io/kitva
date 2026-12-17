@@ -615,22 +615,9 @@ func TestRunRefusesAURLItCannotParseBeforeServingAnything(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var lines logged
-		r := &running{finished: make(chan struct{}), listen: ports.addr(t), admin: held.Addr().String()}
-		var ctx context.Context
-		ctx, r.cancel = context.WithCancel(context.Background())
-		go func() {
-			r.err = run(ctx, slog.New(slog.NewTextHandler(&lines, nil)), append([]string{"-listen", r.listen, "-admin", r.admin}, args...))
-			close(r.finished)
-		}()
-		if err := r.wait(t); err == nil {
-			t.Errorf("run %v answered nil", args)
+		if err := run(t.Context(), quiet, append([]string{"-listen", ports.addr(t), "-admin", held.Addr().String()}, args...)); err == nil || strings.Contains(err.Error(), "-admin") {
+			t.Errorf("run %v: %v, want the URL refused before the admin address is bound", args, err)
 		}
-		time.Sleep(200 * time.Millisecond)
-		if got := lines.text(); got != "" {
-			t.Errorf("run %v tried to serve its admin address before it parsed the URL:\n%s", args, got)
-		}
-		r.cancel()
 		held.Close()
 	}
 }
