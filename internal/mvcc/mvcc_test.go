@@ -13,7 +13,7 @@ import (
 
 func write(t *testing.T, s *Store, op *pb.RequestOp) {
 	t.Helper()
-	if _, _, err := s.Txn(&pb.TxnRequest{Success: []*pb.RequestOp{op}}, nil); err != nil {
+	if _, _, err := s.Txn(&pb.TxnRequest{Success: []*pb.RequestOp{op}}, func(int64, bool) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }

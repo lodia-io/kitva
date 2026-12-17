@@ -102,7 +102,6 @@ type Server struct {
 	proposals     chan *proposal
 	stopped       chan struct{}
 	checkpointNow chan chan<- error
-	dead          atomic.Bool
 	checkpointing atomic.Bool
 	overQuota     atomic.Bool
 	Checkpoints   atomic.Int64
@@ -202,9 +201,6 @@ func (s *Server) header() *pb.ResponseHeader {
 
 // ended refuses a request to a server that has been replaced or has stopped.
 func (s *Server) ended() error {
-	if s.dead.Load() {
-		return errSuperseded
-	}
 	select {
 	case <-s.stopped:
 		return errStopped
@@ -297,7 +293,6 @@ func (s *Server) Run(ctx context.Context) error {
 			s.checkpoint(ctx, done)
 			continue
 		case <-lost:
-			s.fail(nil)
 			return ledger.ErrFenced
 		case <-tick.C:
 			batch = s.expired()
@@ -396,9 +391,9 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) ([]*proposal, er
 	return nil, nil
 }
 
-// fail ends a server that lost its ledger: nothing it evaluated and did not write may be answered or read.
+// fail answers the proposals of a batch that a server which lost its ledger evaluated and did not write as superseded:
+// none of them may be answered as written.
 func (s *Server) fail(batch []*proposal) {
-	s.dead.Store(true)
 	for _, p := range batch {
 		p.err = errSuperseded
 		close(p.done)

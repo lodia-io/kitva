@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -108,20 +107,9 @@ func answer(resp any, err error) string {
 }
 
 func TestTheSameAnswersAsEtcd(t *testing.T) {
-	etcd := startEtcd(t)
-	var kitva *clientv3.Client
-	if endpoint := os.Getenv("KITVA_ENDPOINT"); endpoint != "" {
-		var err error
-		if kitva, err = clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 2 * time.Second}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { kitva.Close() })
-	} else {
-		n := startNode(t, testBucket(t), "t/", nil)
-		n.waitServing(t)
-		kitva = n.client
-	}
-	both := []*clientv3.Client{etcd, kitva}
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	both := []*clientv3.Client{startEtcd(t), n.client}
 	names := []string{"etcd", "kitva"}
 
 	compacted := int64(0)
@@ -291,6 +279,7 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		name string
 		do   func(c *clientv3.Client) (any, error)
 	}{
+		{"a range of no key", func(c *clientv3.Client) (any, error) { return c.Get(short(t), "") }},
 		{"a put of 1.4 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/a", value(1400<<10)) }},
 		{"a put of 1.6 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/b", value(1600<<10)) }},
 		{"a put of 2.5 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/c", value(2560<<10)) }},

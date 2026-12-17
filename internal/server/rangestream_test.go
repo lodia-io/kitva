@@ -69,7 +69,7 @@ func TestALargeRangeStreamsInChunksUpToTheBound(t *testing.T) {
 	n := startNode(t, testBucket(t), "t/", nil)
 	n.waitServing(t)
 	c := n.client
-	big := strings.Repeat("b", maxChunkBytes-64<<10)
+	big := strings.Repeat("b", maxRequestBytes-64<<10)
 	create(t, c, "/r/0", big, 0)
 	for i := range 40 {
 		create(t, c, fmt.Sprintf("/r/1-%02d", i), strings.Repeat("v", 100<<10), 0)
@@ -94,9 +94,9 @@ func TestALargeRangeStreamsInChunksUpToTheBound(t *testing.T) {
 		switch {
 		case len(chunk.Kvs) == 0:
 			t.Errorf("chunk %d is empty", i)
-		case len(chunk.Kvs) > 1 && size > maxChunkBytes:
+		case len(chunk.Kvs) > 1 && size > maxRequestBytes:
 			t.Errorf("chunk %d holds %d keys in %d bytes", i, len(chunk.Kvs), size)
-		case chunk != last && size+proto.Size(&pb.RangeResponse{Kvs: chunks[i+1].Kvs[:min(1, len(chunks[i+1].Kvs))]}) <= maxChunkBytes:
+		case chunk != last && size+proto.Size(&pb.RangeResponse{Kvs: chunks[i+1].Kvs[:min(1, len(chunks[i+1].Kvs))]}) <= maxRequestBytes:
 			t.Errorf("chunk %d ends at %d bytes, before the next key", i, size)
 		}
 		if chunk != last && (chunk.Header != nil || chunk.More || chunk.Count != 0) {

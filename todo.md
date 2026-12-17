@@ -18,7 +18,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The server
 
-- Unary `Range` ignores the sort order and target, and answers a request with an empty key where etcd refuses it with "key is not provided"; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
+- Unary `Range` ignores the sort order and target; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
 - A range inside a `Txn` at revision -1 answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` refuses a revision below its first, which starts at -1, and Kitva's compacted revision starts at 0.
   Below -1, or after any compaction, both answer "compacted"; the differential test sends no negative revision inside a `Txn`.
 - `Txn` refuses with `Unimplemented` a transaction inside a transaction in the branch that runs and a compare over a range that it reaches, both of which etcd serves.

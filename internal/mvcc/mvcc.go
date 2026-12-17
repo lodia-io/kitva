@@ -4,7 +4,6 @@ package mvcc
 
 import (
 	"bytes"
-	"errors"
 	"slices"
 
 	"github.com/google/btree"
@@ -202,14 +201,8 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 	return prev
 }
 
-func (s *Store) put(p *pb.PutRequest, rev int64) (*mvccpb.Event, error) {
-	if len(p.Key) == 0 {
-		return nil, rpctypes.ErrGRPCEmptyKey
-	}
+func (s *Store) put(p *pb.PutRequest, rev int64) *mvccpb.Event {
 	prev := s.get(p.Key, rev)
-	if prev == nil && (p.IgnoreValue || p.IgnoreLease) {
-		return nil, rpctypes.ErrGRPCKeyNotFound
-	}
 	kv := &mvccpb.KeyValue{Key: p.Key, Value: p.Value, CreateRevision: rev, ModRevision: rev, Version: 1, Lease: p.Lease}
 	if prev != nil {
 		kv.CreateRevision, kv.Version = prev.CreateRevision, prev.Version+1
@@ -220,11 +213,8 @@ func (s *Store) put(p *pb.PutRequest, rev int64) (*mvccpb.Event, error) {
 			kv.Lease = prev.Lease
 		}
 	}
-	if kv.Lease != 0 && s.leases[kv.Lease] == nil {
-		return nil, rpctypes.ErrGRPCLeaseNotFound
-	}
 	s.write(kv)
-	return &mvccpb.Event{Type: mvccpb.Event_PUT, Kv: kv, PrevKv: prev}, nil
+	return &mvccpb.Event{Type: mvccpb.Event_PUT, Kv: kv, PrevKv: prev}
 }
 
 func (s *Store) deleteRange(key, end []byte, rev int64) []*mvccpb.Event {
@@ -286,11 +276,11 @@ func compare(c *pb.Compare, kv *mvccpb.KeyValue) bool {
 }
 
 // Txn runs a transaction against the newest state. A transaction that changes something takes the next
-// revision; the events it returns carry prev_kv. An error leaves the state as it was. room, when not nil, is asked
-// before anything changes with what the puts of the branch that runs add to the weight of what lives over what they
-// replace as it lives before the transaction, and whether one of them adds a key; its error refuses the transaction. A
-// put that keeps the value or the lease of a key a delete before it in its branch took passes etcd's checks and panics
-// its apply: it is refused with "key not found" after the other checks of its branch, whose refusals etcd gives.
+// revision; the events it returns carry prev_kv. An error leaves the state as it was. room is asked before anything
+// changes with what the puts of the branch that runs add to the weight of what lives over what they replace as it
+// lives before the transaction, and whether one of them adds a key; its error refuses the transaction. A put that keeps
+// the value or the lease of a key a delete before it in its branch took passes etcd's checks and panics its apply: it
+// is refused with "key not found" after the other checks of its branch, whose refusals etcd gives.
 func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) (*pb.TxnResponse, []*mvccpb.Event, error) {
 	ok := true
 	for _, c := range r.Compare {
@@ -341,10 +331,8 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 	if taken {
 		return nil, nil, rpctypes.ErrGRPCKeyNotFound
 	}
-	if room != nil {
-		if err := room(growth, adds); err != nil {
-			return nil, nil, err
-		}
+	if err := room(growth, adds); err != nil {
+		return nil, nil, err
 	}
 	rev := s.rev + 1
 	out := &pb.TxnResponse{Succeeded: ok, Header: &pb.ResponseHeader{}}
@@ -360,10 +348,7 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 			got.Header = out.Header
 			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: got}})
 		case *pb.RequestOp_RequestPut:
-			ev, err := s.put(o.RequestPut, rev)
-			if err != nil {
-				return nil, nil, errors.Join(errors.New("kitva: a put failed after its checks passed"), err)
-			}
+			ev := s.put(o.RequestPut, rev)
 			events = append(events, ev)
 			put := &pb.PutResponse{Header: out.Header}
 			if o.RequestPut.PrevKv {
