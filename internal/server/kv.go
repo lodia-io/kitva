@@ -140,23 +140,10 @@ func (k *kvServer) DeleteRange(ctx context.Context, r *pb.DeleteRangeRequest) (*
 	return out.Responses[0].GetResponseDeleteRange(), nil
 }
 
-// Compact goes through the committer, and the log records it at its place in its segment. It takes effect once its
-// segment is durable, as a write does, so by then every revision up to it is visible. It answers by the compacted
-// revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
+// Compact goes through the committer, so by the time it takes effect every revision up to it is visible. It answers by
+// the compacted revision, as etcd does, though a start from a checkpoint holds nothing below the checkpoint's revision.
 func (k *kvServer) Compact(ctx context.Context, r *pb.CompactionRequest) (*pb.CompactionResponse, error) {
-	s := k.Server
 	out := &pb.CompactionResponse{}
-	err := s.propose(ctx, func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
-		if r.Revision > s.kv.Rev() {
-			return nil, nil, rpctypes.ErrGRPCFutureRev
-		}
-		if r.Revision <= max(s.kv.CompactRev(), s.compacting) {
-			return nil, nil, rpctypes.ErrGRPCCompacted
-		}
-		s.compacting = r.Revision
-		out.Header = s.header()
-		out.Header.Revision = s.kv.Rev()
-		return []*kitvapb.Record{{Kind: &kitvapb.Record_Compaction{Compaction: &kitvapb.Compaction{Revision: r.Revision}}}}, nil, nil
-	})
+	err := k.propose(ctx, k.compaction(r.Revision, out))
 	return out, err
 }

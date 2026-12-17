@@ -22,6 +22,12 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   It is refused above the revision evaluated so far, and at or below the compacted revision or a compaction accepted earlier in the same segment.
   It takes effect once its segment is durable, under the lock that makes the segment visible and before any answer of the segment is sent, as a write does: it then drops the versions and events that a read at `rev` or later cannot see, and by then every revision up to `rev` is visible.
   `kube-apiserver`'s own compactor works unchanged: its transaction on `compact_rev_key` is an ordinary write.
+- **Kitva compacts a history that outgrew its bound.**
+  The state weighs each version as its key, its value and 256 bytes, which is what a version costs in memory beside them, and the history is what the versions that no longer live weigh.
+  After each batch the writer looks at it: past its least size and past half of what lives, it proposes a compaction at the revision by which the oldest half of the history was replaced, which it finds by walking the events held for watches, and logs the history's weight and that revision at INFO.
+  The least size is an eighth of the limit on the container's memory, which `kitva run` reads once as it starts, and 256 MiB at most and where nothing limits it.
+  The compaction is a record of the log like a client's, so a standby, a branch and a start follow it, and a `Compact` at or below it answers "compacted", which `kube-apiserver` logs and goes on from.
+  Only a writer proposes one, from its own limit, so every node of one log is given the same memory.
 - **A compaction gives memory back.**
   `Compact` of the state returns the bytes of the keys and values it dropped, and the server adds them up, on a standby too, which applies each compaction as the writer does.
   Once 1 MiB was dropped since the last time, the server hands free memory back to the system, after the history, which holds what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state takes tens of milliseconds.
@@ -31,7 +37,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
   A watch that asks for a revision at or before the oldest revision held gets etcd's "required revision has been compacted" with that revision, and the API server's cache lists again, as after any compaction it missed.
   A standby applies each compaction as it follows the log and trims its history as the writer does; a branch replays its source up to its point and so inherits every compaction before it.
-- **Three deviations from etcd.**
+- **Four deviations from etcd.**
+  Kitva compacts unasked, past the history's bound; etcd compacts only when asked or told to by its `--auto-compaction-*` flags.
   A watch that starts exactly at the oldest revision held is refused here and served by etcd; `kube-apiserver` starts a watch at a listed revision plus one, so it does not meet it.
   After a start from a checkpoint at a revision R above the compacted revision C, reads at a revision from C up to below R, and watches from C itself or from any revision between C and R, are refused here and served by etcd; etcd's robustness tests take neither as a violation, since a read that failed is not linearized and a watch cancelled as compacted resumes above the revision of its cancel.
   A `Txn` whose `Range` asks for a revision below X, after a `Compact(X)` earlier in the same segment, is served here and refused by etcd, which is a legal linearization since the compaction takes effect at the end of its segment, and neither `kube-apiserver` nor etcd's robustness traffic sends it.
@@ -50,6 +57,10 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A compaction that takes effect before its batch is durable hides keys.**
   Compaction keeps only the newest version at or below its revision, so a key overwritten between the visible revision and that revision reads as absent until the batch lands, and a writer fenced before it lands never makes the compaction at all.
   With twelve clients putting one key, six reading it and one compacting up to five revisions ahead of its read, for 15 s against `kitva run` on a directory, 301,983 of 1,037,361 reads found no key when the compaction took effect as it was evaluated, and none of 980,308 once it took effect with its batch.
+- **A history without a bound outgrows its container.**
+  `kube-apiserver` compacts every five minutes, so a client that rewrites a large object in a loop has every version held until then.
+  In a container of 512 MiB, 100 MiB of objects of 5.9 KB took 1.2 million rewrites once the least size was an eighth of the limit, and with 256 MiB Kitva was killed at every start.
+- **The oldest half goes**, so the history keeps the revisions a watch that fell behind is likeliest to resume from, and the next compaction comes only after as much was written again.
 - **A progress below a watch's start would bring back what the watch skips.**
   `clientv3` resumes a watch after the revision of the last response it got other than its creation, a progress included ([watch.go](https://github.com/etcd-io/etcd/blob/v3.7.0/client/v3/watch.go)), so a progress at the head to a watch from a later revision would resume it below its start after a lost stream.
   etcd sends none in that case ([watchable_store.go](https://github.com/etcd-io/etcd/blob/v3.7.0/server/storage/mvcc/watchable_store.go)), which Kubernetes' storage tests note since etcd v3.6.2 ([watcher_tests.go](https://github.com/kubernetes/kubernetes/blob/v1.37.4/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go)).
@@ -60,17 +71,19 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 
 ## Consequences
 
-- **Memory bounds the state and its history.**
-  The quota (`-quota-bytes`) counts the keys and values that live; history between two compactions is not counted, so a client that rewrites a large object in a loop for five minutes holds every version until the next compaction.
-  Not solved.
+- **Memory bounds the state, and the history's bound follows the state.**
+  The quota (`-quota-bytes`) counts the keys and values that live; after a batch the history weighs at most the larger of its bound and half of what it weighed with that batch, and a batch adds what its requests replace.
+- **A standby holds what its writer allows**: a writer in a larger container lets a standby in a smaller one hold more history than its own limit would.
+  One that has followed several writers that each took over before their first compaction may hold the bound once for each, since a writer counts only the history it holds itself.
 - A slow watcher is cut off rather than buffered without bound.
 - A watch from before the newest checkpoint's revision cannot be served after a start, which costs the API server a list.
-- Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes.
+- Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes, and Kitva's own is always alone in its batch.
 - A watch from a revision above the head gets no progress until the head reaches it, as on etcd; Kubernetes' own storage test writes once more before it asks for one.
 
 ## Code
 
-- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Compact`, `CheckRev`, `Oldest`.
+- `internal/server/watch.go` — the streams and their queues, a watch's start and its progress; `internal/server/kv.go` — `Compact`; `internal/server/server.go` — `commit`, which applies a compaction with its segment, `compaction`, a compaction's evaluation, `overgrown` and `least`, the history's bound, `compact`, which gives memory back, `Replay` and `Restore`; `internal/mvcc/mvcc.go` — the versions, `Weight`, `Weights`, `Compact`, `CheckRev`, `Oldest`; `cmd/kitva/main.go` — the container's limit.
+- `internal/server/history_test.go` — `TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows`, `TestTheHistorysLeastSizeIsAnEighthOfTheMemoryAndAtMost256MiB`; `internal/mvcc/mvcc_test.go` — `TestEachVersionWeighsItsKeyItsValueAnd256Bytes`.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.
 - `internal/server/compaction_test.go` — `TestACompactionAheadOfWhatIsVisibleHidesNoKey`, `TestACompactionTakesEffectWhenItsBatchIsDurable`, `TestACompactionIsInEffectOnceItHasAnswered`, `TestASecondCompactInABatchIsCheckedAgainstTheFirst`, `TestACompactionOutlivesAKill`, `TestACompactionOutlivesACheckpoint`, `TestTheCompactedRevisionAndTheOldestHeldAnswerApartAcrossStarts`, `TestAReplayNeverLowersTheCompactedRevision`, `TestAReplayedCompactionBelowTheRestoredRevisionRaisesTheCompactedRevision`, `TestATxnsRangeBelowTheOldestHeldIsRefusedAsCompacted`, `TestATxnsRangeBelowTheCompactedRevisionIsRefused`, `TestTwoCompactionsAcceptedInOneBatchBothTakeEffect`, `TestACompactAnswersAtTheRevisionOfTheWritesBeforeIt`, `TestACompactionAtTheCheckpointsRevisionOutlivesIt`, `TestACompactOneAboveTheHeadIsAFutureRevision`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAStandbyFollowsACompaction`, `TestABranchInheritsItsSourcesCompactions`.

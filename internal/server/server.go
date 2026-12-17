@@ -51,6 +51,10 @@ var (
 
 const giveBackAfter = 1 << 20
 
+// leastHistory is the most the history's least size is: the weight of the versions that no longer live that is
+// never compacted unasked.
+const leastHistory = 256 << 20
+
 var freeOSMemory = debug.FreeOSMemory
 
 type Config struct {
@@ -59,6 +63,8 @@ type Config struct {
 	Log    *slog.Logger
 	// QuotaBytes, when not zero, is how many bytes of keys and values may live before a put is refused.
 	QuotaBytes int64
+	// Memory is the limit on the memory of the process's container, 0 when nothing limits it.
+	Memory int64
 	// A checkpoint is written once the log after the last one has this many segments, or this many bytes and no
 	// fewer than the state has.
 	CheckpointSegments, CheckpointBytes int
@@ -306,7 +312,13 @@ func (s *Server) Run(ctx context.Context) error {
 				break fill
 			}
 		}
-		if rest, err := s.commit(ctx, batch); err != nil {
+		rest, err := s.commit(ctx, batch)
+		if err == nil {
+			if p := s.overgrown(); p != nil {
+				rest, err = s.commit(ctx, []*proposal{p})
+			}
+		}
+		if err != nil {
 			if ledger.Canceled(ctx, err) {
 				for _, p := range rest {
 					p.err = errStopped
@@ -394,6 +406,58 @@ func txnRecord(rev int64, events []*mvccpb.Event) *kitvapb.Record {
 		bare[i] = &mvccpb.Event{Type: ev.Type, Kv: ev.Kv}
 	}
 	return &kitvapb.Record{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: rev, Events: bare}}}
+}
+
+// least is the history's least size: an eighth of the container's memory, leastHistory at most.
+func (s *Server) least() int64 {
+	if s.Memory > 0 {
+		return min(leastHistory, s.Memory/8)
+	}
+	return leastHistory
+}
+
+// overgrown proposes a compaction once the history weighs more than its least size and half of what lives: at the
+// revision by which its oldest half was replaced, which the watch history, holding each version that a compaction drops,
+// tells.
+func (s *Server) overgrown() *proposal {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	live, history := s.kv.Weights()
+	if history <= max(s.least(), live/2) {
+		return nil
+	}
+	var rev, drop int64
+	for _, e := range s.history {
+		rev = e.rev
+		for _, ev := range e.events {
+			drop += mvcc.Weight(ev.PrevKv)
+			if ev.Type == mvccpb.DELETE {
+				drop += mvcc.Weight(ev.Kv)
+			}
+		}
+		if drop >= history/2 {
+			break
+		}
+	}
+	s.Log.Info("the history outweighs its bound and is compacted", "weight", history, "revision", rev)
+	return &proposal{eval: s.compaction(rev, &pb.CompactionResponse{}), done: make(chan struct{})}
+}
+
+// compaction is a Compact's evaluation: a record of the log, at its place in its segment, which takes effect once its
+// segment is durable, as a write does.
+func (s *Server) compaction(rev int64, out *pb.CompactionResponse) func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+	return func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
+		if rev > s.kv.Rev() {
+			return nil, nil, rpctypes.ErrGRPCFutureRev
+		}
+		if rev <= max(s.kv.CompactRev(), s.compacting) {
+			return nil, nil, rpctypes.ErrGRPCCompacted
+		}
+		s.compacting = rev
+		out.Header = s.header()
+		out.Header.Revision = s.kv.Rev()
+		return []*kitvapb.Record{{Kind: &kitvapb.Record_Compaction{Compaction: &kitvapb.Compaction{Revision: rev}}}}, nil, nil
+	}
 }
 
 func (s *Server) revoke(id int64) func() ([]*kitvapb.Record, []*mvccpb.Event, error) {
@@ -508,10 +572,11 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 }
 
 // Stats is what the metrics page shows.
-func (s *Server) Stats() (rev int64, keys int, live int64, leases int) {
+func (s *Server) Stats() (rev int64, keys int, live int64, leases int, history int64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.visible, s.kv.Keys(), s.kv.LiveBytes(), len(s.kv.Leases())
+	_, history = s.kv.Weights()
+	return s.visible, s.kv.Keys(), s.kv.LiveBytes(), len(s.kv.Leases()), history
 }
 
 func (s *Server) Status(context.Context, *pb.StatusRequest) (*pb.StatusResponse, error) {

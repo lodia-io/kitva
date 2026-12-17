@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no followers, a checkpoint is built in memory before it is sent, and nothing bounds the memory a long history takes.
+It has no followers, and a checkpoint is built in memory before it is sent.
 
 ## What it gives
 
@@ -117,6 +117,8 @@ It exits on a journal that breaks a rule of the contract, on a prefix whose `roo
 The writer reads its lock every `-lock-renew`, 2 s by default, and writes it only for a reason, so at rest it writes nothing; once the last read that showed the lock its own and unchallenged is older than five sixths of `-lock-ttl`, 6 s by default, it refuses reads with etcd's "no leader" until one does; it takes writes meanwhile, since the append of each proves that no other writer has taken the log.
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
+`kitva run` reads the limit on its container's memory once as it starts, and compacts the history once it weighs more than an eighth of that limit, 256 MiB at most and where nothing limits it, and more than half of what lives ([watch and compaction](docs/decisions/watch-and-compaction.md)).
+Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:

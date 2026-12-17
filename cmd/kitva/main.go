@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -27,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.etcd.io/etcd/client/pkg/v3/tlsutil"
 
@@ -279,7 +281,11 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	defer adminServer.Close()
 
 	ask := asker()
-	cfg := server.Config{Log: log, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
+	var limit int64
+	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
+		limit = int64(l)
+	}
+	cfg := server.Config{Log: log, Memory: limit, QuotaBytes: *quota, CheckpointSegments: *ckptSegments, CheckpointBytes: *ckptBytes, TLS: tlsConfig, GRPCMetrics: grpcMetrics}
 	if !*memory {
 		var opened *journals.Opened
 		err := again(ctx, log, 0, func() error {

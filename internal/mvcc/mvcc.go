@@ -34,6 +34,8 @@ type Store struct {
 	compactRev int64
 	leases     map[int64]*Lease
 	liveBytes  int64
+	// weight is what every version held weighs, and liveWeight what those that live weigh.
+	weight, liveWeight int64
 	// restored is the revision of the checkpoint the store was restored from: nothing older is held, whatever was
 	// compacted.
 	restored int64
@@ -131,6 +133,20 @@ func size(kv *mvccpb.KeyValue) int64 {
 	return int64(len(kv.Key) + len(kv.Value))
 }
 
+// overhead is what a version costs in memory beside its key and value.
+const overhead = 256
+
+// Weight is what a version costs in memory.
+func Weight(kv *mvccpb.KeyValue) int64 {
+	if kv == nil {
+		return 0
+	}
+	return size(kv) + overhead
+}
+
+// Weights returns what the versions that live weigh, and what the history, the versions that no longer live, weighs.
+func (s *Store) Weights() (live, history int64) { return s.liveWeight, s.weight - s.liveWeight }
+
 func (s *Store) attach(kv *mvccpb.KeyValue, on bool) {
 	if kv == nil || kv.Lease == 0 {
 		return
@@ -158,9 +174,12 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 	it.vers = append(it.vers, kv)
 	s.attach(prev, false)
 	s.liveBytes -= size(prev)
+	s.liveWeight -= Weight(prev)
+	s.weight += Weight(kv)
 	if kv.Version != 0 {
 		s.attach(kv, true)
 		s.liveBytes += size(kv)
+		s.liveWeight += Weight(kv)
 	}
 	return prev
 }
@@ -405,6 +424,7 @@ func (s *Store) Compact(rev int64) (dropped int64) {
 		if keep > 0 {
 			for _, v := range it.vers[:keep] {
 				dropped += size(v)
+				s.weight -= Weight(v)
 			}
 			it.vers = append([]*mvccpb.KeyValue(nil), it.vers[keep:]...)
 		}

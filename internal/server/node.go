@@ -120,7 +120,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			}
 			return stopped(err)
 		}
-		rev, keys, _, _ := n.Stats()
+		rev, keys, _, _, _ := n.Stats()
 		n.Log.InfoContext(ctx, "writer", "term", led.Term(), "segment", led.Loaded(), "revision", rev, "keys", keys, "after", time.Since(started).Round(time.Millisecond))
 	}
 

@@ -25,27 +25,28 @@ func newRegistry(node *atomic.Pointer[server.Node], counted *journals.Counted) (
 }
 
 type nodeCollector struct {
-	node                                                                   *atomic.Pointer[server.Node]
-	writer, revision, keys, liveBytes, leases, checkpoints, logIndex, term *prometheus.Desc
+	node                                                                                 *atomic.Pointer[server.Node]
+	writer, revision, keys, liveBytes, historyBytes, leases, checkpoints, logIndex, term *prometheus.Desc
 }
 
 func newNodeCollector(node *atomic.Pointer[server.Node]) *nodeCollector {
 	desc := func(name, help string) *prometheus.Desc { return prometheus.NewDesc(name, help, nil, nil) }
 	return &nodeCollector{
-		node:        node,
-		writer:      desc("kitva_writer", "1 while this process is the writer, else 0."),
-		revision:    desc("kitva_revision", "The newest revision readers see."),
-		keys:        desc("kitva_keys", "Keys that live."),
-		liveBytes:   desc("kitva_live_bytes", "Bytes of the keys and values that live."),
-		leases:      desc("kitva_leases", "Leases granted and not yet revoked or expired."),
-		checkpoints: desc("kitva_checkpoints_total", "Checkpoints this process wrote."),
-		logIndex:    desc("kitva_log_index", "The index of the last segment the state holds."),
-		term:        desc("kitva_term", "The term this process writes in, 0 until it takes the lock."),
+		node:         node,
+		writer:       desc("kitva_writer", "1 while this process is the writer, else 0."),
+		revision:     desc("kitva_revision", "The newest revision readers see."),
+		keys:         desc("kitva_keys", "Keys that live."),
+		liveBytes:    desc("kitva_live_bytes", "Bytes of the keys and values that live."),
+		historyBytes: desc("kitva_history_bytes", "What the versions that no longer live weigh: their keys, their values and 256 bytes each."),
+		leases:       desc("kitva_leases", "Leases granted and not yet revoked or expired."),
+		checkpoints:  desc("kitva_checkpoints_total", "Checkpoints this process wrote."),
+		logIndex:     desc("kitva_log_index", "The index of the last segment the state holds."),
+		term:         desc("kitva_term", "The term this process writes in, 0 until it takes the lock."),
 	}
 }
 
 func (c *nodeCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{c.writer, c.revision, c.keys, c.liveBytes, c.leases, c.checkpoints, c.logIndex, c.term} {
+	for _, d := range []*prometheus.Desc{c.writer, c.revision, c.keys, c.liveBytes, c.historyBytes, c.leases, c.checkpoints, c.logIndex, c.term} {
 		ch <- d
 	}
 }
@@ -60,10 +61,11 @@ func (c *nodeCollector) Collect(ch chan<- prometheus.Metric) {
 	if n == nil {
 		return
 	}
-	rev, keys, live, leases := n.Stats()
+	rev, keys, live, leases, history := n.Stats()
 	ch <- prometheus.MustNewConstMetric(c.revision, prometheus.GaugeValue, float64(rev))
 	ch <- prometheus.MustNewConstMetric(c.keys, prometheus.GaugeValue, float64(keys))
 	ch <- prometheus.MustNewConstMetric(c.liveBytes, prometheus.GaugeValue, float64(live))
+	ch <- prometheus.MustNewConstMetric(c.historyBytes, prometheus.GaugeValue, float64(history))
 	ch <- prometheus.MustNewConstMetric(c.leases, prometheus.GaugeValue, float64(leases))
 	ch <- prometheus.MustNewConstMetric(c.checkpoints, prometheus.CounterValue, float64(n.Checkpoints.Load()))
 	if n.Ledger != nil {

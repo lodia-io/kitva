@@ -273,7 +273,7 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	families := r.families(t)
 	for _, name := range []string{
 		"go_goroutines", "process_resident_memory_bytes",
-		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
+		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_history_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
 		"kitva_bucket_requests_total", "kitva_bucket_seconds", "kitva_bucket_failed_total",
 		"grpc_server_started_total", "grpc_server_handled_total",
 	} {
@@ -338,7 +338,7 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c"} {
+	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c", "/registry/a"} {
 		if _, err := c.Put(ctx, k, "value"); err != nil {
 			t.Fatal(err)
 		}
@@ -356,12 +356,13 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]float64{
-		"kitva_revision":   float64(st.Header.Revision),
-		"kitva_keys":       float64(keys.Count),
-		"kitva_live_bytes": float64(st.DbSize),
-		"kitva_leases":     float64(len(leases.Leases)),
-		"kitva_term":       float64(st.RaftTerm),
-		"kitva_log_index":  float64(st.RaftIndex),
+		"kitva_revision":      float64(st.Header.Revision),
+		"kitva_keys":          float64(keys.Count),
+		"kitva_live_bytes":    float64(st.DbSize),
+		"kitva_history_bytes": float64(len("/registry/a") + len("value") + 256),
+		"kitva_leases":        float64(len(leases.Leases)),
+		"kitva_term":          float64(st.RaftTerm),
+		"kitva_log_index":     float64(st.RaftIndex),
 	}
 	if distinct := slices.Compact(slices.Sorted(maps.Values(want))); len(distinct) != len(want) {
 		t.Fatalf("the node's values %v are not all different, so a gauge that reports another's would pass", want)
