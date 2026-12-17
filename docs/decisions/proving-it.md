@@ -136,7 +136,7 @@ The tests are built in `internal/server/*_test.go`, `internal/ledger/*_test.go` 
 - **The tests run on the memory journal by default**; `KITVA_TEST_JOURNAL`, a URL as `-journal` takes it, runs the server's tests and the kit on that journal instead, each server test under a prefix of its own, `test/<time>/<test name>/`.
   A run leaves those objects where they are, since the contract lists no log and so nothing can clear one.
   `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
-  CI runs `make test` a second time on a directory, `file://` in the runner's temporary directory.
+  CI runs the tests of `internal/server` and `internal/journals` a second time on a directory, `file://` in the runner's temporary directory.
   The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 - **No test names a filesystem, and none reaches AWS**: the directory journal's tests run on whatever filesystem holds the temporary directory, those of its log's crashes on a disk in memory, and the S3 and DynamoDB journals are tested against fakes of their stores only.
   The kit and the server's suite on a real S3 or DynamoDB can be run with `KITVA_TEST_JOURNAL`, which no test or CI job does.

@@ -42,7 +42,7 @@ make pod         # Kitva in a container with a memory limit, filled and rewritte
 The tests run on a journal in memory.
 `KITVA_TEST_JOURNAL`, a URL as `-journal` takes it (see "Run it"), runs the server's tests and the conformance kit on that journal instead.
 Each server test works under a prefix of its own, `test/<time>/<test name>/`, below the URL's `prefix`, and the run leaves those objects where they are, since a journal lists no log and so cannot clear one.
-`file:///tmp/kitva?prefix=ci/` needs no service, and CI runs `make test` a second time that way.
+`file:///tmp/kitva?prefix=ci/` needs no service, and CI runs the tests of `internal/server` and `internal/journals` a second time that way.
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
