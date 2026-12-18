@@ -911,9 +911,10 @@ func TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainATwelfthOfTheValidityL
 		h.must(s.Load(h.ctx, state))
 		for rev := int64(2); rev <= 6; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
+			if rev == 4 || rev == 5 {
+				h.checkpoint(a, rev)
+			}
 		}
-		h.checkpoint(a, 4, 4)
-		h.checkpoint(a, 5, 5)
 		a.Release(h.ctx)
 		sw.forget()
 		h.must(<-h.acquire(s, state))

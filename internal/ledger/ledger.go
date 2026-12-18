@@ -1,5 +1,6 @@
 // Package ledger keeps Kitva's state in a journal: a log of segments, checkpoints, and the lock that says who
-// may try to write and carries the floor of what has been collected.
+// may try to write and carries the floor of what has been collected. The log's entries hold its segments as one zstd
+// stream, which begins anew at each term's first segment and after each checkpoint's index, where a reader starts.
 //
 // Safety rests on the log and the lock's floor. A segment is the journal's entry at its index, every segment is
 // appended only if its index is absent, and a writer appends them strictly one after another, so a writer whose
@@ -91,6 +92,11 @@ type Ledger struct {
 	// succeeded, MaxUint64 for none; again makes the next call restore the newest checkpoint.
 	from  uint64
 	again bool
+	// in unpacks what this ledger reads, and refused is the last index whose refusal made a pass restore.
+	in      unpacker
+	refused uint64
+	// out packs what this ledger appends.
+	out packer
 
 	mu sync.Mutex
 	// lock is the last version of the lock known to have been in the journal while this ledger held it, under lockTag.
@@ -98,6 +104,9 @@ type Ledger struct {
 	lock       *kitvapb.Lock
 	lockTag    string
 	validUntil time.Time
+	// goes says that the last entry this ledger packed landed and the next goes on with its stream, which a Cut and a
+	// term's start end.
+	goes       bool
 	sinceCkptN int
 	sinceCkptB int
 	// lastStored and lastRaw are the bytes of the last checkpoint this node wrote or read, in the journal and before
@@ -258,9 +267,22 @@ func (l *Ledger) get(ctx context.Context, key string, limit, most time.Duration)
 	})
 }
 
+// read reads an entry of a log. An answer that does not match its sum is read again for patience, and then returned for
+// the reader to refuse.
 func (l *Ledger) read(ctx context.Context, log string, index uint64, before []chan struct{}) ([]byte, error) {
+	var wrong time.Time
 	return retry(ctx, l, key(log, "log", index), l.Deadline, minute*l.Deadline, before, func(ctx context.Context) ([]byte, error) {
-		return l.Journal.Read(ctx, log, index)
+		data, err := l.Journal.Read(ctx, log, index)
+		if err != nil || whole(data) {
+			return data, err
+		}
+		if wrong.IsZero() {
+			wrong = time.Now()
+		}
+		if time.Since(wrong) >= l.patience() {
+			return data, nil
+		}
+		return nil, errSum
 	})
 }
 

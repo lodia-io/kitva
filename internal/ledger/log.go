@@ -40,11 +40,12 @@ func (l *Ledger) start(ctx context.Context, state State) error {
 }
 
 // follow reads the log by index: the next one alone, then windows that double up to 64, every read of a window at once,
-// each applied in order up to its first absent index. A window holds no more than windowBytes at the size of the last
-// window's largest entry, so a window of large entries after one of small ones is the last that may hold more. A read
-// that was cut is sent again only once every earlier one of its window is in, so one at a time: those cut together, since
-// they share a slow link, would all be cut again. A branch reads its source's log up to through, in windows that end
-// there, since the source writes on past it.
+// each unpacked and applied in order up to its first absent index. A window holds no more than windowBytes at the size of
+// the last window's largest entry, so a window of large entries after one of small ones is the last that may hold more.
+// A read that was cut is sent again only once every earlier one of its window is in, so one at a time: those cut
+// together, since they share a slow link, would all be cut again. A branch reads its source's log up to through, in
+// windows that end there, since the source writes on past it. An entry that is refused ends the pass with an error, and
+// the first time at its index has the next pass restore.
 func (l *Ledger) follow(ctx context.Context, state State) error {
 	var largest int
 	for n := uint64(1); ; n = min(2*n, 64, uint64(max(1, windowBytes/largest))) {
@@ -53,11 +54,10 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		if l.root != nil && next <= l.root.Through {
 			log, count = l.root.Parent, min(n, l.root.Through-next+1)
 		}
-		segments := make([]*kitvapb.Segment, count)
-		sizes := make([]int, count)
+		entries := make([][]byte, count)
 		done := make([]chan struct{}, count)
 		g, gctx := errgroup.WithContext(ctx)
-		for i := range segments {
+		for i := range entries {
 			done[i] = make(chan struct{})
 			g.Go(func() error {
 				defer close(done[i])
@@ -68,20 +68,32 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 				if err != nil {
 					return fmt.Errorf("ledger: %s: %w", key(log, "log", next+uint64(i)), err)
 				}
-				segments[i], sizes[i] = &kitvapb.Segment{}, len(data)
-				return proto.Unmarshal(data, segments[i])
+				entries[i] = data
+				return nil
 			})
 		}
 		if err := g.Wait(); err != nil {
 			return err
 		}
-		largest = max(1, slices.Max(sizes))
-		for i, segment := range segments {
-			if segment == nil {
+		largest = 1
+		for _, data := range entries {
+			largest = max(largest, len(data))
+		}
+		for i, data := range entries {
+			if data == nil {
 				if log != l.Prefix {
 					return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
 				}
 				return nil
+			}
+			segment, size, err := l.unpack(data)
+			if err != nil {
+				k := key(log, "log", next+uint64(i))
+				if l.refused != next+uint64(i) {
+					l.refused, l.again = next+uint64(i), true
+					l.Log.WarnContext(ctx, "an entry of the log is refused; the next pass restores", "key", k, "err", err)
+				}
+				return fmt.Errorf("ledger: %s: %w", k, err)
 			}
 			state.Replay(segment)
 			l.seen = max(l.seen, segment.Term)
@@ -92,12 +104,24 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 				l.mu.Unlock()
 			}
 			l.sinceCkptN++
-			l.sinceCkptB += sizes[i]
+			l.sinceCkptB += size
 		}
 	}
 }
 
 const windowBytes = 64 << 20
+
+func (l *Ledger) unpack(data []byte) (*kitvapb.Segment, int, error) {
+	raw, err := l.in.unpack(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	segment := &kitvapb.Segment{}
+	if err := proto.Unmarshal(raw, segment); err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", errEntry, err)
+	}
+	return segment, len(raw), nil
+}
 
 // restore brings the state to the newest checkpoint that reads whole, from the newest down to the highest floor this
 // node has read, and below them, while that floor is 0, to where the log begins: the empty state at revision 1, or a
@@ -113,7 +137,7 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		l.starts, l.sinceCkptN, l.sinceCkptB = map[uint64]bool{}, 0, 0
 		l.mu.Unlock()
 		l.restored = false
-		l.Log.InfoContext(ctx, "the lock's floor passed what this node read; it drops its state and restores again")
+		l.Log.InfoContext(ctx, "this node drops its state and restores again")
 	}
 	for patience := l.patience(); ; patience *= 2 {
 		keys, err := l.list(ctx, l.Prefix+"checkpoint/")
@@ -198,9 +222,12 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 }
 
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
-// segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written
-// the lock, which proves that no later writer has taken it.
+// segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written the
+// lock, which proves that no later writer has taken it. The term's first segment begins a stream, since it is the first
+// this ledger packs or comes after one that did not land. An entry refused has it restore once more, whatever the passes
+// before did: a checkpoint written since may stand past it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
+	more := true
 	for {
 		if err := l.start(ctx, state); err != nil {
 			return err
@@ -216,7 +243,12 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 			continue
 		}
 		if err != nil {
-			return err
+			if !more || !errors.Is(err, errEntry) {
+				return err
+			}
+			more, l.again = false, true
+			l.Log.WarnContext(ctx, "the log cannot be read on; this writer restores before its term starts", "err", err)
+			continue
 		}
 		if l.seen > l.term.Load() {
 			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
@@ -259,10 +291,20 @@ func (l *Ledger) stuckFrom(at time.Time) {
 }
 
 // Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
-// segment is there instead, and this ledger must not be used again. An append that was cut, and a read that was as it
-// settled whose segment is there, are sent again with twice as long, four times the first limit at most.
+// segment is there instead, and this ledger must not be used again. The segment is packed once, and the stream goes on
+// from it only once it landed. An append that was cut, and a read that was as it settled whose segment is there, are sent
+// again with twice as long, four times the first limit at most; an answer of the read that does not match its sum is no
+// answer, and does not settle it.
 func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
-	data, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
+	raw, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	begins := !l.goes
+	l.goes = false
+	l.mu.Unlock()
+	data, err := l.out.pack(raw, begins)
 	if err != nil {
 		return err
 	}
@@ -281,6 +323,9 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 			var got []byte
 			cut, err = within(ctx, reading, func(ctx context.Context) (err error) {
 				got, err = l.Journal.Read(ctx, l.Prefix, n)
+				if err == nil && !whole(got) {
+					err = errSum
+				}
 				return err
 			})
 			if cut {
@@ -299,8 +344,9 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 		if err == nil {
 			l.loaded.Add(1)
 			l.mu.Lock()
+			l.goes = true
 			l.sinceCkptN++
-			l.sinceCkptB += len(data)
+			l.sinceCkptB += len(raw)
 			l.mu.Unlock()
 			return nil
 		}

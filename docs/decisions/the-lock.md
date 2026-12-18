@@ -1,6 +1,6 @@
 # A lock replaced under its tag decides who tries to write, is kept by reading it, and carries the floor that bounds every trim
 
-Decided 2026-12-07, changed 2026-12-13 and 2026-12-17.
+Decided 2026-12-07, changed 2026-12-13, 2026-12-17 and 2026-12-18.
 Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
@@ -60,6 +60,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - **`Begin` checks, appends, then confirms.**
   Before it appends the term's first segment, it compares the index its own pass started from with the floor of the lock it holds, and restores and reads again under that lock if the floor is above.
   That check alone covers a take right after one that was refused or not known, or right after a question that got no answer, where no pass ran between the two reads of the lock.
+  A pass that ends on an entry it refuses has it restore and read again once more, whatever the passes before it did, since a checkpoint written since may stand past the damage ([the log](the-log-and-the-revision.md)).
   Once the segment landed, it starts keeping the lock with a write of it, and returns only when that write is known to have landed, so a term start at an index that a later holder collected stops the writer before it serves.
 - **Holding it.**
   The holder reads its lock every `-lock-renew`, 2 s by default, whatever became of the reads before, and a read that failed is sent again after a quarter of that.

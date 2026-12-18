@@ -334,6 +334,9 @@ type recorder struct {
 
 	mu    sync.Mutex
 	first map[string]map[uint64][]byte
+	// edit, which a test's failpoint sets, changes the entries of a log as the record gives them, so that what it
+	// changes holds for the entries appended after it too, which go on with the stream of the entries it changed.
+	edit func(log string, entries [][]byte) ([][]byte, error)
 }
 
 func (r *recorder) Append(ctx context.Context, log string, index uint64, data []byte) error {
@@ -379,6 +382,9 @@ func (r *recorder) entries(log string) ([][]byte, error) {
 			return nil, fmt.Errorf("the record of %s has %d entries and none at index %d", log, len(r.first[log]), i+1)
 		}
 		out[i] = e
+	}
+	if r.edit != nil {
+		return r.edit(log, out)
 	}
 	return out, nil
 }

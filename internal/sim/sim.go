@@ -12,10 +12,10 @@
 // arriving stays in flight, and then each lands in the order above; its process is killed or paused; a held call lands;
 // a paused process resumes. An object of a checkpoint has three more: its create lands with a byte changed for good, once
 // in a run, a read of it is answered with a byte changed once, or the store answers that read and every read of an object
-// of a checkpoint sent after it with an error until the heal. A question from one process to another is a step too, whose
-// one departure is that it fails. When nothing is pending, time moves to the next timer. Once the scenario heals, a
-// stall and an outage end, every held call lands, every paused process resumes, and the steps after it make no
-// departure.
+// of a checkpoint sent after it with an error until the heal. A read of an entry of a log has one more: it is answered
+// with a byte changed once. A question from one process to another is a step too, whose one departure is that it fails.
+// When nothing is pending, time moves to the next timer. Once the scenario heals, a stall and an outage end, every held
+// call lands, every paused process resumes, and the steps after it make no departure.
 package sim
 
 import (
@@ -431,8 +431,11 @@ func (r *Run) choices(first *call, moved bool) []choice {
 	if first.rot != nil && len(r.rotted) == 0 {
 		out = append(out, choice{kind: rot})
 	}
-	if first.object && first.op == "get" {
+	switch {
+	case first.object && first.op == "get":
 		out = append(out, choice{kind: garble}, choice{kind: outage})
+	case first.op == "read":
+		out = append(out, choice{kind: garble})
 	}
 	out = append(out, choice{kind: hold}, choice{kind: drop})
 	if moved && r.stall > 0 {

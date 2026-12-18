@@ -93,7 +93,7 @@ var calls = []struct {
 		h.must(a.Append(h.ctx, txn(2)))
 		for rev := int64(3); rev <= 4; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
-			h.must(a.Checkpoint(h.ctx, a.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
+			h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 		}
 		return aw, a.Collect
 	}},
@@ -112,7 +112,13 @@ func collecting(h *harness) (*wire, func(context.Context) error) {
 }
 
 func putOf(size int) []*kitvapb.Record {
-	return []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("/k"), Value: make([]byte, size)}}}}}}}
+	return []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("/k"), Value: random(size)}}}}}}}
+}
+
+func random(size int) []byte {
+	value := make([]byte, size)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(value)
+	return value
 }
 
 func startOf(t *testing.T, c int, m mode, opts []func(*plan), f func(*testing.T, *harness, *wire, *plan, chan error, *logLines)) {
@@ -489,7 +495,7 @@ func TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce(t *testing.T) {
 				defer h.close()
 				a, _ := writer(h)
 				h.must(a.Append(h.ctx, txn(2)))
-				h.checkpoint(a, 2, 2)
+				h.checkpoint(a, 2)
 				for rev := int64(3); rev <= 6; rev++ {
 					h.must(a.Append(h.ctx, txn(rev)))
 				}

@@ -1,13 +1,11 @@
 `Begin` without its check of the highest term in the log
 Fails: ./internal/ledger TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer
 Fails without -race: ./internal/server TestTwoWriters
-diff --git a/internal/ledger/log.go b/internal/ledger/log.go
-index 3ebec59..637d5a8 100644
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -168,7 +168,7 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
- 		if err != nil {
- 			return err
+@@ -250,7 +250,7 @@
+ 			l.Log.WarnContext(ctx, "the log cannot be read on; this writer restores before its term starts", "err", err)
+ 			continue
  		}
 -		if l.seen > l.term.Load() {
 +		if false {

@@ -132,6 +132,9 @@ func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing
 			if o.write {
 				faults = []choice{{kind: fail}, {kind: lose}, {kind: strand}, {kind: hold}, {kind: drop}, {kind: stall}, {kind: kill}, {kind: pause}}
 			}
+			if o.name == "read" {
+				faults = slices.Insert(faults, 1, choice{kind: garble})
+			}
 			if !slices.Equal(steps[0].Choices, faults) {
 				t.Errorf("%s may %v, want %v", o.name, steps[0].Choices, faults)
 			}

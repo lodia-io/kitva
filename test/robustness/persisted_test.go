@@ -7,7 +7,7 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/tests/v3/robustness/model"
 	"go.kitva.io/kitva/internal/kitvapb"
-	"google.golang.org/protobuf/proto"
+	"go.kitva.io/kitva/internal/sim"
 )
 
 func put(key, value string, lease int64) *mvccpb.Event {
@@ -41,10 +41,9 @@ func termStart() *kitvapb.Record {
 func segments(t *testing.T, segs ...[]*kitvapb.Record) [][]byte {
 	t.Helper()
 	var out [][]byte
+	var p sim.Packer
 	for i, records := range segs {
-		data, err := proto.Marshal(&kitvapb.Segment{Term: uint64(i + 1), Records: records})
-		require.NoError(t, err)
-		out = append(out, data)
+		out = append(out, p.Pack(&kitvapb.Segment{Term: uint64(i + 1), Records: records}, i == 0))
 	}
 	return out
 }

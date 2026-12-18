@@ -204,7 +204,7 @@ func TestAWriterKeepsItsLastGoodCheckpointUntilTwoGoodOnesFollowIt(t *testing.T)
 		good := key("t/", "checkpoint", 2)
 		for i, rev := range []int64{5, 6} {
 			h.must(b.Append(h.ctx, txn(rev)))
-			h.checkpoint(b, b.Cut(), rev)
+			h.checkpoint(b, rev)
 			if kept := slices.Contains(h.list("t/checkpoint/"), good); kept != (i == 0) {
 				t.Errorf("after %d good checkpoints followed it, checkpoint 2 is kept: %v", i+1, kept)
 			}
@@ -357,7 +357,7 @@ func TestABranchWhoseSourceIsUnderItsCheckpointsTakesNoneOfTheSourcesAsItsOwn(t 
 		h.must(x.Acquire(h.ctx, func() {}))
 		h.must(x.Begin(h.ctx, &recorded{}))
 		h.must(x.Append(h.ctx, txn(10)))
-		h.checkpoint(x, x.Cut(), 10)
+		h.checkpoint(x, 10)
 		if pins, floor := h.list(source+"pins/"), h.mem.LockOf("x/").Floor; len(pins) != 1 || floor != 0 {
 			t.Errorf("after the branch's first checkpoint its source holds the pins %v and the branch's lock the floor %d, want the branch's pin and no floor", pins, floor)
 		}
