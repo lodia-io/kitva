@@ -97,6 +97,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
 - **`tenant`** ends with Kitva at 0.58 to 0.62 of etcd's resident memory after the writes: 71 to 78 MiB against 121 to 125.
+  Kitva's counts the garbage beside what lives, which Go collects once the heap has grown by 75 % ([watch and compaction](watch-and-compaction.md)).
   etcd's counts its database file where it is mapped, about 33 MiB.
   10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 41 to 42 MiB and `file://` at 41 to 45, 0.33 to 0.36 of etcd's 125 to 128, and 1.7 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
 - **`disk`** gives one client 1.26 to 1.32 of etcd's puts a second, and 32 clients 1.84 to 2.29, in four runs in a container of four CPUs on ext4.

@@ -125,6 +125,7 @@ It is a third of the limit, 2 GiB at most and where nothing limits it; one given
 Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
 `kitva run` sets Go's memory limit to 90 % of the container's limit, or of the machine's memory where nothing limits it, through automemlimit, as Prometheus does, so a large state keeps the process near 90 % of its container, and a pod should ask for as much memory as its limit.
 A `GOMEMLIMIT` in the environment is left as it is, and so is an `AUTOMEMLIMIT`, which the library takes as the fraction in place of 0.9, or as `off`.
+`kitva run` also has Go collect once the heap has grown by 75 %, where Go's default waits for it to double, unless `GOGC` is in the environment.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:
