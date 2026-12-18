@@ -25,7 +25,8 @@ import (
 
 const (
 	image = "gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a"
-	bound = 5 << 29
+	// memory is the least container whose quota, a third of it, holds the state the test writes, which weighs 1,143 MiB.
+	memory = 3584 << 20
 )
 
 func docker(t *testing.T, args ...string) string {
@@ -105,20 +106,26 @@ func open(t *testing.T, bin string) *store {
 	return s
 }
 
-func (s *store) held() int64 {
+func (s *store) metrics() map[string]float64 {
 	r, err := http.Get(s.admin + "/metrics")
 	if err != nil {
-		return 0
+		return nil
 	}
 	defer r.Body.Close()
-	values := map[string]int64{}
+	values := map[string]float64{}
 	for sc := bufio.NewScanner(r.Body); sc.Scan(); {
-		if name, value, ok := strings.Cut(sc.Text(), " "); ok && (name == "go_memstats_sys_bytes" || name == "go_memstats_heap_released_bytes") {
-			f, _ := strconv.ParseFloat(value, 64)
-			values[name] = int64(f)
+		if name, value, ok := strings.Cut(sc.Text(), " "); ok {
+			if f, err := strconv.ParseFloat(value, 64); err == nil {
+				values[name] = f
+			}
 		}
 	}
-	return values["go_memstats_sys_bytes"] - values["go_memstats_heap_released_bytes"]
+	return values
+}
+
+func (s *store) held() int64 {
+	m := s.metrics()
+	return int64(m["go_memstats_sys_bytes"] - m["go_memstats_heap_released_bytes"])
 }
 
 func (s *store) start() {
@@ -126,7 +133,7 @@ func (s *store) start() {
 	t.Helper()
 	s.starts++
 	docker(t, "run", "-d", "--name", fmt.Sprintf("%s-kitva-%d", s.name, s.starts), "--network", "container:"+s.name+"-journal", "--cpus", "2",
-		"-v", s.bin+":/m:ro", "-v", s.name+":/s", image, "/m/kitva", "run", "-journal", "unix:///s/j.sock?prefix=t/", "-listen", "0.0.0.0:2379", "-admin", "0.0.0.0:9090")
+		"--memory", fmt.Sprint(memory), "--memory-swap", fmt.Sprint(memory), "-v", s.bin+":/m:ro", "-v", s.name+":/s", image, "/m/kitva", "run", "-journal", "unix:///s/j.sock?prefix=t/", "-listen", "0.0.0.0:2379", "-admin", "0.0.0.0:9090")
 	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		if r, err := http.Get(s.admin + "/readyz"); err == nil {
 			r.Body.Close()
@@ -159,10 +166,16 @@ func (s *store) phase(what string, f func()) {
 	s.peak.Store(0)
 	began := time.Now()
 	f()
-	took, peak := time.Since(began).Round(time.Second), s.peak.Load()
-	t.Logf("%s: %v, a peak of %d MiB", what, took, peak>>20)
-	if peak >= bound {
-		t.Errorf("%s peaked at %d MiB, want less than %d", what, peak>>20, bound>>20)
+	took, peak, m := time.Since(began).Round(time.Second), s.peak.Load(), s.metrics()
+	t.Logf("%s: %v, a peak of %d MiB, %.1f s of processor time and %.0f collections so far", what, took, peak>>20, m["process_cpu_seconds_total"], m["go_gc_duration_seconds_count"])
+	if peak >= memory {
+		t.Errorf("%s peaked at %d MiB, want less than the container's %d", what, peak>>20, memory>>20)
+	}
+	if got := int64(m["go_gc_gomemlimit_bytes"]); got != memory*9/10 {
+		t.Errorf("after %s Go's limit is %d bytes, want %d, 90 %% of the container's", what, got, memory*9/10)
+	}
+	if state := docker(t, "inspect", "-f", "{{.State.OOMKilled}} {{.State.Running}}", fmt.Sprintf("%s-kitva-%d", s.name, s.starts)); state != "false true" {
+		t.Errorf("after %s Kitva's container, killed for its memory and running, is %s, want false true", what, state)
 	}
 }
 
