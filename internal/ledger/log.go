@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -94,8 +94,11 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 	}
 }
 
-// restore brings the state to the newest checkpoint, or, with none, to where the log begins: the empty state at
-// revision 1, or a branch's checkpoint in its source.
+// restore brings the state to the newest checkpoint that reads whole, from the newest down to the highest floor this
+// node has read, and below them, while that floor is 0, to where the log begins: the empty state at revision 1, or a
+// branch's checkpoint in its source. A damaged or gone checkpoint is not read again by this node; one it could not read
+// for patience is tried again in a pass that waits twice as long, so that an outage ends no start. A format it does not
+// know ends the start: an older Kitva must not go back past what a newer one wrote.
 func (l *Ledger) restore(ctx context.Context, state State) error {
 	if l.restored {
 		state.Restore(&kitvapb.CheckpointHeader{Revision: 1}, nil, nil)
@@ -104,31 +107,75 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		l.mu.Lock()
 		l.starts, l.sinceCkptN, l.sinceCkptB = map[uint64]bool{}, 0, 0
 		l.mu.Unlock()
+		l.restored = false
 		l.Log.InfoContext(ctx, "the lock's floor passed what this node read; it drops its state and restores again")
 	}
-	keys, err := l.list(ctx, l.Prefix+"checkpoint/")
-	if err != nil {
-		return err
-	}
-	var k string
-	var at uint64
-	switch keys = headers(keys); {
-	case len(keys) > 0:
-		k = keys[len(keys)-1]
-		if at, err = index(k); err != nil {
-			return fmt.Errorf("ledger: %s: %w", k, err)
+	for patience := l.patience(); ; patience *= 2 {
+		keys, err := l.list(ctx, l.Prefix+"checkpoint/")
+		if err != nil {
+			return err
 		}
-	case l.root != nil && l.root.Checkpoint > 0:
-		k, at = key(l.root.Parent, "checkpoint", l.root.Checkpoint), l.root.Checkpoint
-	default:
-		return nil
+		l.mu.Lock()
+		floor := l.floor
+		l.mu.Unlock()
+		type candidate struct {
+			k   string
+			at  uint64
+			own bool
+		}
+		var candidates []candidate
+		for _, k := range slices.Backward(headers(keys)) {
+			if at, err := index(k); err == nil && at >= floor {
+				candidates = append(candidates, candidate{k, at, true})
+			}
+		}
+		if floor == 0 {
+			var beginning candidate
+			if l.root != nil && l.root.Checkpoint > 0 {
+				beginning = candidate{key(l.root.Parent, "checkpoint", l.root.Checkpoint), l.root.Checkpoint, false}
+			}
+			candidates = append(candidates, beginning)
+		}
+		var errs []error
+		unread := false
+		for _, next := range candidates {
+			k := next.k
+			if k == "" {
+				return nil
+			}
+			if err := l.damaged[k]; err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			c, err := l.readCheckpoint(ctx, k, patience)
+			if err == nil {
+				l.restoreFrom(ctx, state, k, next.at, c)
+				if next.own {
+					l.knowWhole(next.at)
+				}
+				return nil
+			}
+			err = fmt.Errorf("ledger: %s: %w", k, err)
+			switch {
+			case Canceled(ctx, err), errors.Is(err, errFormat):
+				return err
+			case errors.Is(err, errUnread):
+				l.Log.WarnContext(ctx, "a checkpoint cannot be read now; the one before it is tried", "key", k, "err", err)
+				unread = true
+			case errors.Is(err, journal.ErrNotFound):
+				l.Log.WarnContext(ctx, "a checkpoint is gone; the one before it is tried", "key", k, "err", err)
+				l.damaged[k] = err
+			default:
+				l.Log.ErrorContext(ctx, "a checkpoint is damaged; the one before it is tried", "key", k, "err", err)
+				l.damaged[k] = err
+			}
+			errs = append(errs, err)
+		}
+		if !unread {
+			return errors.Join(append([]error{fmt.Errorf("ledger: no checkpoint of %s at or above %d reads whole", l.Prefix, floor)}, errs...)...)
+		}
+		l.Log.WarnContext(ctx, "no checkpoint could be read whole; the start begins again at the newest", "patience", 2*patience)
 	}
-	c, err := l.readCheckpoint(ctx, k)
-	if err != nil {
-		return fmt.Errorf("ledger: %s: %w", k, err)
-	}
-	l.restoreFrom(ctx, state, k, at, c)
-	return nil
 }
 
 func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint64, c *checkpoint) {
@@ -141,9 +188,6 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 		l.starts[n] = true
 	}
 	l.mu.Unlock()
-	if strings.HasPrefix(k, l.Prefix+"checkpoint/") {
-		l.knowWhole(at)
-	}
 	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", c.header.Revision, "leases", len(c.leases), "keys", len(c.kvs), "parts", len(c.header.Parts), "bytes", c.stored)
 }
 

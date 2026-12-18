@@ -278,7 +278,32 @@ var (
 	errDamaged = errors.New("ledger: the checkpoint is damaged")
 	// errFormat is a checkpoint of a format this node does not know, which a newer Kitva wrote.
 	errFormat = errors.New("ledger: the checkpoint's format is not known")
+	// errUnread is an object of a checkpoint that the journal answered with other errors than a cut for as long as a
+	// start waits.
+	errUnread = errors.New("ledger: the journal answers the object with errors")
 )
+
+// patience is how long a start waits for an object of a checkpoint that the journal answers with errors before it
+// passes the checkpoint over, ten seconds at the default Deadline.
+func (l *Ledger) patience() time.Duration { return 5 * l.Deadline }
+
+// object reads an object of a checkpoint. A read that is cut is sent again with twice as long and without end, since a
+// slow link is no damage; one that the journal answers with other errors for patience gives up with errUnread.
+func (l *Ledger) object(ctx context.Context, k string, patience time.Duration) ([]byte, error) {
+	var failing time.Time
+	return retry(ctx, l, k, halfMinute*l.Deadline, endless, nil, func(call context.Context) ([]byte, error) {
+		data, _, err := l.Journal.Get(call, k)
+		switch {
+		case err == nil, errors.Is(err, journal.ErrNotFound), call.Err() != nil:
+			failing = time.Time{}
+		case failing.IsZero():
+			failing = time.Now()
+		case time.Since(failing) >= patience:
+			return nil, fmt.Errorf("%w: %w", errUnread, err)
+		}
+		return data, err
+	})
+}
 
 // checkpoint is what a start read of a checkpoint.
 type checkpoint struct {
@@ -295,30 +320,20 @@ func newDecoder(data []byte) (*zstd.Decoder, error) {
 
 // readCheckpoint reads the checkpoint whose header object is at k: the header object and then its parts, four at a
 // time, each checked whole before a byte of it is decoded and decoded in order as it arrives.
-func (l *Ledger) readCheckpoint(ctx context.Context, k string) (*checkpoint, error) {
-	data, err := l.get(ctx, k, halfMinute*l.Deadline, endless)
+func (l *Ledger) readCheckpoint(ctx context.Context, k string, patience time.Duration) (*checkpoint, error) {
+	data, err := l.object(ctx, k, patience)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) < 4 || binary.BigEndian.Uint32(data) != crc32.Checksum(data[4:], castagnoli) {
-		return nil, fmt.Errorf("%w: its header object does not match its sum", errDamaged)
-	}
-	dec, err := newDecoder(data[4:])
+	header, dec, in, err := openHeader(data)
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	c := &checkpoint{header: &kitvapb.CheckpointHeader{}, stored: len(data)}
-	in := bufio.NewReader(dec)
-	if err := (protodelim.UnmarshalOptions{MaxSize: -1}).UnmarshalFrom(in, c.header); err != nil {
-		return nil, fmt.Errorf("%w: its header: %w", errDamaged, err)
-	}
-	if c.header.Format != format {
-		return nil, fmt.Errorf("%w: %d", errFormat, c.header.Format)
-	}
+	c := &checkpoint{header: header, stored: len(data)}
 	c.leases = make([]*kitvapb.LeaseGrant, 0, c.header.LeaseCount)
 	c.kvs = make([]*mvccpb.KeyValue, 0, c.header.Keys)
-	if err := l.readParts(ctx, k, c); err != nil {
+	if err := l.readParts(ctx, k, c, patience); err != nil {
 		return nil, err
 	}
 	if err := c.decode(in); err != nil {
@@ -330,8 +345,29 @@ func (l *Ledger) readCheckpoint(ctx context.Context, k string) (*checkpoint, err
 	return c, nil
 }
 
+// openHeader checks a header object whole against its sum and decodes the header at its start, of a format this node
+// knows, and returns the decoder of the object, which the caller closes, and in, which reads on after the header.
+func openHeader(data []byte) (header *kitvapb.CheckpointHeader, dec *zstd.Decoder, in *bufio.Reader, err error) {
+	if len(data) < 4 || binary.BigEndian.Uint32(data) != crc32.Checksum(data[4:], castagnoli) {
+		return nil, nil, nil, fmt.Errorf("%w: its header object does not match its sum", errDamaged)
+	}
+	if dec, err = newDecoder(data[4:]); err != nil {
+		return nil, nil, nil, err
+	}
+	header, in = &kitvapb.CheckpointHeader{}, bufio.NewReader(dec)
+	if err := (protodelim.UnmarshalOptions{MaxSize: -1}).UnmarshalFrom(in, header); err != nil {
+		dec.Close()
+		return nil, nil, nil, fmt.Errorf("%w: its header: %w", errDamaged, err)
+	}
+	if header.Format != format {
+		dec.Close()
+		return nil, nil, nil, fmt.Errorf("%w: %d", errFormat, header.Format)
+	}
+	return header, dec, in, nil
+}
+
 // readParts reads the parts of the checkpoint at k into c.
-func (l *Ledger) readParts(ctx context.Context, k string, c *checkpoint) error {
+func (l *Ledger) readParts(ctx context.Context, k string, c *checkpoint, patience time.Duration) error {
 	type got struct {
 		data []byte
 		err  error
@@ -345,7 +381,7 @@ func (l *Ledger) readParts(ctx context.Context, k string, c *checkpoint) error {
 	fetch := func(i int) {
 		ready[i] = make(chan got, 1)
 		calls.Go(func() {
-			data, err := l.get(ctx, partKey(k, parts[i]), halfMinute*l.Deadline, endless)
+			data, err := l.object(ctx, partKey(k, parts[i]), patience)
 			ready[i] <- got{data, err}
 		})
 	}

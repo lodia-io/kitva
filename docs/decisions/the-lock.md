@@ -55,7 +55,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   No answer takes a lock or keeps it: every take waits out a challenge in the journal.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.
-  At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at its next pass, and takes the lock only at a later read.
+  At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at or above that floor that reads whole at its next pass ([checkpoints and branches](checkpoints-and-branches.md)), and takes the lock only at a later read.
   A read that fails clears nothing.
 - **`Begin` checks, appends, then confirms.**
   Before it appends the term's first segment, it compares the index its own pass started from with the floor of the lock it holds, and restores and reads again under that lock if the floor is above.
@@ -182,7 +182,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
 - **A holder that can read its lock and not write it keeps it** while nobody challenges it; once an append waits it is stuck and says so, and a challenge it cannot answer ends with a takeover.
 - **A holder that can write its lock and not read it refuses reads**, but for the five sixths of the validity that each write of the lock gives, until a standby takes over, and for good where it is alone.
 - **A standby that cannot write the lock never takes over**: it sends its challenge again every `-lock-renew`, 1,800 times an hour at the defaults, and warns each time.
-- **A standby that fell behind the floor restores the newest checkpoint** instead of failing at the gap; a restore after a take right after a refused one runs in `Begin`, under the new lock, so one slower than the lock's validity loses that takeover to another node and nothing else.
+- **A standby that fell behind the floor restores the newest checkpoint that reads whole** instead of failing at the gap; a restore after a take right after a refused one runs in `Begin`, under the new lock, so one slower than the lock's validity loses that takeover to another node and nothing else.
 - **Reads depend on assumptions that writes do not**: that the two clocks run at about the same rate, and that a holder does not stall between checking its window and sending an answer for longer than the margin, a sixth of the validity.
   A pause of the whole machine breaks them, since Go's monotonic clock does not count it: suspend, hibernation, a QEMU/KVM stop of a guest that keeps time on kvm-clock, a CRIU restore; the reader can then serve past its window by the length of the pause.
 - **`kube-apiserver` outlives a Kitva that was replaced**: it answers reads from its cache and renews a kubelet's Lease in its own scratch.

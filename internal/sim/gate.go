@@ -39,14 +39,29 @@ func (g *gate) passes(ctx context.Context, op string, names ...string) bool {
 
 func entry(log string, index uint64) string { return fmt.Sprintf("%slog/%020d", log, index) }
 
+// object says whether key names an object of a checkpoint: a header object or a part.
+func object(key string) bool {
+	_, name, ok := strings.CutLast(key, "checkpoint/")
+	return ok && name != "" && !strings.Contains(name, "/")
+}
+
+func damaged(data []byte) []byte {
+	if len(data) == 0 {
+		return data
+	}
+	data = slices.Clone(data)
+	data[len(data)/2] ^= 0x10
+	return data
+}
+
 func (g *gate) Get(ctx context.Context, key string) ([]byte, string, error) {
 	if g.passes(ctx, "get", key) {
 		return g.j.Get(ctx, key)
 	}
-	a := g.p.send(ctx, "get", key, false, func(ctx context.Context) returned {
+	a := g.p.wait(ctx, &call{op: "get", key: key, object: object(key), do: func(ctx context.Context) returned {
 		data, tag, err := g.j.Get(ctx, key)
 		return returned{data: data, tag: tag, err: err}
-	})
+	}})
 	return a.data, a.tag, a.err
 }
 
@@ -55,10 +70,17 @@ func (g *gate) Create(ctx context.Context, key string, data []byte) (string, err
 		return g.j.Create(ctx, key, data)
 	}
 	data = slices.Clone(data)
-	a := g.p.send(ctx, "create", key, true, func(ctx context.Context) returned {
-		tag, err := g.j.Create(ctx, key, data)
-		return returned{tag: tag, err: err}
-	})
+	create := func(data []byte) func(context.Context) returned {
+		return func(ctx context.Context) returned {
+			tag, err := g.j.Create(ctx, key, data)
+			return returned{tag: tag, err: err}
+		}
+	}
+	c := &call{op: "create", key: key, write: true, do: create(data)}
+	if c.object = object(key); c.object {
+		c.rot = create(damaged(data))
+	}
+	a := g.p.wait(ctx, c)
 	return a.tag, a.err
 }
 

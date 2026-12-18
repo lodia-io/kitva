@@ -36,7 +36,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
      An empty tag breaks the rule: the probe reports it, and the ledger, which can still meet one after a probe that passed, takes it as not known, since its writes of the lock chain on the tag and some stores take an empty `If-Match` as no condition at all.
   8. `List(dir)` returns, in any order, the objects directly under `dir`, a prefix that ends in a slash, as reads during the call would find them: an object whose create was answered, or that a read returned, before the call is listed unless a delete of it may have landed since, and one whose delete was answered before the call is not listed unless a create of it may have landed since.
      A write may have landed since when it was sent since, or sent earlier with an outcome that is not known.
-     Kitva lists only directories with no deeper levels, so a journal may list one level or all.
+     Kitva takes only the objects directly under a directory, so a journal may list one level or all.
   9. Each key and each index is atomic and linearizable: a read returns one write's bytes, two conditional writes never both succeed against the same state, and a write that was answered, or that a read has returned, is seen by every later call from any process.
   10. Every write is durable within the failure domain the journal states, once any call has observed it, answered or returned by a read, since Kitva acts on a refusal it settled by reading.
       A store that can show a commit before it is durable is outside the contract unless the journal reads only what is durable, and so are asynchronous replication with failover, lifecycle expiry and last-writer-wins replication.
@@ -219,7 +219,7 @@ Its tests are in the package: a disk in memory, with a page cache and names that
 
 - **A listing of the log to find its end**, as the ledger did before: a standby's every poll listed the log, and S3 Express takes no `StartAfter`, so there it read every term start, which stay for good.
   `follow` reads the next index alone and reads more, in windows that double up to 64, only once that one is there.
-  `List(dir)` has no `after` and no order, and `ledger.list` sorts what it returns.
+  `List(dir)` has no `after` and no order, and `ledger.list` sorts what it returns and drops what lies deeper than `dir`.
 - **A provider that Kitva starts**: Kitva dials the socket and waits for it, so that a provider may start before or after it, and `kitva journal test` may check one that is already running.
 
 ## Consequences

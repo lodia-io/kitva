@@ -49,7 +49,7 @@ const (
 //     call would find them: an object whose create was answered, or that a read returned, before the call MUST be
 //     listed unless a delete of it may have landed since, and one whose delete was answered before the call MUST
 //     NOT be unless a create of it may have landed since. A write may have landed since when it was sent since, or
-//     sent earlier with an outcome that is not known. Kitva lists only directories with no deeper levels, so a
+//     sent earlier with an outcome that is not known. Kitva takes only the objects directly under a directory, so a
 //     journal MAY list one level or all.
 //  9. Each key and each index MUST be atomic and linearizable: a read returns one write's bytes, two conditional
 //     writes never both succeed against the same state, and a write that was answered, or that a read has returned,

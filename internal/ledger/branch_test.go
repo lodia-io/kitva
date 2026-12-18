@@ -125,6 +125,58 @@ func forkRacingACollection(t *testing.T, rightAfterThePins bool) {
 	})
 }
 
+func TestAForkOfASourceWhoseNewestCheckpointIsDamagedTakesTheOneBeforeIt(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		damage func(h *harness, header string, parts []string)
+	}{
+		{"its header object damaged", func(h *harness, header string, _ []string) {
+			damage(h, header, flip(func(n int) int { return n / 2 }))
+		}},
+		{"a byte of a part changed", func(h *harness, _ string, parts []string) {
+			damage(h, parts[len(parts)-1], flip(func(n int) int { return n / 2 }))
+		}},
+		{"a part gone", func(h *harness, _ string, parts []string) {
+			h.must(h.mem.Delete(h.ctx, parts[len(parts)-1]))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				twoCheckpoints(h)
+				header, parts := objectsOf(h, "t/", 3)
+				if len(parts) < 2 {
+					t.Fatalf("the newest checkpoint has the parts %v", parts)
+				}
+				c.damage(h, header, parts)
+				root, err := Fork(h.ctx, h.mem, "t/", "x/")
+				h.must(err)
+				x, _ := h.openAt("x/")
+				state := &recorded{}
+				h.must(x.Load(h.ctx, state))
+				if root.Checkpoint != 2 || state.restored != 2 || !slices.Equal(state.replayed, []int64{3, 4}) {
+					t.Errorf("the fork took checkpoint %d and the branch's start holds %v, want checkpoint 2, then 3 and 4 replayed", root.Checkpoint, state)
+				}
+			})
+		})
+	}
+}
+
+func TestAnUnknownFormatEndsTheFork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		twoCheckpoints(h)
+		damage(h, key("t/", "checkpoint", 3), recount(t, func(c *kitvapb.CheckpointHeader) { c.Format = 2 }))
+		root, err := Fork(h.ctx, h.mem, "t/", "x/")
+		_, _, rootErr := h.mem.Get(h.ctx, "x/root")
+		if !errors.Is(err, errFormat) || len(h.list("t/pins/")) > 0 || !errors.Is(rootErr, journal.ErrNotFound) {
+			t.Errorf("Fork answered %v, %v, with the pins %v and x/root %v, want the unknown format and nothing written", root, err, h.list("t/pins/"), rootErr)
+		}
+	})
+}
+
 func TestAForkRacingACollectionFails(t *testing.T) { forkRacingACollection(t, false) }
 
 func TestAForkRightAfterThePinsAreListedFails(t *testing.T) { forkRacingACollection(t, true) }

@@ -61,7 +61,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   A grant is refused once it would pass the quota and a sixteenth; a keepalive and a revoke never are.
   A quota given above a third of the limit, 0 among them, is taken and logged at start as a warning; a node that holds more than its quota, a writer as it begins or a standby as it follows, warns once.
   `Status` answers `dbSize` and `dbSizeInUse` with what the quota counts and `dbSizeQuota` with the quota.
-- **A start replays the newest checkpoint, then the segments after it**, whose events become the history again and whose compactions take effect again.
+- **A start replays the newest checkpoint that reads whole, then the segments after it** ([checkpoints and branches](checkpoints-and-branches.md)), whose events become the history again and whose compactions take effect again.
   A checkpoint's header carries the compacted revision ([checkpoints and branches](checkpoints-and-branches.md)), and a compaction at or below the compacted revision changes nothing, so a start keeps the higher of the two and every compaction acknowledged before it.
   A start holds nothing below its checkpoint's revision, which may be later than the compacted one: reads, and watches with the compacted revision of their cancel, answer by the oldest revision held, and `Compact` answers by the compacted revision, accepting any revision above it and dropping only what the node still holds.
   A watch that asks for a revision at or before the oldest revision held gets etcd's "required revision has been compacted" with that revision, and the API server's cache lists again, as after any compaction it missed.

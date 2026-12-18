@@ -481,7 +481,7 @@ func TestTheProbeSendsACallFourTimesAndWithTwiceAsLongAfterACut(t *testing.T) {
 
 func TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce(t *testing.T) {
 	for _, c := range []struct{ op, key string }{
-		{"list", "t/checkpoint/"}, {"read", key("t/", "log", 4)}, {"read", key("t/", "log", 8)}, {"get", "x/lock"}, {"create", "t/pins/x"}, {"get", "t/lock"}, {"create", "x/root"},
+		{"list", "t/checkpoint/"}, {"get", key("t/", "checkpoint", 2)}, {"read", key("t/", "log", 4)}, {"read", key("t/", "log", 8)}, {"get", "x/lock"}, {"create", "t/pins/x"}, {"get", "t/lock"}, {"create", "x/root"},
 	} {
 		t.Run(c.op+" "+c.key, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

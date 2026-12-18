@@ -78,9 +78,12 @@ type Ledger struct {
 	id   string
 	root *kitvapb.Root
 
-	// loaded is the index of the last segment the state holds; restored says a checkpoint was looked for.
+	// loaded is the index of the last segment the state holds; restored says a checkpoint was looked for since the state
+	// was fresh, which a dropped state is again, and damaged holds the checkpoints this node found damaged or gone, which
+	// it does not read again.
 	loaded   atomic.Uint64
 	restored bool
+	damaged  map[string]error
 	term     atomic.Uint64
 	// seen is the highest term among the checkpoint and the segments loaded.
 	seen uint64
@@ -115,6 +118,8 @@ type Ledger struct {
 	// stuckAt is when the append in flight makes the writer stuck, zero while none is.
 	stuckAt time.Time
 
+	// floor is the highest floor of the lock this node has read, below which a start tries no checkpoint.
+	floor uint64
 	// whole holds the indexes of the two newest checkpoints of this prefix that this node read whole or wrote, the
 	// newest last; tried is the index of the last checkpoint it began, and failed what became of it.
 	whole  []uint64
@@ -151,7 +156,7 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	}
 	cfg.Deadline, cfg.Challenge = cmp.Or(cfg.Deadline, deadline), cmp.Or(cfg.Challenge, 5*cfg.TTL)
 	cfg.PartBytes = cmp.Or(cfg.PartBytes, partBytes)
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
+	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, damaged: map[string]error{}, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err
 	}
@@ -209,16 +214,16 @@ func within(ctx context.Context, limit time.Duration, call func(context.Context)
 	return err != nil && errors.Is(own.Err(), context.DeadlineExceeded) && ctx.Err() == nil, err
 }
 
-// retry reads until a read succeeds or finds nothing, as Append writes: a read changes nothing, and one refused,
-// as a table refuses reads past its throughput, may pass a moment later. A read that was cut is sent again with twice
-// as long, most at most, and only once every channel of before is closed.
+// retry reads until a read succeeds, finds nothing or gives up with errUnread, as Append writes: a read changes
+// nothing, and one refused, as a table refuses reads past its throughput, may pass a moment later. A read that was cut
+// is sent again with twice as long, most at most, and only once every channel of before is closed.
 func retry[T any](ctx context.Context, l *Ledger, key string, limit, most time.Duration, before []chan struct{}, read func(context.Context) (T, error)) (v T, err error) {
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
 		cut, err := within(ctx, limit, func(ctx context.Context) (err error) {
 			v, err = read(ctx)
 			return err
 		})
-		if err == nil || errors.Is(err, journal.ErrNotFound) {
+		if err == nil || errors.Is(err, journal.ErrNotFound) || errors.Is(err, errUnread) {
 			return v, err
 		}
 		if !Canceled(ctx, err) {
@@ -262,9 +267,11 @@ func (l *Ledger) list(ctx context.Context, dir string) ([]string, error) {
 	})
 }
 
-// list returns the keys under dir in order: a journal lists them in any.
+// list returns the keys directly under dir in order: a journal lists them in any, and may list deeper levels too, where
+// a prefix placed inside dir keeps its own objects.
 func list(ctx context.Context, j journal.Journal, dir string) ([]string, error) {
 	keys, err := j.List(ctx, dir)
+	keys = slices.DeleteFunc(keys, func(k string) bool { return strings.Contains(strings.TrimPrefix(k, dir), "/") })
 	slices.Sort(keys)
 	return keys, err
 }

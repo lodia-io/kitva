@@ -84,6 +84,10 @@ func twoWriters(r *sim.Run) {
 	w.end()
 	<-w.recovered
 	w.readers.Wait()
+	for _, k := range r.Rotted() {
+		header, _, _ := strings.Cut(k, ".")
+		w.store.Excuse(header + " created at or above")
+	}
 	for _, b := range w.store.Broken() {
 		r.Errorf("the shared journal's check: %s", b)
 	}
@@ -761,7 +765,7 @@ func (w *world) checkStored() {
 	for i, newer := range keys {
 		want, err := checkpointView(w.store, newer)
 		if err != nil {
-			if i >= len(keys)-2 {
+			if i >= len(keys)-2 && !w.rotted(newer) {
 				w.r.Errorf("%s, one of the two newest checkpoints, does not read whole: %v", newer, err)
 			}
 			continue
@@ -786,6 +790,10 @@ func (w *world) checkStored() {
 			}
 		}
 	}
+}
+
+func (w *world) rotted(header string) bool {
+	return slices.ContainsFunc(w.r.Rotted(), func(k string) bool { return k == header || strings.HasPrefix(k, header+".") })
 }
 
 func (w *world) checkShape() {

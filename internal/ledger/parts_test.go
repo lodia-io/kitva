@@ -233,7 +233,7 @@ func TestEachObjectOfACheckpointIsCheckedWholeBeforeAByteOfItIsDecoded(t *testin
 				k := key("t/", "checkpoint", 2)
 				c.damage(h, k, partKeys(h))
 				b, _ := h.open()
-				_, err := b.readCheckpoint(h.ctx, k)
+				_, err := b.readCheckpoint(h.ctx, k, b.patience())
 				if !errors.Is(err, errDamaged) || !strings.Contains(fmt.Sprint(err), c.want) {
 					t.Errorf("the read answered %v, want it damaged: %q", err, c.want)
 				}
