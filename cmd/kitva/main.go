@@ -283,7 +283,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	defer adminServer.Close()
 
 	ask := asker()
-	if _, err := memlimit.Set(memlimit.WithProvider(memlimit.ApplyFallback(memlimit.FromCgroup, memlimit.FromSystem)), memlimit.WithLogger(log)); err != nil {
+	if _, err := memlimit.Set(memlimit.WithProvider(memlimit.ApplyFallback(memlimit.FromCgroup, memlimit.FromSystem))); err != nil {
 		log.WarnContext(ctx, "Go's memory limit is not set", "err", err)
 	}
 	limit := containerMemory(ctx, log, memlimit.FromCgroup)

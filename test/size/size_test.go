@@ -24,8 +24,7 @@ import (
 )
 
 const (
-	image = "gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a"
-	// memory is the least container whose quota, a third of it, holds the state the test writes, which weighs 1,143 MiB.
+	image  = "gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a"
 	memory = 3584 << 20
 )
 
