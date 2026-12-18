@@ -26,6 +26,7 @@ import (
 const (
 	image  = "gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a"
 	memory = 3584 << 20
+	slack  = 128 << 20
 )
 
 func docker(t *testing.T, args ...string) string {
@@ -60,12 +61,13 @@ func binaries(t *testing.T) string {
 }
 
 type store struct {
-	t          *testing.T
-	name, bin  string
-	api, admin string
-	starts     int
-	peak       atomic.Int64
-	client     *clientv3.Client
+	t                    *testing.T
+	name, bin            string
+	api, admin           string
+	starts               int
+	mu                   sync.Mutex
+	peak, history, bound int64
+	client               *clientv3.Client
 }
 
 func open(t *testing.T, bin string) *store {
@@ -92,9 +94,7 @@ func open(t *testing.T, bin string) *store {
 	var sampling sync.WaitGroup
 	sampling.Go(func() {
 		for ctx.Err() == nil {
-			if n := s.held(); n > s.peak.Load() {
-				s.peak.Store(n)
-			}
+			s.sample()
 			time.Sleep(5 * time.Millisecond)
 		}
 	})
@@ -122,9 +122,16 @@ func (s *store) metrics() map[string]float64 {
 	return values
 }
 
-func (s *store) held() int64 {
+func (s *store) sample() {
 	m := s.metrics()
-	return int64(m["go_memstats_sys_bytes"] - m["go_memstats_heap_released_bytes"])
+	held := int64(m["go_memstats_sys_bytes"] - m["go_memstats_heap_released_bytes"])
+	history, bound := int64(m["kitva_history_bytes"]), max(256<<20, int64(m["kitva_live_bytes"])/2)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peak = max(s.peak, held)
+	if history >= s.history {
+		s.history, s.bound = history, bound
+	}
 }
 
 func (s *store) start() {
@@ -162,13 +169,21 @@ func (s *store) stop() {
 func (s *store) phase(what string, f func()) {
 	t := s.t
 	t.Helper()
-	s.peak.Store(0)
+	s.mu.Lock()
+	s.peak, s.history, s.bound = 0, 0, 0
+	s.mu.Unlock()
 	began := time.Now()
 	f()
-	took, peak, m := time.Since(began).Round(time.Second), s.peak.Load(), s.metrics()
-	t.Logf("%s: %v, a peak of %d MiB, %.1f s of processor time and %.0f collections so far", what, took, peak>>20, m["process_cpu_seconds_total"], m["go_gc_duration_seconds_count"])
+	took, m := time.Since(began).Round(time.Second), s.metrics()
+	s.mu.Lock()
+	peak, history, bound := s.peak, s.history, s.bound
+	s.mu.Unlock()
+	t.Logf("%s: %v, a peak of %d MiB, the history's of %d MiB against a bound of %d, %.1f s of processor time and %.0f collections so far", what, took, peak>>20, history>>20, bound>>20, m["process_cpu_seconds_total"], m["go_gc_duration_seconds_count"])
 	if peak >= memory {
 		t.Errorf("%s peaked at %d MiB, want less than the container's %d", what, peak>>20, memory>>20)
+	}
+	if history > bound+slack {
+		t.Errorf("in %s the history weighed %d MiB, want no more than %d MiB past its bound of %d", what, history>>20, slack>>20, bound>>20)
 	}
 	if got := int64(m["go_gc_gomemlimit_bytes"]); got != memory*9/10 {
 		t.Errorf("after %s Go's limit is %d bytes, want %d, 90 %% of the container's", what, got, memory*9/10)
