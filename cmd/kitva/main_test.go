@@ -10,11 +10,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -507,6 +509,50 @@ func TestRunEndsAtOnceWhenItsAdminPortIsTaken(t *testing.T) {
 	defer cancel()
 	if err := run(ctx, quiet, []string{"-memory", "-listen", ports.addr(t), "-admin", taken.Addr().String()}); err == nil || !strings.Contains(err.Error(), "-admin") || ctx.Err() != nil {
 		t.Fatalf("run with its admin port taken: %v, after its context ended: %v", err, ctx.Err() != nil)
+	}
+}
+
+func TestRunSetsGosLimitTo90PercentOfTheContainersMemoryOrElseTheMachines(t *testing.T) {
+	memory, err := memlimit.ApplyFallback(memlimit.FromCgroup, memlimit.FromSystem)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := debug.SetMemoryLimit(math.MaxInt64)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	r := start(t, "-memory")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	if got, want := debug.SetMemoryLimit(-1), int64(float64(memory)*0.9); got != want {
+		t.Errorf("Go's limit is %d bytes, want %d, 90 %% of %d", got, want, memory)
+	}
+}
+
+func TestRunLeavesGosLimitAsItIsWithGOMEMLIMITInTheEnvironment(t *testing.T) {
+	before := debug.SetMemoryLimit(1 << 40)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	t.Setenv("GOMEMLIMIT", "1TiB")
+	r := start(t, "-memory")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	if got := debug.SetMemoryLimit(-1); got != 1<<40 {
+		t.Errorf("with GOMEMLIMIT=1TiB Go's limit is %d bytes, want %d", got, int64(1<<40))
+	}
+}
+
+func TestRunWarnsOnceWhenGosLimitCannotBeSetAndServes(t *testing.T) {
+	before := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	t.Setenv("AUTOMEMLIMIT", "abc")
+	var lines logged
+	r := startLogging(t, slog.New(slog.NewTextHandler(&lines, nil)), "-memory")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	writeThroughTheEtcdAPI(t, r)
+	var said []string
+	for _, l := range strings.SplitAfter(lines.text(), "\n") {
+		if strings.Contains(l, "AUTOMEMLIMIT") {
+			said = append(said, l)
+		}
+	}
+	if len(said) != 1 || !strings.Contains(said[0], `level=WARN msg="Go's memory limit is not set" err="cannot parse AUTOMEMLIMIT: abc"`) {
+		t.Errorf("with AUTOMEMLIMIT=abc run logged %q, want one warning that Go's memory limit is not set", said)
 	}
 }
 
