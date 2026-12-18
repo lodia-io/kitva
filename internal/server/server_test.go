@@ -238,3 +238,23 @@ func TestAStartFromTheBucketAlone(t *testing.T) {
 		t.Fatalf("the delete replayed from the log: %v", ev)
 	}
 }
+
+func TestAPutThatKeepsWhatADeleteToTheEndBeforeItTookIsRefusedAndChangesNothing(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	c := n.client
+	kept := create(t, c, "/z/b", "kept", 0)
+	for _, keep := range []clientv3.OpOption{clientv3.WithIgnoreValue(), clientv3.WithIgnoreLease()} {
+		_, err := c.Txn(short(t)).Then(clientv3.OpDelete("/z/a", clientv3.WithFromKey()), clientv3.OpPut("/z/b", "", keep)).Commit()
+		if !errors.Is(err, rpctypes.ErrKeyNotFound) {
+			t.Fatalf("a delete from /z/a to the end, then a put of /z/b that keeps what it had: %v, want %v", err, rpctypes.ErrKeyNotFound)
+		}
+	}
+	got, err := c.Get(short(t), "/z/", clientv3.WithPrefix())
+	if err != nil || got.Header.Revision != kept || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "kept" {
+		t.Fatalf("after the two refusals: %v, %v; want /z/b alone, kept at %d", got, err, kept)
+	}
+	if next := create(t, c, "/z/c", "v", 0); next != kept+1 {
+		t.Fatalf("the next write took %d, want %d", next, kept+1)
+	}
+}

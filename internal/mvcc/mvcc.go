@@ -91,6 +91,13 @@ func (s *Store) ascend(key, end []byte, visit func(*item) bool) {
 	}
 }
 
+// within says whether a delete from from to end before a put of key in its branch takes the key. Only a delete to the
+// end of the keys can: etcd's check of keys written twice refuses a put inside any other delete of its branch before
+// Txn runs.
+func within(key, from, end []byte) bool {
+	return len(end) == 1 && end[0] == 0 && bytes.Compare(key, from) >= 0
+}
+
 // Range answers r as of revision at, which the caller has checked to be one the store can serve.
 func (s *Store) Range(r *pb.RangeRequest, at int64) *pb.RangeResponse {
 	out := &pb.RangeResponse{}
@@ -281,7 +288,9 @@ func compare(c *pb.Compare, kv *mvccpb.KeyValue) bool {
 // Txn runs a transaction against the newest state. A transaction that changes something takes the next
 // revision; the events it returns carry prev_kv. An error leaves the state as it was. room, when not nil, is asked
 // before anything changes with what the puts of the branch that runs add to the weight of what lives over what they
-// replace, and whether one of them adds a key; its error refuses the transaction.
+// replace as it lives before the transaction, and whether one of them adds a key; its error refuses the transaction. A
+// put that keeps the value or the lease of a key a delete before it in its branch took passes etcd's checks and panics
+// its apply: it is refused with "key not found" after the other checks of its branch, whose refusals etcd gives.
 func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) (*pb.TxnResponse, []*mvccpb.Event, error) {
 	ok := true
 	for _, c := range r.Compare {
@@ -298,20 +307,25 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 		ops = r.Success
 	}
 	var growth int64
-	adds := false
+	adds, taken := false, false
+	var deletes []*pb.DeleteRangeRequest
 	for _, op := range ops {
 		switch o := op.Request.(type) {
 		case *pb.RequestOp_RequestTxn:
 			return nil, nil, errNested
+		case *pb.RequestOp_RequestDeleteRange:
+			deletes = append(deletes, o.RequestDeleteRange)
 		case *pb.RequestOp_RequestPut:
 			p := o.RequestPut
-			prev := s.get(p.Key, s.rev)
-			if (p.IgnoreValue || p.IgnoreLease) && prev == nil {
-				return nil, nil, rpctypes.ErrGRPCKeyNotFound
-			}
 			if p.Lease != 0 && s.leases[p.Lease] == nil {
 				return nil, nil, rpctypes.ErrGRPCLeaseNotFound
 			}
+			prev := s.get(p.Key, s.rev)
+			keeps := p.IgnoreValue || p.IgnoreLease
+			if keeps && prev == nil {
+				return nil, nil, rpctypes.ErrGRPCKeyNotFound
+			}
+			taken = taken || keeps && slices.ContainsFunc(deletes, func(d *pb.DeleteRangeRequest) bool { return within(p.Key, d.Key, d.RangeEnd) })
 			value := p.Value
 			if p.IgnoreValue {
 				value = prev.Value
@@ -323,6 +337,9 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 				return nil, nil, err
 			}
 		}
+	}
+	if taken {
+		return nil, nil, rpctypes.ErrGRPCKeyNotFound
 	}
 	if room != nil {
 		if err := room(growth, adds); err != nil {
