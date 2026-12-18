@@ -60,9 +60,9 @@ func requestsOf(text string) (map[string]float64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("/metrics does not parse: %w", err)
 	}
-	family, ok := families["kitva_bucket_requests_total"]
+	family, ok := families["kitva_journal_requests_total"]
 	if !ok {
-		return nil, errors.New("/metrics has no kitva_bucket_requests_total")
+		return nil, errors.New("/metrics has no kitva_journal_requests_total")
 	}
 	counts := map[string]float64{}
 	for _, m := range family.GetMetric() {

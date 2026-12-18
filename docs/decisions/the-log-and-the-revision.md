@@ -1,6 +1,6 @@
 # The log is a row of segments appended at the next index if it is absent, and one committer assigns the revisions
 
-Decided 2026-12-07, changed 2026-12-10 and 2026-12-17.
+Decided 2026-12-07, changed 2026-12-10, 2026-12-17 and 2026-12-18.
 Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim` ([journals](journals.md)), `internal/server/server.go` the committer.
 
 ## Decision
@@ -27,6 +27,8 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 - **A request is checked as etcd checks it**, in its handler before it is proposed.
   A `Txn`, `Put` or `DeleteRange` that writes and holds more than 1.5 MiB is refused with etcd's "request is too large", and gRPC takes a message of 2 MiB at most, etcd's defaults; a `Txn` that only reads is not refused for its size, as on etcd.
   A `Txn` may hold 128 operations or compares in a branch, a budget its nested transactions share, and no key written twice in a branch: etcd v3.7.5's `checkTxnRequest` and `checkIntervals`, ported as they are.
+  The operations of the branch that runs are checked as etcd checks them, a put's lease before its key, against the state before the transaction, and all of them before anything changes.
+  Where Kitva differs: a put that keeps the value or the lease (`ignore_value`, `ignore_lease`) of a key that a delete to the end of the keys before it took, which `checkIntervals` lets through, passes etcd v3.7.5's checks and panics it as it is applied; Kitva refuses it with etcd's "key not found" once the other operations of its branch pass their checks, so a refusal etcd gives comes first.
 - **Durable before visible.**
   Evaluation appends versions past the visible revision; reads and watches see the state as of `visible`, which moves only when the journal has answered.
   A compaction takes effect at the same moment, under the same lock and before any answer of its segment, so a read at the visible revision never misses a version that a compaction not yet durable would drop ([watch and compaction](watch-and-compaction.md)).
@@ -70,6 +72,6 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 
 - `internal/ledger/log.go` — `Append`, `Begin`, `Load`, `follow`; `internal/ledger/ledger.go` — `key`, which names a segment in messages; `proto/kitva/v1/kitva.proto` — the records, `Compaction` among them.
 - `internal/ledger/checkpoint_test.go` — `TestAStaleCreateCannotRecreateACollectedSegment`, an append sent before a takeover that lands after the next writer collected its index, and `TestAStaleCreateMeetsAKeptTermStart`, the same when the answer was lost and the append sent again.
-- `internal/server/server.go` — the committer, `propose`, `commit`, `fail`; `internal/server/check.go` — etcd's checks of a request; `internal/server/kv.go` — where `Txn`, `Put` and `DeleteRange` take them.
-- `internal/server/segments_test.go` — `TestABatchOfMoreThanASegmentLandsAsSeveralEachAnsweredAfterItsOwn`, `TestAWriteEvaluatedAfterTheLastSegmentThatLandedIsNotAnsweredAsWritten`, `TestLeasesThatEndTogetherMakeSegmentsWithinTheLimit`; `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests`.
+- `internal/server/server.go` — the committer, `propose`, `commit`, `fail`; `internal/server/check.go` — etcd's checks of a request; `internal/server/kv.go` — where `Txn`, `Put` and `DeleteRange` take them; `internal/mvcc/mvcc.go` — `Txn`, which checks every operation of the branch that runs before anything changes, and `within`, a put after a delete to the end.
+- `internal/server/segments_test.go` — `TestABatchOfMoreThanASegmentLandsAsSeveralEachAnsweredAfterItsOwn`, `TestAWriteEvaluatedAfterTheLastSegmentThatLandedIsNotAnsweredAsWritten`, `TestLeasesThatEndTogetherMakeSegmentsWithinTheLimit`; `internal/server/differential_test.go` — `TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests`; `internal/server/server_test.go` — `TestAPutThatKeepsWhatADeleteToTheEndBeforeItTookIsRefusedAndChangesNothing`; `internal/mvcc/mvcc_test.go` — `TestARefusedTransactionLeavesTheStateAndTheRevisionAsTheyWere`.
 - `internal/server/takeover_test.go` — `TestAWriteInFlightAtATakeoverIsNotAcknowledged`, `TestAWriterThatWakesAfterATakeoverWritesNothing`; `internal/server/twowriters_test.go` — `TestTwoWriters`; `internal/server/server_test.go` — `TestAStartFromTheBucketAlone`.

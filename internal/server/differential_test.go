@@ -4,9 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"net"
 	"net/url"
-	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,25 +18,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func freeURL(t *testing.T) url.URL {
-	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lis.Close()
-	return url.URL{Scheme: "http", Host: lis.Addr().String()}
-}
-
 func startEtcd(t *testing.T) *clientv3.Client {
 	t.Helper()
 	cfg := embed.NewConfig()
 	cfg.Dir = t.TempDir()
 	cfg.LogLevel = "error"
-	client, peer := freeURL(t), freeURL(t)
-	cfg.ListenClientUrls, cfg.AdvertiseClientUrls = []url.URL{client}, []url.URL{client}
-	cfg.ListenPeerUrls, cfg.AdvertisePeerUrls = []url.URL{peer}, []url.URL{peer}
-	cfg.InitialCluster = cfg.Name + "=" + peer.String()
+	local := url.URL{Scheme: "http", Host: "127.0.0.1:0"}
+	cfg.ListenClientUrls, cfg.AdvertiseClientUrls = []url.URL{local}, []url.URL{local}
+	cfg.ListenPeerUrls, cfg.AdvertisePeerUrls = []url.URL{local}, []url.URL{local}
+	cfg.InitialCluster = cfg.Name + "=" + local.String()
 	e, err := embed.StartEtcd(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +37,7 @@ func startEtcd(t *testing.T) *clientv3.Client {
 	case <-time.After(20 * time.Second):
 		t.Fatal("etcd does not start")
 	}
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{client.Host}, DialTimeout: 2 * time.Second})
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{e.Clients[0].Addr().String()}, DialTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,20 +96,9 @@ func answer(resp any, err error) string {
 }
 
 func TestTheSameAnswersAsEtcd(t *testing.T) {
-	etcd := startEtcd(t)
-	var kitva *clientv3.Client
-	if endpoint := os.Getenv("KITVA_ENDPOINT"); endpoint != "" {
-		var err error
-		if kitva, err = clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 2 * time.Second}); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { kitva.Close() })
-	} else {
-		n := startNode(t, testBucket(t), "t/", nil)
-		n.waitServing(t)
-		kitva = n.client
-	}
-	both := []*clientv3.Client{etcd, kitva}
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	both := []*clientv3.Client{startEtcd(t), n.client}
 	names := []string{"etcd", "kitva"}
 
 	compacted := int64(0)
@@ -290,6 +268,7 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		name string
 		do   func(c *clientv3.Client) (any, error)
 	}{
+		{"a range of no key", func(c *clientv3.Client) (any, error) { return c.Get(short(t), "") }},
 		{"a put of 1.4 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/a", value(1400<<10)) }},
 		{"a put of 1.6 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/b", value(1600<<10)) }},
 		{"a put of 2.5 MiB", func(c *clientv3.Client) (any, error) { return c.Put(short(t), "/size/c", value(2560<<10)) }},
@@ -300,6 +279,7 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		{"129 compares", txn(compares(129), nil, nil)},
 		{"a nested transaction past what is left of the budget", txn(compares(100), []clientv3.Op{nested(many(29), nil)}, nil)},
 		{"a put with ignore_value and a value", txn(nil, []clientv3.Op{put("/size/a", "v", clientv3.WithIgnoreValue())}, nil)},
+		{"a put that keeps the value of no key under no lease", txn(nil, []clientv3.Op{put("/none", "", clientv3.WithIgnoreValue(), clientv3.WithLease(999))}, nil)},
 		{"a key put twice", txn(nil, []clientv3.Op{put("/d/a", "1"), put("/d/a", "2")}, nil)},
 		{"a key put twice in the branch that does not run", txn(holds, nil, []clientv3.Op{put("/d/a", "1"), put("/d/a", "2")})},
 		{"a key put and deleted", txn(nil, []clientv3.Op{put("/d/a", "1"), del("/d/a")}, nil)},
@@ -312,6 +292,11 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		{"a key put in a nested transaction and beside it", txn(nil, []clientv3.Op{nested([]clientv3.Op{put("/d/a", "1")}, nil), put("/d/a", "2")}, nil)},
 		{"a key put beside a nested delete of it", txn(nil, []clientv3.Op{put("/d/a", "1"), nested([]clientv3.Op{del("/d/a")}, nil)}, nil)},
 		{"a put beside a delete to the end of the keys", txn(nil, []clientv3.Op{del("/z/a", clientv3.WithFromKey()), put("/z/b", "1")}, nil)},
+		{"a put that keeps the value of a key a delete to the end took, then a put under no lease", txn(nil, []clientv3.Op{del("/z/a", clientv3.WithFromKey()), put("/z/b", "", clientv3.WithIgnoreValue()), put("/z/c", "1", clientv3.WithLease(999))}, nil)},
+		{"a put that keeps the value of a key a delete to the end took, then a range at a revision not reached", txn(nil, []clientv3.Op{del("/z/a", clientv3.WithFromKey()), put("/z/b", "", clientv3.WithIgnoreValue()), clientv3.OpGet("/z/a", clientv3.WithRev(999))}, nil)},
+		{"a put that keeps the value of a key below a delete to the end", txn(nil, []clientv3.Op{del("/z/c", clientv3.WithFromKey()), put("/z/b", "", clientv3.WithIgnoreValue())}, nil)},
+		{"a put that keeps the value of a key above a deleted bounded range", txn(nil, []clientv3.Op{del(".", clientv3.WithRange("/")), put("/z/b", "", clientv3.WithIgnoreValue())}, nil)},
+		{"a put that keeps its value, then a delete to the end that takes it", txn(nil, []clientv3.Op{put("/z/b", "", clientv3.WithIgnoreValue()), del("/z/a", clientv3.WithFromKey())}, nil)},
 		{"a put beside an inverted range", txn(nil, []clientv3.Op{del("/i/c", clientv3.WithRange("/i/a")), put("/i/b", "1")}, nil)},
 		{"a put in a nested transaction then a delete of its key in the next", txn(holds, nil, []clientv3.Op{nested([]clientv3.Op{put("/n/a", "1")}, nil), nested([]clientv3.Op{del("/n/a")}, nil)})},
 		{"a key put in both branches of a nested transaction", txn(holds, nil, []clientv3.Op{nested([]clientv3.Op{put("/n/a", "1")}, []clientv3.Op{put("/n/a", "2")})})},
@@ -319,6 +304,126 @@ func TestTheSameAnswersAsEtcdToLargeAndMisshapenRequests(t *testing.T) {
 		want := answer(c.do(both[0]))
 		if got := answer(c.do(both[1])); got != want {
 			t.Errorf("%s:\netcd:  %.200s\nkitva: %.200s", c.name, want, got)
+		}
+	}
+}
+
+func TestALeaseIsGrantedAsEtcdGrantsIt(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	both := []*clientv3.Client{startEtcd(t), n.client}
+	ttls := []int64{0, -5, 1, 9_000_000_000, 9_000_000_001, 9_300_000_000}
+	var granted, held [2][]string
+	for i, ttl := range ttls {
+		for j, c := range both {
+			id := int64(100 + i)
+			g, err := pb.NewLeaseClient(c.ActiveConnection()).LeaseGrant(short(t), &pb.LeaseGrantRequest{ID: id, TTL: ttl})
+			if err == nil {
+				_, err = c.Put(short(t), fmt.Sprint("/lease/", id), "v", clientv3.WithLease(clientv3.LeaseID(id)))
+			}
+			granted[j] = append(granted[j], answer(g, err))
+		}
+	}
+	time.Sleep(time.Second)
+	for i := range ttls {
+		for j, c := range both {
+			id := int64(100 + i)
+			live, err := c.TimeToLive(short(t), clientv3.LeaseID(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys, err := c.Get(short(t), fmt.Sprint("/lease/", id), clientv3.WithCountOnly())
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[j] = append(held[j], fmt.Sprintf("granted %d, %d keys", live.GrantedTTL, keys.Count))
+		}
+	}
+	for i, ttl := range ttls {
+		if granted[0][i] != granted[1][i] || held[0][i] != held[1][i] {
+			t.Errorf("a grant of %d s:\netcd:  %s, a second later %s\nkitva: %s, a second later %s", ttl, granted[0][i], held[0][i], granted[1][i], held[1][i])
+		}
+	}
+}
+
+func TestAWatchStreamChoosesIDsAsEtcdChoosesThem(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	var ids [2][]int64
+	for i, c := range []*clientv3.Client{startEtcd(t), n.client} {
+		w, err := pb.NewWatchClient(c.ActiveConnection()).Watch(short(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{0, 2, 0, 0, 0} {
+			if err := w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{WatchId: id, Key: []byte("k")}}}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := w.Recv()
+			if err != nil || !r.Created {
+				t.Fatalf("a create under %d: %v, %v", id, r, err)
+			}
+			ids[i] = append(ids[i], r.WatchId)
+		}
+	}
+	if !slices.Equal(ids[0], ids[1]) {
+		t.Fatalf("creates under the ids 0, 2, 0, 0 and 0 made etcd's watches %v and kitva's %v", ids[0], ids[1])
+	}
+}
+
+func TestAWatchStreamAnswersCreatesAsEtcdAnswersThem(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	creates := []struct {
+		name    string
+		req     *pb.WatchCreateRequest
+		answers int
+	}{
+		{"a range whose end is below its key", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte("a")}, 1},
+		{"a range whose end is its key", &pb.WatchCreateRequest{Key: []byte("a"), RangeEnd: []byte("a")}, 1},
+		{"a negative revision", &pb.WatchCreateRequest{Key: []byte("a"), StartRevision: -3}, 1},
+		{"a range whose end is below its key from a negative revision", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte("a"), StartRevision: -1}, 1},
+		{"a revision below the compacted one", &pb.WatchCreateRequest{Key: []byte("a"), StartRevision: 2}, 2},
+		{"a range from its key to the end", &pb.WatchCreateRequest{Key: []byte("b"), RangeEnd: []byte{0}}, 1},
+		{"an id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}, 1},
+		{"the id again", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a")}, 1},
+		{"a range whose end is below its key under the id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("b"), RangeEnd: []byte("a")}, 1},
+		{"a negative revision under the id", &pb.WatchCreateRequest{WatchId: 7, Key: []byte("a"), StartRevision: -1}, 1},
+		{"no id", &pb.WatchCreateRequest{Key: []byte("a")}, 1},
+	}
+	var got [2][]string
+	for i, c := range []*clientv3.Client{startEtcd(t), n.client} {
+		var head int64
+		for j := range 6 {
+			p, err := c.Put(short(t), "a", fmt.Sprint(j))
+			if err != nil {
+				t.Fatal(err)
+			}
+			head = p.Header.Revision
+		}
+		if _, err := c.Compact(short(t), head-2); err != nil {
+			t.Fatal(err)
+		}
+		w, err := pb.NewWatchClient(c.ActiveConnection()).Watch(short(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, create := range creates {
+			if err := w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: create.req}}); err != nil {
+				t.Fatal(err)
+			}
+			for range create.answers {
+				r, err := w.Recv()
+				if err != nil {
+					t.Fatalf("%s: %v", create.name, err)
+				}
+				got[i] = append(got[i], fmt.Sprintf("%s: id %d, created %v, canceled %v, compacted at %d, reason %q, header at %d", create.name, r.WatchId, r.Created, r.Canceled, r.CompactRevision, r.CancelReason, r.Header.GetRevision()))
+			}
+		}
+	}
+	for i := range got[0] {
+		if got[0][i] != got[1][i] {
+			t.Errorf("\netcd:  %s\nkitva: %s", got[0][i], got[1][i])
 		}
 	}
 }

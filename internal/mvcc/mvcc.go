@@ -4,7 +4,6 @@ package mvcc
 
 import (
 	"bytes"
-	"errors"
 	"slices"
 
 	"github.com/google/btree"
@@ -36,6 +35,7 @@ type Store struct {
 	liveBytes  int64
 	// weight is what every version held weighs, and liveWeight what those that live weigh.
 	weight, liveWeight int64
+	liveKeys           int
 	// restored is the revision of the checkpoint the store was restored from: nothing older is held, whatever was
 	// compacted.
 	restored int64
@@ -53,7 +53,7 @@ func New() *Store {
 func (s *Store) Rev() int64        { return s.rev }
 func (s *Store) CompactRev() int64 { return s.compactRev }
 func (s *Store) LiveBytes() int64  { return s.liveBytes }
-func (s *Store) Keys() int         { return s.tree.Len() }
+func (s *Store) Keys() int         { return s.liveKeys }
 
 // Oldest is the oldest revision the store can read: the compacted revision, or the restored one if that is later.
 func (s *Store) Oldest() int64 { return max(s.compactRev, s.restored) }
@@ -88,6 +88,13 @@ func (s *Store) ascend(key, end []byte, visit func(*item) bool) {
 	default:
 		s.tree.AscendRange(&item{key: key}, &item{key: end}, visit)
 	}
+}
+
+// within says whether a delete from from to end before a put of key in its branch takes the key. Only a delete to the
+// end of the keys can: etcd's check of keys written twice refuses a put inside any other delete of its branch before
+// Txn runs.
+func within(key, from, end []byte) bool {
+	return len(end) == 1 && end[0] == 0 && bytes.Compare(key, from) >= 0
 }
 
 // Range answers r as of revision at, which the caller has checked to be one the store can serve.
@@ -178,11 +185,15 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 		prev = it.vers[n-1]
 	}
 	it.vers = append(it.vers, kv)
+	if prev != nil {
+		s.liveKeys--
+	}
 	s.attach(prev, false)
 	s.liveBytes -= size(prev)
 	s.liveWeight -= Weight(prev)
 	s.weight += Weight(kv)
 	if kv.Version != 0 {
+		s.liveKeys++
 		s.attach(kv, true)
 		s.liveBytes += size(kv)
 		s.liveWeight += Weight(kv)
@@ -190,14 +201,8 @@ func (s *Store) write(kv *mvccpb.KeyValue) *mvccpb.KeyValue {
 	return prev
 }
 
-func (s *Store) put(p *pb.PutRequest, rev int64) (*mvccpb.Event, error) {
-	if len(p.Key) == 0 {
-		return nil, rpctypes.ErrGRPCEmptyKey
-	}
+func (s *Store) put(p *pb.PutRequest, rev int64) *mvccpb.Event {
 	prev := s.get(p.Key, rev)
-	if prev == nil && (p.IgnoreValue || p.IgnoreLease) {
-		return nil, rpctypes.ErrGRPCKeyNotFound
-	}
 	kv := &mvccpb.KeyValue{Key: p.Key, Value: p.Value, CreateRevision: rev, ModRevision: rev, Version: 1, Lease: p.Lease}
 	if prev != nil {
 		kv.CreateRevision, kv.Version = prev.CreateRevision, prev.Version+1
@@ -208,11 +213,8 @@ func (s *Store) put(p *pb.PutRequest, rev int64) (*mvccpb.Event, error) {
 			kv.Lease = prev.Lease
 		}
 	}
-	if kv.Lease != 0 && s.leases[kv.Lease] == nil {
-		return nil, rpctypes.ErrGRPCLeaseNotFound
-	}
 	s.write(kv)
-	return &mvccpb.Event{Type: mvccpb.Event_PUT, Kv: kv, PrevKv: prev}, nil
+	return &mvccpb.Event{Type: mvccpb.Event_PUT, Kv: kv, PrevKv: prev}
 }
 
 func (s *Store) deleteRange(key, end []byte, rev int64) []*mvccpb.Event {
@@ -274,9 +276,11 @@ func compare(c *pb.Compare, kv *mvccpb.KeyValue) bool {
 }
 
 // Txn runs a transaction against the newest state. A transaction that changes something takes the next
-// revision; the events it returns carry prev_kv. An error leaves the state as it was. room, when not nil, is asked
-// before anything changes with what the puts of the branch that runs add to the weight of what lives over what they
-// replace, and whether one of them adds a key; its error refuses the transaction.
+// revision; the events it returns carry prev_kv. An error leaves the state as it was. room is asked before anything
+// changes with what the puts of the branch that runs add to the weight of what lives over what they replace as it
+// lives before the transaction, and whether one of them adds a key; its error refuses the transaction. A put that keeps
+// the value or the lease of a key a delete before it in its branch took passes etcd's checks and panics its apply: it
+// is refused with "key not found" after the other checks of its branch, whose refusals etcd gives.
 func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) (*pb.TxnResponse, []*mvccpb.Event, error) {
 	ok := true
 	for _, c := range r.Compare {
@@ -293,20 +297,25 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 		ops = r.Success
 	}
 	var growth int64
-	adds := false
+	adds, taken := false, false
+	var deletes []*pb.DeleteRangeRequest
 	for _, op := range ops {
 		switch o := op.Request.(type) {
 		case *pb.RequestOp_RequestTxn:
 			return nil, nil, errNested
+		case *pb.RequestOp_RequestDeleteRange:
+			deletes = append(deletes, o.RequestDeleteRange)
 		case *pb.RequestOp_RequestPut:
 			p := o.RequestPut
-			prev := s.get(p.Key, s.rev)
-			if (p.IgnoreValue || p.IgnoreLease) && prev == nil {
-				return nil, nil, rpctypes.ErrGRPCKeyNotFound
-			}
 			if p.Lease != 0 && s.leases[p.Lease] == nil {
 				return nil, nil, rpctypes.ErrGRPCLeaseNotFound
 			}
+			prev := s.get(p.Key, s.rev)
+			keeps := p.IgnoreValue || p.IgnoreLease
+			if keeps && prev == nil {
+				return nil, nil, rpctypes.ErrGRPCKeyNotFound
+			}
+			taken = taken || keeps && slices.ContainsFunc(deletes, func(d *pb.DeleteRangeRequest) bool { return within(p.Key, d.Key, d.RangeEnd) })
 			value := p.Value
 			if p.IgnoreValue {
 				value = prev.Value
@@ -319,10 +328,11 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 			}
 		}
 	}
-	if room != nil {
-		if err := room(growth, adds); err != nil {
-			return nil, nil, err
-		}
+	if taken {
+		return nil, nil, rpctypes.ErrGRPCKeyNotFound
+	}
+	if err := room(growth, adds); err != nil {
+		return nil, nil, err
 	}
 	rev := s.rev + 1
 	out := &pb.TxnResponse{Succeeded: ok, Header: &pb.ResponseHeader{}}
@@ -338,10 +348,7 @@ func (s *Store) Txn(r *pb.TxnRequest, room func(growth int64, adds bool) error) 
 			got.Header = out.Header
 			out.Responses = append(out.Responses, &pb.ResponseOp{Response: &pb.ResponseOp_ResponseRange{ResponseRange: got}})
 		case *pb.RequestOp_RequestPut:
-			ev, err := s.put(o.RequestPut, rev)
-			if err != nil {
-				return nil, nil, errors.Join(errors.New("kitva: a put failed after its checks passed"), err)
-			}
+			ev := s.put(o.RequestPut, rev)
 			events = append(events, ev)
 			put := &pb.PutResponse{Header: out.Header}
 			if o.RequestPut.PrevKv {

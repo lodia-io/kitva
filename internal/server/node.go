@@ -152,7 +152,6 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 	n.serving.Store(true)
 
 	err := n.Run(ctx)
-	n.serving.Store(false)
 	switch {
 	case wasKilled():
 		g.Stop()

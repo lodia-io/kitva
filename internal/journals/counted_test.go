@@ -54,7 +54,7 @@ func TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures(t *testing.T) {
 			t.Fatalf("read: %v", err)
 		}
 	}
-	requests := counts(t, reg, "kitva_bucket_requests_total")
+	requests := counts(t, reg, "kitva_journal_requests_total")
 	for _, op := range []string{"get", "create", "replace", "list", "delete", "append", "read", "trim"} {
 		want := 0.0
 		if op == "get" || op == "read" {
@@ -65,10 +65,10 @@ func TestAbsentGetsAndReadsAreCountedAsRequestsAndNotAsFailures(t *testing.T) {
 			t.Errorf("%s: %v requests, want %v", op, m, want)
 		}
 	}
-	if got := counts(t, reg, "kitva_bucket_failed_total"); len(got) != 0 {
+	if got := counts(t, reg, "kitva_journal_failed_total"); len(got) != 0 {
 		t.Errorf("failed: %v, want none", got)
 	}
-	for op, m := range counts(t, reg, "kitva_bucket_seconds") {
+	for op, m := range counts(t, reg, "kitva_journal_seconds") {
 		h := m.GetHistogram()
 		want := uint64(0)
 		if op == "op=get" || op == "op=read" {
@@ -104,7 +104,7 @@ func TestARequestIsTimedInSecondsIntoTheBucketsFromTheFirstBoundAboveItsTime(t *
 		c.Register(reg)
 		c.Journal = slow{Journal: mem.New(), took: 30 * time.Millisecond}
 		_, _, _ = c.Get(t.Context(), "k")
-		h := counts(t, reg, "kitva_bucket_seconds")["op=get"].GetHistogram()
+		h := counts(t, reg, "kitva_journal_seconds")["op=get"].GetHistogram()
 		if h.GetSampleCount() != 1 || h.GetSampleSum() != 0.03 {
 			t.Errorf("a get of 30 ms: %d requests in %v seconds", h.GetSampleCount(), h.GetSampleSum())
 		}
@@ -154,7 +154,7 @@ func TestRefusalsAndAnswersNotKnownAreStillCountedAsFailures(t *testing.T) {
 	}
 	want := map[string]float64{"op=create,status=412": 1, "op=append,status=412": 1, "op=get,status=transport": 1, "op=read,status=transport": 1}
 	got := map[string]float64{}
-	for k, m := range counts(t, reg, "kitva_bucket_failed_total") {
+	for k, m := range counts(t, reg, "kitva_journal_failed_total") {
 		got[k] = m.GetCounter().GetValue()
 	}
 	if !maps.Equal(got, want) {

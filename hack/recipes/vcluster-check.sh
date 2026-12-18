@@ -49,7 +49,7 @@ pods() { listed | awk -F'\t' '$2 == "Running" && $3 == "" { print $1 }'; }
 metrics() { "${KITVA[@]}" get --raw "/api/v1/namespaces/tenant-a-kitva/pods/$1:9090/proxy/metrics"; }
 gauge() { metrics "$1" | awk -v name="$2" '$1 == name { print $2 }'; }
 # A count prints in exponent form from a million on, so it is read as a number.
-requests() { metrics "$1" | awk '/^kitva_bucket_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
+requests() { metrics "$1" | awk '/^kitva_journal_seconds_count\{op="/ { op = $1; sub(/^[^"]*"/, "", op); sub(/".*$/, "", op); printf "%s %.0f\n", op, $2 + 0 }'; }
 
 # How many of the calls $2 a Kitva made between its two snapshots.
 sent() { awk -v op="$2" 'NR == FNR { before[$1] = $2; next } $1 == op { n = $2 - before[$1] } END { printf "%.0f", n }' "$WORK/$1.before" "$WORK/$1.after"; }

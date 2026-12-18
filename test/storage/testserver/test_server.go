@@ -15,11 +15,13 @@ limitations under the License.
 */
 
 // This file was changed by the Kitva authors from k8s.io/apiserver's pkg/storage/etcd3/testserver/test_server.go:
-// RunEtcd starts a kitva process, named by KITVA_BINARY, in place of an embedded etcd, and fails the test on what that process does wrong.
+// RunEtcd starts a kitva process, named by KITVA_BINARY, in place of an embedded etcd, and fails the test on what that process does wrong;
+// getAvailablePorts draws ports on 127.0.0.1 below the ephemeral ranges, never one twice, so RunEtcd holds no lock while kitva starts.
 package testserver
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,17 +47,36 @@ import (
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
 )
 
-// getAvailablePort returns a TCP port that is available for binding.
-func getAvailablePorts(count int) ([]int, error) {
+// picker draws ports below the ephemeral ranges of Linux (from 32768) and macOS (from 49152), probed on 127.0.0.1, where
+// kitva binds them, and never one it drew before: the wildcard's probe may return a port held on 127.0.0.1, an
+// ephemeral port may go to a connection, and one drawn before to a kitva that has not bound it yet, before the kitva it
+// is given to binds it.
+type picker struct {
+	sync.Mutex
+	drawn map[int]bool
+}
+
+var availablePorts = picker{drawn: map[int]bool{}}
+
+func (p *picker) getAvailablePorts(count int) ([]int, error) {
+	p.Lock()
+	defer p.Unlock()
 	ports := []int{}
-	for range count {
-		l, err := net.Listen("tcp", ":0")
-		if err != nil {
-			return nil, fmt.Errorf("could not bind to a port: %v", err)
+	for tries := 0; len(ports) < count; tries++ {
+		if tries == 1000 {
+			return nil, fmt.Errorf("%d free ports below 32768 not found", count)
 		}
-		// It is possible but unlikely that someone else will bind this port before we get a chance to use it.
-		defer l.Close()
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
+		port := 20000 + rand.IntN(32768-20000)
+		if p.drawn[port] {
+			continue
+		}
+		p.drawn[port] = true
+		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		ports = append(ports, port)
 	}
 	return ports, nil
 }
@@ -72,7 +93,7 @@ func NewTestConfig(t testing.TB) *embed.Config {
 
 	cfg.UnsafeNoFsync = true
 
-	ports, err := getAvailablePorts(2)
+	ports, err := availablePorts.getAvailablePorts(2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,8 +112,6 @@ func NewTestConfig(t testing.TB) *embed.Config {
 	return cfg
 }
 
-var autoPortLock sync.Mutex
-
 // RunEtcd starts a kitva process for the provided config
 // (or NewTestConfig(t) if nil), and returns a client connected to it.
 // The process is terminated when the test ends.
@@ -100,9 +119,6 @@ func RunEtcd(t testing.TB, cfg *embed.Config) *kubernetes.Client {
 	t.Helper()
 
 	if cfg == nil {
-		// if we have to autopick free ports, lock until we successfully start the server on the ports we chose
-		autoPortLock.Lock()
-		defer autoPortLock.Unlock()
 		cfg = NewTestConfig(t)
 	} else if diff := differences(cfg, NewTestConfig(t)); len(diff) > 0 {
 		t.Fatalf("the config differs from NewTestConfig's in what kitva does not follow: %s", strings.Join(diff, ", "))

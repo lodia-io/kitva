@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -50,6 +52,12 @@ type bounds struct {
 // The weight is two of the largest segments with the values they replace, which a healthy watch may still be
 // receiving when a client compacts at the head.
 var streamBounds = bounds{answers: 1 << 10, weight: 32 << 20, revisions: 1 << 10, asked: 128}
+
+// The reasons etcd's watch stream gives for a create it refuses, from server/storage/mvcc/watcher.go of etcd v3.7.5.
+const (
+	emptyRange  = "mvcc: watcher range is empty"
+	duplicateID = "mvcc: duplicate watch ID provided on the WatchStream"
+)
 
 type unsent struct {
 	*pb.WatchResponse
@@ -196,7 +204,8 @@ func (st *stream) deliver(e entry, visible int64) {
 
 // fill gives the watches that are behind what the history holds for them, while the queue has room, looking at so
 // many revisions at most. A watch whose next revision is at or below the oldest revision held is canceled as etcd
-// cancels a watch that a compaction overtook; the stream sent every event the watch was given before it reads on.
+// cancels a watch that a compaction overtook, with that revision, no reason and a header at revision 0; the stream sent
+// every event the watch was given before it reads on.
 func (s *Server) fill(st *stream) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -210,7 +219,7 @@ func (s *Server) fill(st *stream) {
 		}
 		if w.next <= oldest {
 			delete(st.watchers, id)
-			st.put(&pb.WatchResponse{Header: header, WatchId: id, Canceled: true, CompactRevision: oldest, CancelReason: rpctypes.ErrGRPCCompacted.Error()}, false)
+			st.put(&pb.WatchResponse{Header: &pb.ResponseHeader{ClusterId: clusterID, MemberId: memberID, RaftTerm: header.RaftTerm}, WatchId: id, Canceled: true, CompactRevision: oldest}, false)
 			continue
 		}
 		i, _ := slices.BinarySearchFunc(s.history, w.next, func(e entry, rev int64) int { return cmp.Compare(e.rev, rev) })
@@ -249,29 +258,37 @@ func (s *Server) requestedProgress(st *stream) {
 	st.put(&pb.WatchResponse{Header: s.header(), WatchId: -1}, true)
 }
 
-// create makes a watch, which reads on from the history if it starts at a revision the history holds.
+// create makes a watch; one from a revision already visible is behind, and its stream reads on for it. A create etcd
+// refuses is answered under the id -1, with etcd's reason, in etcd's order of checks.
 func (s *Server) create(st *stream, c *pb.WatchCreateRequest) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	var refused string
+	switch end := c.RangeEnd; {
+	case c.StartRevision < 0:
+		refused = rpctypes.ErrCompacted.Error()
+	case len(end) != 0 && (len(end) != 1 || end[0] != 0) && bytes.Compare(c.Key, end) >= 0:
+		refused = emptyRange
+	case c.WatchId != 0 && st.watchers[c.WatchId] != nil:
+		refused = duplicateID
+	}
+	if refused != "" {
+		st.put(&pb.WatchResponse{Header: s.header(), WatchId: -1, Created: true, Canceled: true, CancelReason: refused}, true)
+		return
+	}
 	id := c.WatchId
 	if id == 0 {
-		for st.nextID++; st.watchers[st.nextID] != nil; st.nextID++ {
+		for st.watchers[st.nextID] != nil {
+			st.nextID++
 		}
 		id = st.nextID
-	} else if st.watchers[id] != nil {
-		st.put(&pb.WatchResponse{Header: s.header(), WatchId: -1, Created: true, Canceled: true, CancelReason: rpctypes.ErrGRPCDuplicateKey.Error()}, true)
-		return
+		st.nextID++
 	}
 	start := c.StartRevision
 	if start == 0 {
 		start = s.visible + 1
-	}
-	if start <= s.kv.Oldest() {
-		st.put(&pb.WatchResponse{Header: s.header(), WatchId: id, Created: true}, true)
-		st.put(&pb.WatchResponse{Header: s.header(), WatchId: id, Canceled: true, CompactRevision: s.kv.Oldest(), CancelReason: rpctypes.ErrGRPCCompacted.Error()}, true)
-		return
 	}
 	w := &watcher{id: id, key: c.Key, end: c.RangeEnd, start: c.StartRevision, next: start, prevKV: c.PrevKv, progress: c.ProgressNotify}
 	for _, f := range c.Filters {
@@ -296,7 +313,7 @@ func (s *Server) cancel(st *stream, id int64) {
 }
 
 // drain sends the queue one response at a time, and reads on from the history each time it is empty and a watch may
-// be behind.
+// be behind, while the server may still answer reads.
 func (s *Server) drain(st *stream, send func(*pb.WatchResponse) error) error {
 	for {
 		r, behind := st.take()
@@ -335,6 +352,9 @@ func (w *watchServer) Watch(g pb.Watch_WatchServer) error {
 	go func() {
 		for st.reads(g.Context()) {
 			r, err := g.Recv()
+			if errors.Is(err, io.EOF) {
+				return
+			}
 			if err != nil {
 				failed <- err
 				return

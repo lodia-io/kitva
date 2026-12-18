@@ -7,14 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
-	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,14 +41,50 @@ import (
 
 var quiet = slog.New(slog.DiscardHandler)
 
-func freeAddr(t *testing.T) string {
+type picker struct{ drawn map[int]bool }
+
+var ports = picker{drawn: map[int]bool{}}
+
+func (p *picker) addr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 1000 {
+		port := 20000 + rand.IntN(32768-20000)
+		if p.drawn[port] {
+			continue
+		}
+		p.drawn[port] = true
+		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		return l.Addr().String()
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Fatal("no free port below 32768")
+	return ""
+}
+
+func TestFreeAddrsAreNeverDrawnTwiceAndBelowTheEphemeralRanges(t *testing.T) {
+	p := picker{drawn: map[int]bool{}}
+	seen := map[string]bool{}
+	for port := 20000; port < 32768; port += 50 {
+		addr := "127.0.0.1:" + strconv.Itoa(port)
+		if l, err := net.Listen("tcp", addr); err == nil {
+			t.Cleanup(func() { l.Close() })
+			seen[addr] = true
+		}
+	}
+	for range 1000 {
+		addr := p.addr(t)
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := strconv.Atoi(port); seen[addr] || host != "127.0.0.1" || n < 20000 || n >= 32768 {
+			t.Fatalf("%s drawn, among %d ports held or drawn before", addr, len(seen))
+		}
+		seen[addr] = true
+	}
 }
 
 func socketPath(t *testing.T) string {
@@ -102,7 +140,7 @@ func start(t *testing.T, args ...string) *running {
 
 func startLogging(t *testing.T, log *slog.Logger, args ...string) *running {
 	t.Helper()
-	r := &running{finished: make(chan struct{}), listen: freeAddr(t), admin: freeAddr(t)}
+	r := &running{finished: make(chan struct{}), listen: ports.addr(t), admin: ports.addr(t)}
 	var ctx context.Context
 	ctx, r.cancel = context.WithCancel(context.Background())
 	args = append([]string{"-listen", r.listen, "-admin", r.admin, "-lock-ttl", "600ms", "-lock-renew", "100ms"}, args...)
@@ -219,7 +257,7 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	if got := r.ready(); got != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz answered %d with no provider on the socket", got)
 	}
-	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 0\n") || !strings.Contains(m, `kitva_bucket_requests_total{op="get"} 0`) {
+	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 0\n") || !strings.Contains(m, `kitva_journal_requests_total{op="get"} 0`) {
 		t.Errorf("/metrics while the provider is missing:\n%s", m)
 	}
 	if got := r.status("/livez"); got != http.StatusOK {
@@ -228,7 +266,7 @@ func TestRunWaitsUnreadyForAProviderStartedSecondAndThenServes(t *testing.T) {
 	provide(t, socket, mem.New())
 	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
 	writeThroughTheEtcdAPI(t, r)
-	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 1\n") || strings.Contains(m, `kitva_bucket_requests_total{op="get"} 0`) {
+	if m := r.body("/metrics"); !strings.Contains(m, "kitva_writer 1\n") || strings.Contains(m, `kitva_journal_requests_total{op="get"} 0`) {
 		t.Errorf("/metrics once the provider serves:\n%s", m)
 	}
 	if err := r.stop(t); err != nil {
@@ -276,7 +314,7 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	for _, name := range []string{
 		"go_goroutines", "process_resident_memory_bytes",
 		"kitva_writer", "kitva_revision", "kitva_keys", "kitva_live_bytes", "kitva_quota_bytes", "kitva_history_bytes", "kitva_leases", "kitva_checkpoints_total", "kitva_log_index", "kitva_term",
-		"kitva_bucket_requests_total", "kitva_bucket_seconds", "kitva_bucket_failed_total",
+		"kitva_journal_requests_total", "kitva_journal_seconds", "kitva_journal_failed_total",
 		"grpc_server_started_total", "grpc_server_handled_total",
 	} {
 		if families[name] == nil {
@@ -309,10 +347,10 @@ func TestMetricsParseAndHoldEveryNameOfTheNodeTheJournalAndTheCallsMade(t *testi
 	if n, ok := counter(families["grpc_server_started_total"], watch); !ok || n != 1 {
 		t.Errorf("grpc_server_started_total%v is %v, want 1", watch, n)
 	}
-	for _, m := range families["kitva_bucket_seconds"].GetMetric() {
+	for _, m := range families["kitva_journal_seconds"].GetMetric() {
 		op := m.GetLabel()[0].GetValue()
 		if h := m.GetHistogram(); op == "append" && (h.GetSampleCount() == 0 || h.GetSampleSum() <= 0) {
-			t.Errorf("kitva_bucket_seconds for append has %d requests and %v seconds", h.GetSampleCount(), h.GetSampleSum())
+			t.Errorf("kitva_journal_seconds for append has %d requests and %v seconds", h.GetSampleCount(), h.GetSampleSum())
 		}
 	}
 }
@@ -340,10 +378,13 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c", "/registry/a"} {
+	for _, k := range []string{"/registry/a", "/registry/b", "/registry/c", "/registry/d", "/registry/a"} {
 		if _, err := c.Put(ctx, k, "value"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := c.Delete(ctx, "/registry/d"); err != nil {
+		t.Fatal(err)
 	}
 	st, err := c.Status(ctx, r.listen)
 	if err != nil {
@@ -365,7 +406,7 @@ func TestTheNodesGaugesHoldTheNodesOwnValues(t *testing.T) {
 		"kitva_keys":          float64(keys.Count),
 		"kitva_live_bytes":    float64(st.DbSize),
 		"kitva_quota_bytes":   1000000,
-		"kitva_history_bytes": float64(len("/registry/a") + len("value") + 256),
+		"kitva_history_bytes": float64(2*(len("/registry/a")+len("value")+256) + len("/registry/d") + 256),
 		"kitva_leases":        float64(len(leases.Leases)),
 		"kitva_term":          float64(st.RaftTerm),
 		"kitva_log_index":     float64(st.RaftIndex),
@@ -415,10 +456,7 @@ func TestAQuotaGivenAboveAThirdOfTheMemoryOrNoneIsTakenWithAWarning(t *testing.T
 }
 
 func TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault(t *testing.T) {
-	var limit int64
-	if l, err := memlimit.FromCgroup(); err == nil && l <= math.MaxInt64 {
-		limit = int64(l)
-	}
+	limit := containerMemory(t.Context(), quiet, memlimit.FromCgroup)
 	byDefault := int64(2 << 30)
 	if limit > 0 {
 		byDefault = min(limit/3, byDefault)
@@ -435,6 +473,40 @@ func TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault(t *testing.T) {
 		if got := gauge(t, r.families(t), "kitva_quota_bytes"); got != float64(c.want) {
 			t.Errorf("a node run with %q has a quota of %v, want %d", c.args, got, c.want)
 		}
+	}
+}
+
+func TestALimitOfTheContainerThatCannotBeReadIsLoggedAsAnError(t *testing.T) {
+	for _, c := range []struct {
+		limit uint64
+		err   error
+		want  int64
+		logs  string
+	}{
+		{512 << 20, nil, 512 << 20, ""},
+		{0, memlimit.ErrNoLimit, 0, ""},
+		{0, memlimit.ErrNoCgroup, 0, ""},
+		{0, memlimit.ErrCgroupsNotSupported, 0, ""},
+		{0, fs.ErrPermission, 0, "level=ERROR msg=\"the container's memory limit cannot be read, so the defaults are those of no limit\" err=\"permission denied\"\n"},
+	} {
+		l := &logged{}
+		got := containerMemory(t.Context(), slog.New(slog.NewTextHandler(l, nil)), func() (uint64, error) { return c.limit, c.err })
+		if got != c.want || !strings.HasSuffix(l.text(), c.logs) || len(l.lines) > 1 || (c.logs == "") != (l.text() == "") {
+			t.Errorf("a read of %d and %v gives %d and logs %q, want %d and %q", c.limit, c.err, got, l.text(), c.want, c.logs)
+		}
+	}
+}
+
+func TestRunEndsAtOnceWhenItsAdminPortIsTaken(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := run(ctx, quiet, []string{"-memory", "-listen", ports.addr(t), "-admin", taken.Addr().String()}); err == nil || !strings.Contains(err.Error(), "-admin") || ctx.Err() != nil {
+		t.Fatalf("run with its admin port taken: %v, after its context ended: %v", err, ctx.Err() != nil)
 	}
 }
 
@@ -543,22 +615,9 @@ func TestRunRefusesAURLItCannotParseBeforeServingAnything(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var lines logged
-		r := &running{finished: make(chan struct{}), listen: freeAddr(t), admin: held.Addr().String()}
-		var ctx context.Context
-		ctx, r.cancel = context.WithCancel(context.Background())
-		go func() {
-			r.err = run(ctx, slog.New(slog.NewTextHandler(&lines, nil)), append([]string{"-listen", r.listen, "-admin", r.admin}, args...))
-			close(r.finished)
-		}()
-		if err := r.wait(t); err == nil {
-			t.Errorf("run %v answered nil", args)
+		if err := run(t.Context(), quiet, append([]string{"-listen", ports.addr(t), "-admin", held.Addr().String()}, args...)); err == nil || strings.Contains(err.Error(), "-admin") {
+			t.Errorf("run %v: %v, want the URL refused before the admin address is bound", args, err)
 		}
-		time.Sleep(200 * time.Millisecond)
-		if got := lines.text(); got != "" {
-			t.Errorf("run %v tried to serve its admin address before it parsed the URL:\n%s", args, got)
-		}
-		r.cancel()
 		held.Close()
 	}
 }

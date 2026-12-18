@@ -136,7 +136,7 @@ def bucket_ops(site):
     m = metrics(site)
     out = {}
     for name, value in m.items():
-        found = re.match(r'kitva_bucket_requests_total\{op="([a-z_]+)"\}', name)
+        found = re.match(r'kitva_journal_requests_total\{op="([a-z_]+)"\}', name)
         if found:
             out[found.group(1)] = int(value)
     return out
@@ -726,9 +726,9 @@ def soak(label):
         "client": prober_report(log, t0 + window + 1, None),
         "a write's latency, ms": {q: round(took[min(len(took) - 1, int(len(took) * f))] * 1000, 1) for q, f in
                                   (("p50", .5), ("p99", .99), ("p99.9", .999), ("p99.99", .9999), ("max", 1))} if took else None,
-        "bucket requests by kind": by("kitva_bucket_requests_total"),
-        "bucket requests by time, cumulative": by("kitva_bucket_seconds_bucket"),
-        "bucket requests that failed": by("kitva_bucket_failed_total"),
+        "bucket requests by kind": by("kitva_journal_requests_total"),
+        "bucket requests by time, cumulative": by("kitva_journal_seconds_bucket"),
+        "bucket requests that failed": by("kitva_journal_failed_total"),
         "ledger log": ledger_log("a", r"WARN|ERROR|fenced|stopped|superseded"),
         "resident, KiB": round(last["process_resident_memory_bytes"] / 1024) if "process_resident_memory_bytes" in last else None,
     })

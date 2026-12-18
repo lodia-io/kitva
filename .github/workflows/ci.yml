@@ -30,7 +30,7 @@ jobs:
       - run: make test
       - run: |
           mkdir "$RUNNER_TEMP/journal"
-          KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" make test
+          KITVA_TEST_JOURNAL="file://$RUNNER_TEMP/journal?prefix=ci/" KUBECONFIG=/nonexistent go test -count=1 -race ./internal/server ./internal/journals
       - run: python3 lab/kwok/report_test.py
 
   simulation:

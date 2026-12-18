@@ -39,9 +39,8 @@ diff --git a/internal/server/server.go b/internal/server/server.go
  		batch = batch[n:]
  	}
  	return nil, nil
-@@ -395,6 +401,11 @@
+@@ -395,5 +401,10 @@
  func (s *Server) fail(batch []*proposal) {
- 	s.dead.Store(true)
  	for _, p := range batch {
 +		select {
 +		case <-p.done:

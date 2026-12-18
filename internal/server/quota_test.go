@@ -172,6 +172,32 @@ func TestACreateBesideAPutThatKeepsItsValueIsRefusedAtTheQuota(t *testing.T) {
 	}
 }
 
+func TestAPutOfAKeyADeleteToTheEndTookIsNoCreateAtTheQuota(t *testing.T) {
+	n := atTheQuota(t)
+	last := fmt.Sprintf("/o/%05d", fillToTheQuota(t, n.client, "/o/", 1000)-1)
+	value := strings.Repeat("v", 1000)
+	before := inUse(t, n)
+	if _, err := n.client.Txn(short(t)).Then(clientv3.OpDelete(last, clientv3.WithFromKey()), clientv3.OpPut(last, value)).Commit(); err != nil {
+		t.Fatalf("a delete of %s to the end, then a put of it as it was, at the quota: %v", last, err)
+	}
+	if got := inUse(t, n); got != before {
+		t.Fatalf("after it %d is in use, want the %d before it", got, before)
+	}
+	grows := len(last) + len(value) + 256
+	if _, err := n.client.Txn(short(t)).Then(clientv3.OpDelete(last, clientv3.WithFromKey()), clientv3.OpPut(last, value+strings.Repeat("v", grows))).Commit(); err != nil {
+		t.Fatalf("a delete of %s to the end, then a put of it %d B heavier, at the quota: %v", last, grows, err)
+	}
+	if got := inUse(t, n); got != before+int64(grows) {
+		t.Fatalf("after it %d is in use, want %d", got, before+int64(grows))
+	}
+	if _, err := n.client.Txn(short(t)).Then(clientv3.OpDelete("/o/", clientv3.WithFromKey()), clientv3.OpPut(last, value)).Commit(); err != nil {
+		t.Fatalf("a delete of every key to the end, then a put of %s as it was, at the quota: %v", last, err)
+	}
+	if got, want := inUse(t, n), int64(len(last)+len(value)+256); got != want {
+		t.Fatalf("after it %d is in use, want %d", got, want)
+	}
+}
+
 func TestValuesOf30BAreRefusedAtTheQuotasWeightNotAtTheirBytes(t *testing.T) {
 	n := atTheQuota(t)
 	weight := len("/s/00000") + 30 + 256

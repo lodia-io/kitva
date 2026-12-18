@@ -1,12 +1,13 @@
 # Leases are records of the log whose expiry is kept in memory, and an instance with `-memory` keeps Leases and Events apart
 
-Decided 2026-12-07, changed 2026-12-17.
+Decided 2026-12-07, changed 2026-12-17 and 2026-12-18.
 Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -memory` the scratch.
 
 ## Decision
 
 - **A grant and a revocation are records of the log.**
   A lease's expiry deletes its keys in one revision, as a transaction of the log with its events, in the order etcd sorts them.
+- **A grant's TTL is bounded as etcd's lessor bounds it** (`server/lease/lessor.go` of etcd v3.7.5): one above 9,000,000,000 s is refused with etcd's "too large lease TTL", and one below 2 s, etcd's least at its default election timeout, is raised to 2 s, which the grant answers and the log keeps.
 - **When a lease ends is kept in memory only**, as in etcd.
   A start gives every lease its full time again, since nobody kept time between the writer before it and this one, so a lease may end late but never early.
 - **A lease's end is judged when its revoke is evaluated**, not when the revoke is put into a batch: a lease renewed while its batch waits for a segment before it lives on ([the log and the revision](the-log-and-the-revision.md)).
@@ -31,4 +32,4 @@ Built; `internal/server/lease.go` and `internal/mvcc` hold it, and `kitva run -m
 ## Code
 
 - `internal/server/lease.go` — the lease calls; `internal/mvcc/mvcc.go` — `GrantLease`, `RevokeLease`, `DropLease`; `cmd/kitva/main.go` — `-memory`.
-- `internal/server/server_test.go` — `TestALeaseTakesItsKeysWithIt`; `internal/server/differential_test.go` — leases among the random operations; `internal/server/segments_test.go` — `TestALeaseRenewedWhileTheSegmentBeforeItsRevokeIsSentKeepsItsKeys`; `internal/server/quota_test.go` — `TestAGrantIsRefusedASixteenthPastTheQuotaAndAKeepaliveAndARevokeAreTakenThere`.
+- `internal/server/server_test.go` — `TestALeaseTakesItsKeysWithIt`; `internal/server/differential_test.go` — leases among the random operations, and `TestALeaseIsGrantedAsEtcdGrantsIt`; `internal/server/segments_test.go` — `TestALeaseRenewedWhileTheSegmentBeforeItsRevokeIsSentKeepsItsKeys`; `internal/server/quota_test.go` — `TestAGrantIsRefusedASixteenthPastTheQuotaAndAKeepaliveAndARevokeAreTakenThere`.

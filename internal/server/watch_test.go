@@ -224,10 +224,10 @@ func TestNoPeriodicProgressReachesAWatchBelowItsStart(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	if got := progressTo(); fmt.Sprint(got) != "[1]" {
-		t.Fatalf("at revision 1 the periodic progress went to %v, want [1]", got)
+	if got := progressTo(); fmt.Sprint(got) != "[0]" {
+		t.Fatalf("at revision 1 the periodic progress went to %v, want [0]", got)
 	}
-	for _, want := range []string{"[1]", "[1 2]"} {
+	for _, want := range []string{"[0]", "[0 1]"} {
 		put, err := k.Put(ctx, &pb.PutRequest{Key: []byte("k"), Value: []byte("v")})
 		if err != nil {
 			t.Fatal(err)
@@ -307,5 +307,30 @@ func TestEveryWatchOfAStreamGetsTheEventsBelowAnothersStart(t *testing.T) {
 	}
 	if fmt.Sprint(got) != "[5 6 7 8]" {
 		t.Fatalf("the watch from now beside 32 watches from 100 got %v", got)
+	}
+}
+
+func TestAStreamWhoseClientClosesItsSendingSideGoesOnSending(t *testing.T) {
+	n := startNode(t, testBucket(t), "t/", nil)
+	n.waitServing(t)
+	w, err := pb.NewWatchClient(n.client.ActiveConnection()).Watch(short(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Send(&pb.WatchRequest{RequestUnion: &pb.WatchRequest_CreateRequest{CreateRequest: &pb.WatchCreateRequest{Key: []byte("k")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := w.Recv(); err != nil || !r.Created {
+		t.Fatalf("the watch's creation: %v, %v", r, err)
+	}
+	if err := w.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	put, err := n.client.Put(short(t), "k", "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := w.Recv(); err != nil || len(r.Events) != 1 || r.Events[0].Kv.ModRevision != put.Header.Revision {
+		t.Fatalf("after the client closed its sending side, a put at %d: %v, %v", put.Header.Revision, r, err)
 	}
 }

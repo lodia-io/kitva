@@ -13,10 +13,6 @@ import (
 	"go.kitva.io/kitva/internal/kitvapb"
 )
 
-// maxChunkBytes bounds the encoded keys of a RangeStream chunk that holds more than one: etcd's default
-// --max-request-bytes, which its chunks are sized towards.
-const maxChunkBytes = 1536 << 10
-
 type kvServer struct {
 	pb.UnimplementedKVServer
 	*Server
@@ -24,6 +20,9 @@ type kvServer struct {
 
 func (k *kvServer) Range(_ context.Context, r *pb.RangeRequest) (*pb.RangeResponse, error) {
 	s := k.Server
+	if err := checkRangeRequest(r); err != nil {
+		return nil, err
+	}
 	if err := s.serving(); err != nil {
 		return nil, err
 	}
@@ -45,13 +44,8 @@ func (k *kvServer) Range(_ context.Context, r *pb.RangeRequest) (*pb.RangeRespon
 // which reads each chunk anew and ends at a compaction, a write or a compaction during the stream changes nothing
 // in it: the chunks hold stored KeyValues, which nothing changes once written.
 func (k *kvServer) RangeStream(r *pb.RangeRequest, g pb.KV_RangeStreamServer) error {
-	if len(r.Key) == 0 {
-		return rpctypes.ErrGRPCEmptyKey
-	}
-	_, order := pb.RangeRequest_SortOrder_name[int32(r.SortOrder)]
-	_, target := pb.RangeRequest_SortTarget_name[int32(r.SortTarget)]
-	if !order || !target {
-		return rpctypes.ErrGRPCInvalidSortOption
+	if err := checkRangeRequest(r); err != nil {
+		return err
 	}
 	// etcd lets an order of none with another target through and answers it sorted by that target, wrongly past the
 	// first chunk; Kitva's Range never sorts.
@@ -68,7 +62,7 @@ func (k *kvServer) RangeStream(r *pb.RangeRequest, g pb.KV_RangeStreamServer) er
 	start, size := 0, 0
 	for i := range out.Kvs {
 		add := proto.Size(&pb.RangeResponse{Kvs: out.Kvs[i : i+1]})
-		if i > start && size+add > maxChunkBytes {
+		if i > start && size+add > maxRequestBytes {
 			if err := g.Send(&pb.RangeStreamResponse{RangeResponse: &pb.RangeResponse{Kvs: out.Kvs[start:i]}}); err != nil {
 				return err
 			}

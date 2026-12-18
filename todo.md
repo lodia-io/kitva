@@ -18,13 +18,14 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## The server
 
-- Unary `Range` ignores the sort order and target, and answers a request with an empty key where etcd refuses it with "key is not provided"; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
+- Unary `Range` ignores the sort order and target; etcd's election and mutex helpers in `clientv3/concurrency` ask for ranges sorted by create revision.
 - A range inside a `Txn` at revision -1 answers "compacted" on a store never compacted, where etcd reads the newest: etcd's `checkRange` refuses a revision below its first, which starts at -1, and Kitva's compacted revision starts at 0.
   Below -1, or after any compaction, both answer "compacted"; the differential test sends no negative revision inside a `Txn`.
 - `Txn` refuses with `Unimplemented` a transaction inside a transaction in the branch that runs and a compare over a range that it reaches, both of which etcd serves.
 - A range inside a `Txn` ignores the sort order and target, as unary `Range` does; the mutex of `clientv3/concurrency` reads its owner by a range sorted by create revision inside a `Txn`.
 - Nothing `kube-apiserver` or k3s sends has the shapes of the four lines above.
-- A watch from a negative revision on a store never compacted nor restored from a checkpoint is cancelled with a compacted revision of 0, which `clientv3` takes as a plain close, where etcd cancels it as compacted.
+- After a compacted cancel etcd keeps the watch's id taken until the client cancels it, and answers that cancel; Kitva frees the id at once and answers nothing.
+  An automatic id never goes back to a freed one, so only a client that chooses ids of its own meets the difference.
 - A progress request on a watch stream with no watches is answered; etcd answers through the first watch of the stream (`progressIfSync` in `server/storage/mvcc/watchable_store.go`), so with none it sends nothing.
 - A periodic progress notification goes to every watch that asked for them, where etcd skips a watch that got events since the last tick.
 - A watch stream that is not read holds 1,024 answers, 32 MiB and one revision of versions, and 128 answers to its requests, and nothing limits how many such streams there are.
@@ -37,6 +38,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Large requests that arrive together are in no count: in a container of 512 MiB, 48 clients that each wrote 1.4 MiB at once had Kitva killed twice, and it served again after 7 s.
 - A limit on the container's memory changed while Kitva runs, as Kubernetes' in-place resize does, is read at the next start.
 - etcd's check of keys written twice bounds how deep transactions nest and not how wide: a request under 1.5 MiB holding 131,072 deletes in a tree of nested transactions passes it and takes one core some 10 s and 1.3 GiB, in etcd v3.7.5's code as in the port.
+- A `Txn` that puts a key and then deletes it by a delete to the end of the keys, which etcd's check of keys written twice lets through, gives a watch with `prev_kv` the DELETE's previous value as the transaction put it, where etcd gives the value before the transaction.
 
 ## The probe
 
@@ -144,9 +146,8 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `runScenario` in `test/robustness/scenario.go` gives etcd's watch collector a context that is never cancelled, and leaves it behind if it has not reached the traffic's last revision a minute after the traffic's end, since `watchUntilRevision` in `robustness/client/watch.go:61-100` of `go.etcd.io/etcd/tests/v3` v3.7.4 has no case for its context's end: cancelled, or with its clients closed, it opens a new watch at once, without end, 3.3 million recorded in 5 s.
   A scenario whose watch never catches up leaves that goroutine and its clients behind, and its report holds the traffic's clients only.
   Undo it once etcd's collector returns when its context ends: pass it `ctx` cancelled a minute after the traffic's end, wait for it, and delete the `// @todo` and this item.
-- The nightly draw leaves out `LoseTheWritersAnswers` and `RefuseTheWritersCalls` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names the failpoint (`filter.draws` in `test/robustness/robustness_test.go`), since on the private runner (2 vCPU, 7 GiB) PR #5's run timed out at 5 minutes validating one of them.
-  A Mac validated that history as linearizable in 55 s and 12 GB: it holds 9 failed CAS deletes with no return time, which etcd's `patchOperations` cannot place.
-  Undo it once etcd's validator gives a failed delete that persisted a return time, or once the runner holds such a validation: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the two `delete` calls and the 12 in `TestTheDrawReachesEveryScenario`, and this item.
+- The nightly draw leaves out `LoseTheWritersAnswers` with one process, unless `KITVA_ROBUSTNESS_FAILPOINT` names it (`filter.draws` in `test/robustness/robustness_test.go`), since etcd's validator cannot place a failed delete that persisted: on a Mac it held 9.85 GB, and was still growing, 45 s into a one-process history of 1,452 operations with 21 failed transactions, 9 of them deletes, and the public runner has 16 GB.
+  Undo it once etcd's validator, or the adapter from the journal's record, places a failed delete that persisted: delete the `// @todo` and the exclusion in `draws`, `TestNamingAFailpointDrawsItWithOneProcessToo`, and the `delete` call and the 13 in `TestTheDrawReachesEveryScenario`, and this item.
 
 ## The conformance run
 

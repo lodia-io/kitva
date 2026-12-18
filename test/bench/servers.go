@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -91,7 +92,7 @@ func prepare(bins binaries, dir, key string, k kind) (s *server, bin string, arg
 	if err != nil {
 		return nil, "", nil, err
 	}
-	addrs, err := freeAddrs(2)
+	addrs, err := ports.addrs(2)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -145,20 +146,29 @@ func (s *server) launch(bin string, args []string) error {
 	return nil
 }
 
-func freeAddrs(n int) ([]string, error) {
+// picker draws ports below the ephemeral ranges of Linux (from 32768) and macOS (from 49152), never one it drew before:
+// an ephemeral port may go to a connection, and one drawn before to a server that has not bound it yet, before the
+// server it is given to binds it.
+type picker struct{ drawn map[int]bool }
+
+var ports = picker{drawn: map[int]bool{}}
+
+func (p *picker) addrs(n int) ([]string, error) {
 	var addrs []string
-	var held []net.Listener
-	defer func() {
-		for _, l := range held {
-			l.Close()
+	for tries := 0; len(addrs) < n; tries++ {
+		if tries == 1000 {
+			return nil, fmt.Errorf("%d free ports below 32768 not found", n)
 		}
-	}()
-	for range n {
-		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		port := 20000 + rand.IntN(32768-20000)
+		if p.drawn[port] {
+			continue
+		}
+		p.drawn[port] = true
+		l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:"+strconv.Itoa(port))
 		if err != nil {
-			return nil, err
+			continue
 		}
-		held = append(held, l)
+		l.Close()
 		addrs = append(addrs, l.Addr().String())
 	}
 	return addrs, nil
