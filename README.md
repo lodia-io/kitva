@@ -123,6 +123,8 @@ A writer is stuck once its append has not landed for `-lock-ttl` past the append
 `-quota-bytes` is what the versions that live may weigh, each its key, its value and 256 bytes, and the leases 256 bytes each, before a create is refused with etcd's "database space exceeded"; an update that grows, and a grant, are refused a sixteenth past it, and nothing that does not grow the state is.
 It is a third of the limit, 2 GiB at most and where nothing limits it; one given above a third, 0 for none among them, is taken with a warning at the start.
 Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
+`kitva run` sets Go's memory limit to 90 % of the container's limit, or of the machine's memory where nothing limits it, through automemlimit, as Prometheus does, so a large state keeps the process near 90 % of its container, and a pod should ask for as much memory as its limit.
+A `GOMEMLIMIT` in the environment is left as it is, and so is an `AUTOMEMLIMIT`, which the library takes as the fraction in place of 0.9, or as `off`.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:
