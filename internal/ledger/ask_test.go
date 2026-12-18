@@ -286,7 +286,7 @@ func TestASilentHolderIsChallengedAtOnceAndAskedAgainOnceItHasAnswered(t *testin
 				time.Sleep(time.Minute)
 				all := writes.find(func(*kitvapb.Lock) bool { return true })
 				i := slices.IndexFunc(all, func(w lockWrite) bool { return w.at.After(from) })
-				if i < 0 || len(all) != i+2 || all[i].lock.Challenger != s.ID() || all[i].at.Sub(missed) != c.after {
+				if i < 0 || len(all) != i+2 || all[i].lock.Challenger != s.Sign().Holder || all[i].at.Sub(missed) != c.after {
 					t.Fatalf("the writes of the lock after a miss at %v are %v, want its challenge %v later and the answer", missed, all[max(i, 0):], c.after)
 				}
 				shown := time.Duration(0)
@@ -303,7 +303,7 @@ func TestASilentHolderIsChallengedAtOnceAndAskedAgainOnceItHasAnswered(t *testin
 				if next := questions[1].at.Sub(missed); next != shown+500*time.Millisecond {
 					t.Errorf("after a miss it asked again %v later, want 500ms after the read %v later that showed the answer to its challenge", next, shown)
 				}
-				if !a.Valid() || h.mem.LockOf("t/").Holder != a.ID() {
+				if !a.Valid() || h.mem.LockOf("t/").Holder != a.Sign().Holder {
 					t.Errorf("the lock is %v", h.mem.LockOf("t/"))
 				}
 			})
@@ -345,7 +345,7 @@ func TestALivingWriterWhoseSignFailsForAMinuteKeepsItsLockAtTwoWritesAChallenge(
 		if during != 5 {
 			t.Errorf("it asked %d times in that minute, want the question missed and one after each challenge answered in it", during)
 		}
-		if lock := h.mem.LockOf("t/"); lock.Holder != a.ID() || lock.Term != 1 {
+		if lock := h.mem.LockOf("t/"); lock.Holder != a.Sign().Holder || lock.Term != 1 {
 			t.Errorf("the lock is %v", lock)
 		}
 	})
@@ -401,7 +401,7 @@ func TestAStandbyWithNoPathToTheHolderAsksItOnceAChallengeAndTheNextHolderAnew(t
 		time.Sleep(10 * time.Second)
 		sw.forget()
 		time.Sleep(time.Minute)
-		if got := names(sw.sent("*", "*")); len(got) != 0 || h.mem.LockOf("t/").Holder != b.ID() {
+		if got := names(sw.sent("*", "*")); len(got) != 0 || h.mem.LockOf("t/").Holder != b.Sign().Holder {
 			t.Errorf("beside the next holder, which answers, it sent %v, and the lock is %v", got, h.mem.LockOf("t/"))
 		}
 	})
@@ -506,7 +506,7 @@ func TestAStandbyThatHeardOneHolderChallengesTheNextWhereThatHasNoAddress(t *tes
 		{"the answer to that challenge is lost", func(_ *harness, s *answeredStandby) { s.wire.on("replace", "t/lock", lose).open() }},
 		{"that challenge had landed and is refused", func(h *harness, s *answeredStandby) {
 			s.wire.on("replace", "t/lock", lose, meanwhile(func() {
-				h.rewriteLock(func(lock *kitvapb.Lock) { lock.Challenger = s.ID() })
+				h.rewriteLock(func(lock *kitvapb.Lock) { lock.Challenger = s.Sign().Holder })
 			}))
 		}},
 		{"another's lands before it", func(h *harness, s *answeredStandby) {
@@ -826,12 +826,12 @@ func TestEveryWriteOfTheLockSaysWhereItsHolderIsReached(t *testing.T) {
 			address string
 			is      func(*kitvapb.Lock) bool
 		}{
-			{"its first take and its answers", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.ID() && l.Challenger == "" && !l.Released }},
-			{"a challenge by another", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.ID() && l.Challenger == b.ID() }},
-			{"its floor", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.ID() && l.Floor == 1 }},
-			{"its release", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.ID() && l.Released }},
-			{"the take of the next", "b:9090", func(l *kitvapb.Lock) bool { return l.Holder == b.ID() }},
-			{"the take of one that was told no address", "", func(l *kitvapb.Lock) bool { return l.Holder == c.ID() }},
+			{"its first take and its answers", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.Sign().Holder && l.Challenger == "" && !l.Released }},
+			{"a challenge by another", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.Sign().Holder && l.Challenger == b.Sign().Holder }},
+			{"its floor", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.Sign().Holder && l.Floor == 1 }},
+			{"its release", "a:9090", func(l *kitvapb.Lock) bool { return l.Holder == a.Sign().Holder && l.Released }},
+			{"the take of the next", "b:9090", func(l *kitvapb.Lock) bool { return l.Holder == b.Sign().Holder }},
+			{"the take of one that was told no address", "", func(l *kitvapb.Lock) bool { return l.Holder == c.Sign().Holder }},
 		} {
 			found := writes.find(w.is)
 			if len(found) == 0 {

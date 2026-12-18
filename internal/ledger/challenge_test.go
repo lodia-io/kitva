@@ -75,7 +75,7 @@ func TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity(t *testi
 				taken := h.acquire(s, &recorded{})
 				time.Sleep(c.reads)
 				synctest.Wait()
-				if lock := h.mem.LockOf("t/"); lock.Challenger != s.ID() || lock.Holder != a.ID() {
+				if lock := h.mem.LockOf("t/"); lock.Challenger != s.Sign().Holder || lock.Holder != a.Sign().Holder {
 					t.Fatalf("once the standby read the lock it is %v, want it challenged", lock)
 				}
 				time.Sleep(c.reads)
@@ -90,7 +90,7 @@ func TestAStandbyTakesAHeldLockOnceItsChallengeStoodForTheWholeValidity(t *testi
 						t.Fatalf("the watch read the lock at %v, want every %v", reads, c.every)
 					}
 				}
-				if got := h.mem.LockOf("t/"); got.Holder != s.ID() || got.Term != 2 || got.Challenger != "" || got.Released {
+				if got := h.mem.LockOf("t/"); got.Holder != s.Sign().Holder || got.Term != 2 || got.Challenger != "" || got.Released {
 					t.Errorf("the lock taken is %v", got)
 				}
 			})
@@ -199,7 +199,7 @@ func TestAStandbyChallengesAtItsStartThenAfterOneTwoAndFourValiditiesAndThenEver
 				var got []time.Duration
 				for _, w := range challenges {
 					got = append(got, w.at.Sub(began))
-					if w.lock.Challenger != s.ID() {
+					if w.lock.Challenger != s.Sign().Holder {
 						t.Errorf("a challenge by %s", w.lock.Challenger)
 					}
 				}
@@ -296,7 +296,7 @@ func TestAStandbyChallengesAHolderOrATermNewToItAtOnce(t *testing.T) {
 				h.rewriteLock(c.change)
 				time.Sleep(s.Renew)
 				synctest.Wait()
-				if lock := h.mem.LockOf("t/"); lock.Challenger != s.ID() {
+				if lock := h.mem.LockOf("t/"); lock.Challenger != s.Sign().Holder {
 					t.Errorf("a period after the change the lock is %v, want it challenged", lock)
 				}
 				h.mem.Excuse("t/lock")
@@ -399,7 +399,7 @@ func TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBeforeTheTakeCounts(t *
 		time.Sleep(50 * time.Millisecond)
 		synctest.Wait()
 		h.must(<-taken)
-		if lock := h.mem.LockOf("t/"); lock.Challenger != "" || lock.Holder != b.ID() || lock.Seq != 1 || !b.Valid() {
+		if lock := h.mem.LockOf("t/"); lock.Challenger != "" || lock.Holder != b.Sign().Holder || lock.Seq != 1 || !b.Valid() {
 			t.Errorf("the lock is %v, and valid: %v", lock, b.Valid())
 		}
 		h.must(b.Begin(h.ctx, &recorded{}))
@@ -569,7 +569,7 @@ func TestAStallNeverHandsTheLockOver(t *testing.T) {
 								_ = h.acquire(s, &recorded{})
 							}
 							time.Sleep(time.Minute)
-							if lock := h.mem.LockOf("t/"); isLost(a) || !a.Valid() || lock.Holder != a.ID() || lock.Term != 1 {
+							if lock := h.mem.LockOf("t/"); isLost(a) || !a.Valid() || lock.Holder != a.Sign().Holder || lock.Term != 1 {
 								t.Errorf("after a stall %v into the run the lock is %v; its holder fenced: %v, valid: %v", from.Sub(time.Now().Add(-time.Minute)), lock, isLost(a), a.Valid())
 							}
 						})
@@ -831,7 +831,7 @@ func TestAStoreThatTakesThreeSecondsForAWriteLosesNobodysLock(t *testing.T) {
 		if got := len(writes.challenges()); got < 100 {
 			t.Errorf("an hour saw %d challenges", got)
 		}
-		if lock := h.mem.LockOf("t/"); isLost(a) || lock.Holder != a.ID() || lock.Term != 1 {
+		if lock := h.mem.LockOf("t/"); isLost(a) || lock.Holder != a.Sign().Holder || lock.Term != 1 {
 			t.Errorf("the lock is %v", lock)
 		}
 	})

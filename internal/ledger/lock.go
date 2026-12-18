@@ -48,6 +48,9 @@ func (l *Ledger) readLock(ctx context.Context, limit time.Duration) (lock *kitva
 		if broken := protojson.Unmarshal(data, lock); broken != nil {
 			return &kitvapb.Lock{}, tag, false, fmt.Errorf("%w: %w", errNoLock, broken)
 		}
+		l.mu.Lock()
+		l.floor = max(l.floor, lock.Floor)
+		l.mu.Unlock()
 	}
 	return lock, tag, cut, err
 }

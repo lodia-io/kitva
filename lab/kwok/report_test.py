@@ -65,18 +65,18 @@ class ReportTest(unittest.TestCase):
     def test_express_prices_the_window_and_the_checkpoints_apart(self):
         table = self.table(a="s3://bucket--euc1-az2--x-s3?prefix=p/")
         self.assertEqual(table["requests at rest, a month ($)"], ["32.12"])
-        self.assertEqual(table["checkpoints, a month ($)"], ["22.56"])
-        self.assertEqual(table["together, a month ($)"], ["54.68"])
+        self.assertEqual(table["checkpoints, a month ($)"], ["5.15"])
+        self.assertEqual(table["together, a month ($)"], ["37.27"])
 
     def test_standard_has_no_upload_charge(self):
         table = self.table(a="s3://bucket?prefix=p/")
         self.assertEqual(table["requests at rest, a month ($)"], ["142.70"])
-        self.assertEqual(table["checkpoints, a month ($)"], ["1.59"])
-        self.assertEqual(table["together, a month ($)"], ["144.30"])
+        self.assertEqual(table["checkpoints, a month ($)"], ["2.66"])
+        self.assertEqual(table["together, a month ($)"], ["145.36"])
 
     def test_express_prices_every_byte_of_a_checkpoint(self):
         steps = {"-": {"store": ""}, "100:3000": {"quiet_s": "100", "requests_append": "10000", "store_bytes": str(512 * 1024)}}
-        self.assertEqual(self.table(steps, a="s3://bucket--euc1-az2--x-s3")["checkpoints, a month ($)"], ["3.71"])
+        self.assertEqual(self.table(steps, a="s3://bucket--euc1-az2--x-s3")["checkpoints, a month ($)"], ["3.75"])
 
     def test_a_journal_with_no_price_gets_its_requests_only(self):
         for store in ("file:///j", "mem://", "dynamodb://t?bucket=b", "s3://bucket?endpoint=http://rustfs:9000"):
@@ -163,8 +163,8 @@ class ReportTest(unittest.TestCase):
                 ["get requests a second at rest", "-", "0.50"],
                 ["read requests a second at rest", "-", "0.20"],
                 ["requests at rest, a month ($)", "-", "142.70"],
-                ["checkpoints, a month ($)", "-", "1.59"],
-                ["together, a month ($)", "-", "144.30"],
+                ["checkpoints, a month ($)", "-", "2.66"],
+                ["together, a month ($)", "-", "145.36"],
                 ["the store stopped in (s)", "2.5", "-"],
                 ["the cluster whole again after the store served (s)", "-", "4.5"],
             ],
@@ -197,15 +197,21 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(table["ended with"], ["the store was not serving", "-"])
         self.assertEqual(table["nodes Ready after their creation (s)"], ["12.0", "-"])
         self.assertEqual(table["requests at rest, a month ($)"], ["-", "142.70"])
-        self.assertEqual(table["together, a month ($)"], ["-", "144.30"])
+        self.assertEqual(table["together, a month ($)"], ["-", "145.36"])
         self.assertEqual(table["append requests a second at rest"], ["-", "10.00"])
 
     def test_the_note_comes_with_a_price_and_names_what_a_checkpoint_sends(self):
         lines = render([run(self.dir.name, "a", "s3://bucket?prefix=p/")]).splitlines()
         self.assertEqual(lines[-2], "")
         self.assertTrue(lines[-1].startswith(f"Prices of eu-central-1 read on {report.PRICES_READ}, a month of 730 hours."))
-        self.assertIn("a checkpoint, one in 4,096 appends, is priced as its create, its upload and the 45 other requests of its collection.", lines[-1])
-        self.assertIn("Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes for each version and each lease.", lines[-1])
+        self.assertIn(
+            "a checkpoint, one in 4,096 appends and one more for each 4 KiB of its upload, 20,000 at most, is priced as the create of its header object and of a part for each 6 MiB of its upload, its upload, the 4 other requests of its collection and a trim for each 100 appends.",
+            lines[-1],
+        )
+        self.assertIn(
+            "Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes for each version and each lease, and as if nothing compressed it.",
+            lines[-1],
+        )
 
     def test_no_note_without_a_price(self):
         for store in ("etcd", "file:///j", "mem://", "dynamodb://t?bucket=b", "s3://bucket?endpoint=http://rustfs:9000"):

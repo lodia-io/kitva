@@ -1,6 +1,10 @@
 package journaltest
 
-import "fmt"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+)
 
 func entriesApart(e *env) {
 	a, b := e.a, e.b
@@ -18,26 +22,31 @@ func entriesApart(e *env) {
 	kept := e.dir + "kept/"
 	checkpoint := func(i uint64) string { return fmt.Sprintf("%scheckpoint/%020d", kept, i) }
 	pin := kept + "pins/p"
-	entries, objects := map[uint64][]byte{}, map[uint64][]byte{}
+	entries, objects, parts, partKeys := map[uint64][]byte{}, map[uint64][]byte{}, map[uint64][]byte{}, map[uint64]string{}
 	var want []string
 	for i := uint64(1); i <= 5; i++ {
-		entries[i], objects[i] = e.data("entry"), e.data("object")
+		entries[i], objects[i], parts[i] = e.data("entry"), e.data("object"), e.data("part")
+		sum := sha256.Sum256(parts[i])
+		partKeys[i] = checkpoint(i) + "." + hex.EncodeToString(sum[:])
 		e.appendAs("rule 11", b, kept, i, entries[i])
+		e.createAs("rule 11", a, partKeys[i], parts[i])
 		e.createAs("rule 11", a, checkpoint(i), objects[i])
-		want = append(want, checkpoint(i))
+		want = append(want, checkpoint(i), partKeys[i])
 	}
 	pinned := e.data("pin")
 	e.createAs("rule 11", a, pin, pinned)
 	for i := uint64(1); i <= 5; i++ {
 		e.holds(b, checkpoint(i), objects[i])
+		e.holds(b, partKeys[i], parts[i])
 		e.entryHolds(a, kept, i, entries[i])
 	}
 	e.sameKeys(b, kept+"checkpoint/", want, nil)
 	e.sameKeys(a, kept+"pins/", []string{pin}, nil)
-	e.remove(a, checkpoint(3))
+	e.remove(a, checkpoint(3), partKeys[3])
 	e.entryHolds(b, kept, 3, entries[3])
 	e.trim(b, kept, 4)
 	e.holds(a, checkpoint(4), objects[4])
+	e.holds(a, partKeys[4], parts[4])
 	e.entryHolds(a, kept, 5, entries[5])
 	e.holds(b, checkpoint(5), objects[5])
 

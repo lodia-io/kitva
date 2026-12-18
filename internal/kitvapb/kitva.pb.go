@@ -443,20 +443,25 @@ func (x *Compaction) GetRevision() int64 {
 	return 0
 }
 
-// CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
+// CheckpointHeader opens a checkpoint's header object. The leases follow it, each a length-delimited LeaseGrant in the
+// order of their ids, and then the keys, each a length-delimited mvccpb.KeyValue in order: in its parts, and after
+// the last of them in the header object.
 type CheckpointHeader struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Revision int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
-	LogIndex uint64                 `protobuf:"varint,2,opt,name=log_index,json=logIndex,proto3" json:"log_index,omitempty"`
-	Term     uint64                 `protobuf:"varint,3,opt,name=term,proto3" json:"term,omitempty"`
-	Leases   []*LeaseGrant          `protobuf:"bytes,4,rep,name=leases,proto3" json:"leases,omitempty"`
-	Keys     int64                  `protobuf:"varint,5,opt,name=keys,proto3" json:"keys,omitempty"`
-	// term_starts are the indexes of the terms' first segments at or below log_index, which a collection keeps.
-	TermStarts []uint64 `protobuf:"varint,6,rep,packed,name=term_starts,json=termStarts,proto3" json:"term_starts,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// format numbers how the checkpoint is written, 1 now.
+	Format   uint32 `protobuf:"varint,1,opt,name=format,proto3" json:"format,omitempty"`
+	Revision int64  `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
+	Term     uint64 `protobuf:"varint,3,opt,name=term,proto3" json:"term,omitempty"`
 	// compact_revision is the revision of the last compaction at or below revision.
-	CompactRevision int64 `protobuf:"varint,7,opt,name=compact_revision,json=compactRevision,proto3" json:"compact_revision,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	CompactRevision int64 `protobuf:"varint,4,opt,name=compact_revision,json=compactRevision,proto3" json:"compact_revision,omitempty"`
+	// term_starts are the indexes of the terms' first segments at or below the checkpoint's, which a collection keeps.
+	TermStarts []uint64 `protobuf:"varint,5,rep,packed,name=term_starts,json=termStarts,proto3" json:"term_starts,omitempty"`
+	LeaseCount int64    `protobuf:"varint,6,opt,name=lease_count,json=leaseCount,proto3" json:"lease_count,omitempty"`
+	Keys       int64    `protobuf:"varint,7,opt,name=keys,proto3" json:"keys,omitempty"`
+	// parts are the SHA-256 of each part in order, which names it beside the header object.
+	Parts         [][]byte `protobuf:"bytes,8,rep,name=parts,proto3" json:"parts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CheckpointHeader) Reset() {
@@ -489,16 +494,16 @@ func (*CheckpointHeader) Descriptor() ([]byte, []int) {
 	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{7}
 }
 
-func (x *CheckpointHeader) GetRevision() int64 {
+func (x *CheckpointHeader) GetFormat() uint32 {
 	if x != nil {
-		return x.Revision
+		return x.Format
 	}
 	return 0
 }
 
-func (x *CheckpointHeader) GetLogIndex() uint64 {
+func (x *CheckpointHeader) GetRevision() int64 {
 	if x != nil {
-		return x.LogIndex
+		return x.Revision
 	}
 	return 0
 }
@@ -510,16 +515,9 @@ func (x *CheckpointHeader) GetTerm() uint64 {
 	return 0
 }
 
-func (x *CheckpointHeader) GetLeases() []*LeaseGrant {
+func (x *CheckpointHeader) GetCompactRevision() int64 {
 	if x != nil {
-		return x.Leases
-	}
-	return nil
-}
-
-func (x *CheckpointHeader) GetKeys() int64 {
-	if x != nil {
-		return x.Keys
+		return x.CompactRevision
 	}
 	return 0
 }
@@ -531,11 +529,25 @@ func (x *CheckpointHeader) GetTermStarts() []uint64 {
 	return nil
 }
 
-func (x *CheckpointHeader) GetCompactRevision() int64 {
+func (x *CheckpointHeader) GetLeaseCount() int64 {
 	if x != nil {
-		return x.CompactRevision
+		return x.LeaseCount
 	}
 	return 0
+}
+
+func (x *CheckpointHeader) GetKeys() int64 {
+	if x != nil {
+		return x.Keys
+	}
+	return 0
+}
+
+func (x *CheckpointHeader) GetParts() [][]byte {
+	if x != nil {
+		return x.Parts
+	}
+	return nil
 }
 
 // Lock is the lock object. Every write of it by its holder counts seq up: an object store's tag is a digest of the
@@ -755,16 +767,18 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\tTermStart\"(\n" +
 	"\n" +
 	"Compaction\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\"\xed\x01\n" +
-	"\x10CheckpointHeader\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\x12\x1b\n" +
-	"\tlog_index\x18\x02 \x01(\x04R\blogIndex\x12\x12\n" +
-	"\x04term\x18\x03 \x01(\x04R\x04term\x12,\n" +
-	"\x06leases\x18\x04 \x03(\v2\x14.kitva.v1.LeaseGrantR\x06leases\x12\x12\n" +
-	"\x04keys\x18\x05 \x01(\x03R\x04keys\x12\x1f\n" +
-	"\vterm_starts\x18\x06 \x03(\x04R\n" +
-	"termStarts\x12)\n" +
-	"\x10compact_revision\x18\a \x01(\x03R\x0fcompactRevision\"\xff\x01\n" +
+	"\brevision\x18\x01 \x01(\x03R\brevision\"\xf1\x01\n" +
+	"\x10CheckpointHeader\x12\x16\n" +
+	"\x06format\x18\x01 \x01(\rR\x06format\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x03R\brevision\x12\x12\n" +
+	"\x04term\x18\x03 \x01(\x04R\x04term\x12)\n" +
+	"\x10compact_revision\x18\x04 \x01(\x03R\x0fcompactRevision\x12\x1f\n" +
+	"\vterm_starts\x18\x05 \x03(\x04R\n" +
+	"termStarts\x12\x1f\n" +
+	"\vlease_count\x18\x06 \x01(\x03R\n" +
+	"leaseCount\x12\x12\n" +
+	"\x04keys\x18\a \x01(\x03R\x04keys\x12\x14\n" +
+	"\x05parts\x18\b \x03(\fR\x05parts\"\xff\x01\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -820,12 +834,11 @@ var file_kitva_v1_kitva_proto_depIdxs = []int32{
 	5,  // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
 	6,  // 5: kitva.v1.Record.compaction:type_name -> kitva.v1.Compaction
 	10, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
-	3,  // 7: kitva.v1.CheckpointHeader.leases:type_name -> kitva.v1.LeaseGrant
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	7,  // [7:7] is the sub-list for method output_type
+	7,  // [7:7] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_kitva_v1_kitva_proto_init() }

@@ -3,6 +3,7 @@
 package pod
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,8 +59,8 @@ func binaries(t *testing.T) string {
 }
 
 type pod struct {
-	name   string
-	client *clientv3.Client
+	name, admin string
+	client      *clientv3.Client
 }
 
 func start(t *testing.T, bin, memory string) *pod {
@@ -79,9 +81,9 @@ func start(t *testing.T, bin, memory string) *pod {
 	docker(t, append(append([]string{"run", "-d", "--name", kitva, "--network", "container:" + journal, "--cpus", "2", "--memory", memory, "--memory-swap", memory}, mounts...),
 		image, "/m/inside", "kitva", "/m/kitva", "run", "-journal", "unix:///s/j.sock?prefix=t/", "-listen", "0.0.0.0:2379", "-admin", "0.0.0.0:9090")...)
 	port := func(p string) string { return strings.Fields(docker(t, "port", journal, p))[0] }
-	ready := "http://" + port("9090") + "/readyz"
+	p.admin = "http://" + port("9090")
 	for began := time.Now(); ; time.Sleep(100 * time.Millisecond) {
-		if r, err := http.Get(ready); err == nil {
+		if r, err := http.Get(p.admin + "/readyz"); err == nil {
 			_, _ = io.Copy(io.Discard, r.Body)
 			r.Body.Close()
 			if r.StatusCode == http.StatusOK {
@@ -99,6 +101,41 @@ func start(t *testing.T, bin, memory string) *pod {
 	t.Cleanup(func() { c.Close() })
 	p.client = c
 	return p
+}
+
+func (p *pod) metric(name string) int64 {
+	r, err := http.Get(p.admin + "/metrics")
+	if err != nil {
+		return 0
+	}
+	defer r.Body.Close()
+	for sc := bufio.NewScanner(r.Body); sc.Scan(); {
+		if value, ok := strings.CutPrefix(sc.Text(), name+" "); ok {
+			f, _ := strconv.ParseFloat(value, 64)
+			return int64(f)
+		}
+	}
+	return 0
+}
+
+func (p *pod) sample(t *testing.T, name string) (peak func() int64) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	var most int64
+	var sampling sync.WaitGroup
+	sampling.Go(func() {
+		for ctx.Err() == nil {
+			most = max(most, p.metric(name))
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	peak = func() int64 {
+		cancel()
+		sampling.Wait()
+		return most
+	}
+	t.Cleanup(func() { peak() })
+	return peak
 }
 
 func (p *pod) end(t *testing.T, began time.Time) {
@@ -176,6 +213,7 @@ func TestPod(t *testing.T) {
 	t.Run("a history of rewrites in 512 MiB", func(t *testing.T) {
 		began := time.Now()
 		p := start(t, bin, "512m")
+		history := p.sample(t, "kitva_history_bytes")
 		objects := (100 << 20) / 5900
 		for _, l := range []load{
 			{workers: 16, size: 5900, n: objects, key: configmap},
@@ -185,6 +223,14 @@ func TestPod(t *testing.T) {
 			if landed, refused := l.run(t, p.client); landed != int64(l.n) || refused != 0 {
 				t.Fatalf("%d of %d puts of %d B landed and %d were refused for space", landed, l.n, l.size, refused)
 			}
+		}
+		peak := history()
+		t.Logf("the peak of the history: %d MiB", peak>>20)
+		if peak == 0 {
+			t.Error("no history was read from /metrics")
+		}
+		if peak >= 128<<20 {
+			t.Errorf("the history weighed up to %d MiB, want less than 128, twice its least size of an eighth of 512 MiB", peak>>20)
 		}
 		p.end(t, began)
 	})

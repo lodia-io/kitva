@@ -45,17 +45,22 @@ message Compaction {
   int64 revision = 1;
 }
 
-// CheckpointHeader opens a checkpoint object; the keys follow, each a length-delimited mvccpb.KeyValue.
+// CheckpointHeader opens a checkpoint's header object. The leases follow it, each a length-delimited LeaseGrant in the
+// order of their ids, and then the keys, each a length-delimited mvccpb.KeyValue in order: in its parts, and after
+// the last of them in the header object.
 message CheckpointHeader {
-  int64 revision = 1;
-  uint64 log_index = 2;
+  // format numbers how the checkpoint is written, 1 now.
+  uint32 format = 1;
+  int64 revision = 2;
   uint64 term = 3;
-  repeated LeaseGrant leases = 4;
-  int64 keys = 5;
-  // term_starts are the indexes of the terms' first segments at or below log_index, which a collection keeps.
-  repeated uint64 term_starts = 6;
   // compact_revision is the revision of the last compaction at or below revision.
-  int64 compact_revision = 7;
+  int64 compact_revision = 4;
+  // term_starts are the indexes of the terms' first segments at or below the checkpoint's, which a collection keeps.
+  repeated uint64 term_starts = 5;
+  int64 lease_count = 6;
+  int64 keys = 7;
+  // parts are the SHA-256 of each part in order, which names it beside the header object.
+  repeated bytes parts = 8;
 }
 
 // Lock is the lock object. Every write of it by its holder counts seq up: an object store's tag is a digest of the

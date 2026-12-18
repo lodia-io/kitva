@@ -3,12 +3,12 @@ Fails: ./internal/ledger TestATermStartAtTheCheckpointsIndexIsKept
 Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/checkpoint.go
 +++ b/internal/ledger/checkpoint.go
-@@ -31,7 +31,7 @@
- 	var starts []uint64
+@@ -104,7 +104,7 @@
  	l.mu.Lock()
+ 	tried, failed := l.tried, l.failed
  	for n := range l.starts {
 -		if n <= at {
 +		if n < at {
- 			starts = append(starts, n)
+ 			header.TermStarts = append(header.TermStarts, n)
  		}
  	}

@@ -34,7 +34,7 @@ func saysNo(t *testing.T, n *Node, when string) {
 
 func saysYes(t *testing.T, n *Node, when string) {
 	t.Helper()
-	if sign, code := alive(t, n); code != http.StatusOK || sign != (ledger.Sign{Holder: n.Ledger.ID(), Term: n.Ledger.Term(), End: n.Ledger.Loaded()}) {
+	if sign, code := alive(t, n); code != http.StatusOK || sign != (ledger.Sign{Holder: n.Ledger.Sign().Holder, Term: n.Ledger.Term(), End: n.Ledger.Loaded()}) {
 		t.Errorf("%s /alive answered %d %v", when, code, sign)
 	}
 }
@@ -94,7 +94,7 @@ func TestAliveSaysNoUntilTheNodeThatTookTheLockHasBegun(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		go func() { a.done <- a.Serve(ctx, &quietListener{closed: make(chan struct{})}) }()
 		synctest.Wait()
-		if lock, _ := lockOf(t, store); lock.Holder != a.Ledger.ID() || !a.Ledger.Valid() {
+		if lock, _ := lockOf(t, store); lock.Holder != a.Ledger.Sign().Holder || !a.Ledger.Valid() {
 			t.Errorf("before its term's first segment landed the lock is %v", lock)
 		}
 		saysNo(t, a.Node, "before its term's first segment landed")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strconv"
@@ -105,7 +106,7 @@ func TestASecondNodeBesideALivingOneNeverWritesTheLog(t *testing.T) {
 	if b.Serving() {
 		t.Fatal("the second node serves beside the first")
 	}
-	if got := writers(t, mem, "t/", a.Ledger.Loaded()); len(got) != 1 || got[a.Ledger.ID()] == 0 {
+	if got := writers(t, mem, "t/", a.Ledger.Loaded()); len(got) != 1 || got[a.Ledger.Sign().Holder] == 0 {
 		t.Fatalf("the log's writers: %v", got)
 	}
 
@@ -222,7 +223,7 @@ func TestAWriteInFlightAtATakeoverIsNotAcknowledged(t *testing.T) {
 	if err := <-late; err == nil {
 		t.Fatal("the first node acknowledged a write the second node had already answered without")
 	}
-	if got := writers(t, mem, "t/", b.Ledger.Loaded()); got[a.Ledger.ID()] != 2 {
+	if got := writers(t, mem, "t/", b.Ledger.Loaded()); got[a.Ledger.Sign().Holder] != 2 {
 		t.Fatalf("the first node's segments: %v", got)
 	}
 }
@@ -362,7 +363,7 @@ var busyAtTheStop = []busy{
 		answered := make(chan error, 1)
 		go func() { answered <- n.Checkpoint(ctx) }()
 		return func() { t.Logf("the checkpoint answered %v", <-answered) }
-	}, "checkpoint failed"},
+	}, "an object of a checkpoint cannot be written"},
 }
 
 func (c busy) stop(t *testing.T, cut func(context.Context) error) (aboveInfo []string) {
@@ -736,7 +737,7 @@ func TestANodeThatEndsBeforeItServesLeavesNoLockHeld(t *testing.T) {
 				t.Fatal(err)
 			}
 			lock := &kitvapb.Lock{}
-			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.ID() {
+			if err := protojson.Unmarshal(data, lock); err != nil || !lock.Released || lock.Holder != n.Ledger.Sign().Holder {
 				t.Errorf("the node left the lock %v, %v", lock, err)
 			}
 		})
@@ -784,6 +785,64 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 	}
 	if n, at := counter(t, b.client); n != 100 || at != rev {
 		t.Fatalf("the counter is %d at %d", n, at)
+	}
+}
+
+func TestACheckpointWaitsForOneSegmentMoreForEach4KiBTheLastOneStored(t *testing.T) {
+	a := startNode(t, testBucket(t), "t/", func(c *Config) { c.CheckpointSegments = 10 })
+	a.waitServing(t)
+	src := rand.NewChaCha8([32]byte{})
+	for i := range 4 {
+		value := make([]byte, 64<<10)
+		_, _ = src.Read(value)
+		if _, err := a.client.Put(short(t), fmt.Sprint("/k/", i), string(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpointNow(t, a)
+	_, _, stored, _ := a.Ledger.SinceCheckpoint()
+	due := 10 + stored/storedPerSegment
+	written := a.Checkpoints.Load()
+	for i := 0; a.Checkpoints.Load() == written; i++ {
+		if n, _, _, _ := a.Ledger.SinceCheckpoint(); n == due-1 {
+			time.Sleep(time.Second)
+			break
+		}
+		if _, err := a.client.Put(short(t), "/small", strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.Checkpoints.Load() != written {
+		t.Fatalf("a checkpoint was written before %d segments followed one that stored %d bytes", due, stored)
+	}
+	if _, err := a.client.Put(short(t), "/small", "last"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a checkpoint after its segments", func() bool { return a.Checkpoints.Load() > written })
+}
+
+func TestACheckpointIsDueAfterSegmentsForWhatTheLastStoredOrBytesForWhatItHeld(t *testing.T) {
+	for _, c := range []struct {
+		every, segments, size, stored, raw int
+		due                                bool
+	}{
+		{4096, 4095, 0, 0, 0, false},
+		{4096, 4096, 0, 0, 0, true},
+		{4096, 4096, 0, 4 << 10, 0, false},
+		{4096, 4097, 0, 4 << 10, 0, true},
+		{4096, 19_999, 0, 1 << 40, 0, false},
+		{4096, 20_000, 0, 1 << 40, 0, true},
+		{30_000, 29_999, 0, 1 << 40, 0, false},
+		{30_000, 30_000, 0, 1 << 40, 0, true},
+		{4096, 0, 64<<20 - 1, 0, 0, false},
+		{4096, 0, 64 << 20, 0, 0, true},
+		{4096, 0, 100 << 20, 0, 100<<20 + 1, false},
+		{4096, 0, 100<<20 + 1, 0, 100<<20 + 1, true},
+	} {
+		s := &Server{Config: Config{CheckpointSegments: c.every}}
+		if got := s.due(c.segments, c.size, c.stored, c.raw); got != c.due {
+			t.Errorf("every %d, %d segments and %d bytes after one that stored %d and held %d: due %v, want %v", c.every, c.segments, c.size, c.stored, c.raw, got, c.due)
+		}
 	}
 }
 
@@ -919,7 +978,12 @@ func TestAForcedCheckpointThatIsNotWrittenFails(t *testing.T) {
 	if err == nil {
 		t.Errorf("the forced checkpoint answered nil though it was not written")
 	}
-	want := []string{`level=WARN msg="checkpoint failed" err="the checkpoint's create is cut"`}
+	k := fmt.Sprintf("t/checkpoint/%020d", 4)
+	var want []string
+	for send := 1; send <= 4; send++ {
+		want = append(want, fmt.Sprintf(`level=WARN msg="an object of a checkpoint cannot be written" key=%s send=%d err="the checkpoint's create is cut"`, k, send))
+	}
+	want = append(want, fmt.Sprintf(`level=WARN msg="checkpoint failed" err="ledger: %s: the checkpoint's create is cut"`, k))
 	if got := logged.aboveInfo(); !slices.Equal(got, want) {
 		t.Errorf("the forced checkpoint whose create failed logged %q above INFO, want %q", got, want)
 	}
@@ -1056,8 +1120,16 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	}
 
 	checkpoint(y)
+	if pins, _ := mem.List(t.Context(), "t/pins/"); len(pins) != 1 {
+		t.Fatalf("the branch has one checkpoint of its own and the source holds the pins %v", pins)
+	}
+	_, at := counter(t, y.client)
+	if _, err := bump(t.Context(), y.client, at, 1001); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint(y)
 	if pins, _ := mem.List(t.Context(), "t/pins/"); len(pins) != 0 {
-		t.Fatalf("the branch has a checkpoint of its own and the source holds %v", pins)
+		t.Fatalf("the branch has two checkpoints of its own and the source holds %v", pins)
 	}
 	write(61, 64)
 	checkpoint(a)
@@ -1067,7 +1139,7 @@ func TestABranchSharesNothingItWrites(t *testing.T) {
 	y.stopInOrder(t)
 	z := startNode(t, mem, "x/", nil)
 	z.waitServing(t)
-	if n, _ := counter(t, z.client); n != 1000 {
+	if n, _ := counter(t, z.client); n != 1001 {
 		t.Fatalf("the branch after a restart from its own checkpoint: %d", n)
 	}
 }

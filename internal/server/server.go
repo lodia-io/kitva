@@ -42,6 +42,10 @@ const (
 	maxTxnOps         = 128
 	maxRequestBytes   = 1536 << 10
 	grpcOverheadBytes = 512 << 10
+
+	storedPerSegment = 4 << 10
+	mostSegments     = 20_000
+	checkpointBytes  = 64 << 20
 )
 
 var (
@@ -66,9 +70,8 @@ type Config struct {
 	QuotaBytes int64
 	// Memory is the limit on the memory of the process's container, 0 when nothing limits it.
 	Memory int64
-	// A checkpoint is written once the log after the last one has this many segments, or this many bytes and no
-	// fewer than the state has.
-	CheckpointSegments, CheckpointBytes int
+	// CheckpointSegments is the fewest segments after which a checkpoint is written.
+	CheckpointSegments int
 	// TLS, when not nil, is how the etcd API is served; nil serves it in plain text.
 	TLS *tls.Config
 	// GRPCMetrics, when not nil, counts every call the node serves.
@@ -139,11 +142,11 @@ func (s *Server) Register(g *grpc.Server) {
 }
 
 // Restore implements ledger.State.
-func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue) {
+func (s *Server) Restore(header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.kv = mvcc.New()
-	for _, l := range header.Leases {
+	for _, l := range leases {
 		_ = s.kv.GrantLease(l.Id, l.Ttl)
 	}
 	for _, kv := range kvs {
@@ -151,7 +154,6 @@ func (s *Server) Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValu
 	}
 	s.kv.Restored(header.Revision, header.CompactRevision)
 	s.visible, s.history = header.Revision, nil
-	s.weighed()
 }
 
 // Replay implements ledger.State.
@@ -172,7 +174,6 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 		}
 	}
 	s.visible = s.kv.Rev()
-	s.weighed()
 }
 
 // compact applies a durable compaction to the state and to the watch history; one at or below the compacted
@@ -283,7 +284,6 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	s.checkpoint(ctx, nil)
 	for {
 		var batch []*proposal
 		select {
@@ -368,7 +368,6 @@ func (s *Server) commit(ctx context.Context, batch []*proposal) ([]*proposal, er
 		}
 		s.mu.Lock()
 		s.visible = last
-		s.weighed()
 		for _, p := range segment {
 			if len(p.events) > 0 {
 				e := entry{p.rev, p.events}
@@ -543,6 +542,14 @@ func (s *Server) Checkpoint(ctx context.Context) error {
 	}
 }
 
+// due says whether the log since the last checkpoint has grown as much as a checkpoint costs, which is as much as the
+// state is large: a segment more for each storedPerSegment bytes the last one stored, mostSegments at most, or as many
+// bytes as it held before compression.
+func (s *Server) due(segments, size, stored, raw int) bool {
+	every := s.CheckpointSegments
+	return segments >= max(every, min(mostSegments, every+stored/storedPerSegment)) || size >= max(checkpointBytes, raw)
+}
+
 // checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given, and then asks
 // for a collection, which only done waits for. The committer calls it between two batches, where the state and the
 // log's end agree; the upload runs beside it.
@@ -550,15 +557,8 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	if s.Ledger == nil {
 		return
 	}
-	n, b := s.Ledger.SinceCheckpoint()
-	if done == nil && n < s.CheckpointSegments {
-		// A checkpoint costs as much as the state is large: the log must have grown as much to be worth one.
-		s.mu.RLock()
-		live := s.kv.LiveBytes()
-		s.mu.RUnlock()
-		if int64(b) < max(int64(s.CheckpointBytes), live) {
-			return
-		}
+	if done == nil && !s.due(s.Ledger.SinceCheckpoint()) {
+		return
 	}
 	if !s.checkpointing.CompareAndSwap(false, true) {
 		if done != nil {
@@ -568,14 +568,15 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	}
 	s.mu.RLock()
 	header := &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}
+	var leases []*kitvapb.LeaseGrant
 	for _, l := range s.kv.Leases() {
-		header.Leases = append(header.Leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
+		leases = append(leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
 	}
 	kvs := s.kv.Snapshot(s.visible)
 	s.mu.RUnlock()
-	at := s.Ledger.Loaded()
+	at := s.Ledger.Cut()
 	go func() {
-		err := s.Ledger.Checkpoint(ctx, at, header, kvs, n, b)
+		err := s.Ledger.Checkpoint(ctx, at, header, leases, kvs)
 		switch {
 		case err == nil:
 			s.Checkpoints.Add(1)

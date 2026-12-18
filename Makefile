@@ -10,7 +10,7 @@ passed = grep -q '^--- PASS: $(1) ' work/$(2).log || { echo 'make: $(1) did not 
 
 build = CGO_ENABLED=0 GOOS=linux GOARCH=$(1) go build -trimpath -ldflags='-s -w' -o bin/kitva-linux-$(1) ./cmd/kitva
 
-.PHONY: generate test image binaries storage storage-bump robustness simulation log-simulation mutants bench pod conformance conformance-check conformance-cleanup
+.PHONY: generate test image binaries storage storage-bump robustness simulation log-simulation mutants bench pod size conformance conformance-check conformance-cleanup
 
 generate:
 	buf generate --path proto/kitva
@@ -82,6 +82,14 @@ pod:
 	mkdir -p work
 	set -o pipefail; cd test/pod && KUBECONFIG=/nonexistent KITVA_POD_KITVA=$(CURDIR)/bin/kitva-linux-$(ARCH) KITVA_POD_ARCH=$(ARCH) go test -tags pod -count=1 -run '^TestPod$$' -timeout $(KITVA_POD_TIMEOUT) -v 2>&1 | tee -i $(CURDIR)/work/pod.log
 	$(call passed,TestPod,pod)
+
+KITVA_SIZE_TIMEOUT ?= 30m
+
+size:
+	$(call build,$(ARCH))
+	mkdir -p work
+	set -o pipefail; cd test/size && KUBECONFIG=/nonexistent KITVA_SIZE_KITVA=$(CURDIR)/bin/kitva-linux-$(ARCH) KITVA_SIZE_ARCH=$(ARCH) go test -tags size -count=1 -run '^TestSize$$' -timeout $(KITVA_SIZE_TIMEOUT) -v 2>&1 | tee -i $(CURDIR)/work/size.log
+	$(call passed,TestSize,size)
 
 conformance:
 	mkdir -p $(CONFORMANCE_OUT)

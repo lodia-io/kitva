@@ -391,7 +391,8 @@ func (strandAStandby) Inject(ctx context.Context, lg *zap.Logger, c *Cluster) er
 	}
 	events := c.Store.Events()[mark:]
 	restored := slices.IndexFunc(events, func(e Event) bool {
-		return e.Done && e.Call.Proc == stranded.Index && e.Call.Op == "get" && e.Err == "" && strings.HasPrefix(e.Call.Keys[0], Prefix+"checkpoint/")
+		_, header := checkpointHeader(e)
+		return e.Done && e.Call.Proc == stranded.Index && header && e.Err == ""
 	})
 	began := slices.IndexFunc(events, func(e Event) bool {
 		return e.Call.Proc == stranded.Index && e.Call.Op == "append" && e.Call.Log == Prefix
@@ -424,13 +425,27 @@ func (c *Cluster) passStart(proc int) uint64 {
 		switch {
 		case e.Call.Op == "read" && e.Call.Log == Prefix:
 			pass = max(pass, e.Call.Indexes[0])
-		case e.Call.Op == "get" && strings.HasPrefix(e.Call.Keys[0], Prefix+"checkpoint/"):
-			if n, err := strconv.ParseUint(e.Call.Keys[0][strings.LastIndexByte(e.Call.Keys[0], '/')+1:], 10, 64); err == nil {
+		default:
+			if n, ok := checkpointHeader(e); ok {
 				pass = max(pass, n)
 			}
 		}
 	}
 	return pass
+}
+
+// checkpointHeader returns the index of the checkpoint whose header object e reads, and false for any other call: a
+// read of a part, whose name's last segment holds a dot, among them.
+func checkpointHeader(e Event) (uint64, bool) {
+	if e.Call.Op != "get" {
+		return 0, false
+	}
+	name, ok := strings.CutPrefix(e.Call.Keys[0], Prefix+"checkpoint/")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(name, 10, 64)
+	return n, err == nil
 }
 
 type loseTheNewWritersStart struct{}

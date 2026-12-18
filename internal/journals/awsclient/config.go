@@ -15,12 +15,17 @@ import (
 // deadline of theirs, so one request that is never answered would stop every later call for good.
 const credentialsTimeout = 5 * time.Second
 
+// idleConns is what a start reads at once: with the SDK's 10, a window would close the rest of its connections and open
+// them again for the next.
+const idleConns = 64
+
 // Load reads the config as the AWS SDK does, with a client that speaks HTTP/1.1 alone, since the tries after one that
-// ran out of time would stay on its connection over HTTP/2.
+// ran out of time would stay on its connection over HTTP/2, and keeps idleConns idle connections to a host.
 func Load(ctx context.Context, region string) (aws.Config, error) {
 	client := awshttp.NewBuildableClient().WithTimeout(credentialsTimeout).WithTransportOptions(func(tr *http.Transport) {
 		tr.Protocols = new(http.Protocols)
 		tr.Protocols.SetHTTP1(true)
+		tr.MaxIdleConnsPerHost = idleConns
 		// The options get a clone, and cloning a transport that may speak HTTP/2 has put h2 in its TLS offer.
 		tr.TLSClientConfig.NextProtos = nil
 	})

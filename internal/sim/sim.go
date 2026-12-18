@@ -10,9 +10,12 @@
 // still has; the call is held in flight with its caller waiting, to land later; the call is dropped, so it never takes
 // effect and its caller waits until its own context ends; the store stalls, so that for a time every call pending or
 // arriving stays in flight, and then each lands in the order above; its process is killed or paused; a held call lands;
-// a paused process resumes. A question from one process to another is a step too, whose one departure is that it fails.
-// When nothing is pending, time moves to the next timer. Once the scenario heals, a stall ends, every held call lands,
-// every paused process resumes, and the steps after it make no departure.
+// a paused process resumes. An object of a checkpoint has three more: its create lands with a byte changed for good, once
+// in a run, a read of it is answered with a byte changed once, or the store answers that read and every read of an object
+// of a checkpoint sent after it with an error until the heal. A question from one process to another is a step too, whose
+// one departure is that it fails. When nothing is pending, time moves to the next timer. Once the scenario heals, a
+// stall and an outage end, every held call lands, every paused process resumes, and the steps after it make no
+// departure.
 package sim
 
 import (
@@ -62,6 +65,8 @@ type Run struct {
 	caught   []*call
 	stalled  time.Time
 	stalls   int
+	outage   bool
+	rotted   []string
 	paused   []*Process
 	steps    int
 	stepped  time.Time
@@ -84,6 +89,13 @@ func (r *Run) Dropped() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.dropped
+}
+
+// Rotted names the objects whose create the run made land with a byte changed, in the order of their steps.
+func (r *Run) Rotted() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.rotted)
 }
 
 // Errorf fails the run; the scenario goes on.
@@ -109,8 +121,8 @@ func (r *Run) Observe(f func()) {
 	r.observe = f
 }
 
-// Heal ends a stall, lands every held call and resumes every paused process at the scheduler's next turn; no step after
-// it makes a departure.
+// Heal ends an outage at once, and a stall, lands every held call and resumes every paused process at the scheduler's
+// next turn; no step after it makes a departure.
 func (r *Run) Heal() {
 	r.mu.Lock()
 	r.healing = true
@@ -169,10 +181,14 @@ type call struct {
 	op    string
 	key   string
 	write bool
-	seq   int
-	name  string
-	ctx   context.Context
-	do    func(context.Context) returned
+	// object says the call is a get or a create of an object of a checkpoint, and rot is such a create with a byte of
+	// its data changed.
+	object bool
+	rot    func(context.Context) returned
+	seq    int
+	name   string
+	ctx    context.Context
+	do     func(context.Context) returned
 	// to is the slot whose process a question goes to, empty for a call of the journal.
 	to    string
 	reply chan returned
@@ -216,6 +232,9 @@ func (p *Process) wait(ctx context.Context, c *call) returned {
 	switch {
 	case p.paused:
 		p.queue = append(p.queue, c)
+	case c.object && c.op == "get" && r.outage && !r.healing:
+		r.mu.Unlock()
+		return returned{err: ErrFailed}
 	case c.to == "" && time.Now().Before(r.stalled):
 		r.caught = append(r.caught, c)
 	default:
@@ -389,7 +408,8 @@ func (r *Run) land(c *call) string {
 
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
 // fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
-// answered with an error is a read that failed, so only a write offers lose and strand. Only the first step after time moved
+// answered with an error is a read that failed, so only a write offers lose and strand. A rot is offered while nothing
+// has rotted, since two checkpoints are kept for one damage. Only the first step after time moved
 // offers a stall, to keep the search small: one that begins between two steps of an instant is not searched. A question
 // to another process offers its failure alone and goes before no other call, for the same reason.
 func (r *Run) choices(first *call, moved bool) []choice {
@@ -407,6 +427,12 @@ func (r *Run) choices(first *call, moved bool) []choice {
 	out = append(out, choice{kind: fail})
 	if first.write {
 		out = append(out, choice{kind: lose}, choice{kind: strand})
+	}
+	if first.rot != nil && len(r.rotted) == 0 {
+		out = append(out, choice{kind: rot})
+	}
+	if first.object && first.op == "get" {
+		out = append(out, choice{kind: garble}, choice{kind: outage})
 	}
 	out = append(out, choice{kind: hold}, choice{kind: drop})
 	if moved && r.stall > 0 {
@@ -469,7 +495,7 @@ func (r *Run) step() bool {
 		}
 	}
 	switch s.Did.kind {
-	case answer, instead, fail, lose:
+	case answer, instead, fail, lose, rot, garble, outage:
 		c := first
 		if s.Did.kind == instead {
 			c = r.pending[slices.IndexFunc(r.pending, func(x *call) bool { return x.name == s.Did.target })]
@@ -477,9 +503,13 @@ func (r *Run) step() bool {
 		r.pending = slices.DeleteFunc(r.pending, func(x *call) bool { return x == c })
 		to := r.latest[c.to]
 		silent, dead := to != nil && to.paused, to != nil && to.killed
+		if s.Did.kind == rot {
+			r.rotted = append(r.rotted, c.key)
+		}
+		r.outage = r.outage || s.Did.kind == outage
 		r.mu.Unlock()
 		switch {
-		case s.Did.kind == fail:
+		case s.Did.kind == fail, s.Did.kind == outage:
 			c.reply <- returned{err: ErrFailed}
 		case silent:
 			s.Result = "no answer"
@@ -489,6 +519,15 @@ func (r *Run) step() bool {
 		case s.Did.kind == lose:
 			s.Result = outcome(c.do(c.ctx).err)
 			c.reply <- returned{err: ErrLost}
+		case s.Did.kind == rot:
+			a := c.rot(c.ctx)
+			s.Result = outcome(a.err)
+			c.reply <- a
+		case s.Did.kind == garble:
+			a := c.do(c.ctx)
+			a.data = damaged(a.data)
+			s.Result = outcome(a.err)
+			c.reply <- a
 		default:
 			a := c.do(c.ctx)
 			s.Result = outcome(a.err)

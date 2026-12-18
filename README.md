@@ -4,7 +4,7 @@ Kitva is an etcd v3 API server for Kubernetes whose state lives in a journal.
 A `kube-apiserver` talks to it as it talks to etcd; Kitva keeps the state in memory and writes every change to a journal, and nowhere else: a bucket (S3, S3 Express One Zone), a DynamoDB table, a directory on this machine, or a provider of its own that serves a Unix socket.
 
 **It is a draft and not for production.**
-It has no followers, and a checkpoint is built in memory before it is sent.
+It has no followers.
 
 ## What it gives
 
@@ -37,6 +37,7 @@ make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
 make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about a quarter of an hour on a Mac
 make pod         # Kitva in a container with a memory limit, filled and rewritten, never killed; about two minutes, with Docker
+make size        # Kitva at 1 GiB, rewritten, checkpointed and started again in a container of 3.5 GiB, never killed; about a minute, with Docker
 ```
 
 The tests run on a journal in memory.
@@ -46,9 +47,9 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 117,974 of them, in 85 to 93 s at four cores of a Mac and 148 s at two: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 152,391 of them, in 231 to 236 s at two cores of a Mac, which CI runs as two parts side by side: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, damages an object of a checkpoint as it is written or as it is read, fails every read of one until the heal, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_TIMEOUT=2h` runs 26.9 million schedules, about 1.5 KB of memory each, which Go's runtime never frees: 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)).
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: three give 39.7 million schedules, about 1.5 KB of memory each, which Go's runtime never frees, and 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)), so three run in parts with `KITVA_SIM_PART`, as the nightly does, a part by a command such as `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_PART=1/32 KITVA_SIM_TIMEOUT=100m`.
 `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 `make log-simulation` runs the directory journal's log alone, three processes on a disk in memory that are stopped and killed and lose their power, in 2,000 histories drawn from a random start that it prints, in about two seconds ([proving it](docs/decisions/proving-it.md)).
@@ -67,14 +68,14 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
 `make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about 100 seconds at 16 cores of a Mac.
-`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make size`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
-CI runs the two simulations, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
+CI runs the two simulations, the first in two parts side by side, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
 The robustness, conformance, mutants and bench workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in twenty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
+The workflow `nightly-simulation.yml` runs three departures in thirty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
@@ -105,7 +106,7 @@ The directory of a `file://` journal must exist, its filesystem must be local an
 Run Kitva there as the user that owns the directory; root may run a `kitva fork` there too, which gives each file of a log it begins to that user, and a process of any other user cannot begin one, so its server does not start.
 A user namespace that does not map that user shows the overflow user, `nobody`, in its place: where it maps `nobody`, as Docker's `userns-remap` does, root there gives its files to `nobody` and a process of `nobody` passes for the owner, either of which shuts the owner's server out; where it maps neither, root there is refused too.
 After a change of user, give the directory to the new one with `chown -R <user> <directory>`.
-There the lock, each checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
+There the lock, each object of a checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 
 `kitva run` serves `/metrics`, `/livez` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
@@ -122,6 +123,8 @@ A writer is stuck once its append has not landed for `-lock-ttl` past the append
 `-quota-bytes` is what the versions that live may weigh, each its key, its value and 256 bytes, and the leases 256 bytes each, before a create is refused with etcd's "database space exceeded"; an update that grows, and a grant, are refused a sixteenth past it, and nothing that does not grow the state is.
 It is a third of the limit, 2 GiB at most and where nothing limits it; one given above a third, 0 for none among them, is taken with a warning at the start.
 Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
+`kitva run` sets Go's memory limit to 90 % of the container's limit, or of the machine's memory where nothing limits it, through automemlimit, as Prometheus does, so a large state keeps the process near 90 % of its container, and a pod should ask for as much memory as its limit.
+A `GOMEMLIMIT` in the environment is left as it is, and so is an `AUTOMEMLIMIT`, which the library takes as the fraction in place of 0.9, or as `off`.
 Point `kube-apiserver` at it with `--etcd-servers=http://<host>:2379`, or over TLS with `https://` and `--etcd-cafile`, `--etcd-certfile` and `--etcd-keyfile`.
 
 etcd's flags serve its API over TLS, with etcd's meaning:

@@ -33,7 +33,6 @@ func weightsOf(n *testNode) (compacted, live, history int64) {
 }
 
 func TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows(t *testing.T) {
-	paced(t)
 	mem := testBucket(t)
 	logged := &logLines{}
 	a := startNode(t, mem, "t/", func(cfg *Config) {

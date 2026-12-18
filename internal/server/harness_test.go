@@ -205,7 +205,7 @@ func newNode(t *testing.T, b journal.Journal, prefix string, change func(*Config
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Ledger: led, Log: testLog(), CheckpointSegments: 1 << 30, CheckpointBytes: 1 << 30}
+	cfg := Config{Ledger: led, Log: testLog(), CheckpointSegments: 1 << 30}
 	if change != nil {
 		change(&cfg)
 	}

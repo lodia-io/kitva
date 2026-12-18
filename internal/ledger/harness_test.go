@@ -24,14 +24,16 @@ type recorded struct {
 	mu       sync.Mutex
 	restores int
 	restored int64
+	leases   []*kitvapb.LeaseGrant
+	kvs      []*mvccpb.KeyValue
 	replayed []int64
 }
 
-func (r *recorded) Restore(header *kitvapb.CheckpointHeader, _ []*mvccpb.KeyValue) {
+func (r *recorded) Restore(header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.restores++
-	r.restored, r.replayed = header.Revision, nil
+	r.restored, r.leases, r.kvs, r.replayed = header.Revision, leases, kvs, nil
 }
 
 func (r *recorded) Replay(segment *kitvapb.Segment) {
@@ -491,24 +493,26 @@ func (h *harness) sourceWithAPin() (*Ledger, *wire) {
 	h.must(w.Acquire(h.ctx, func() {}))
 	h.must(w.Begin(h.ctx, &recorded{}))
 	h.must(w.Append(h.ctx, txn(2)))
-	h.must(w.Checkpoint(h.ctx, 2, &kitvapb.CheckpointHeader{Revision: 2}, nil, 0, 0))
+	h.must(w.Checkpoint(h.ctx, 2, &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
 	_, err := Fork(h.ctx, h.mem, "t/", "x/")
 	h.must(err)
 	for rev := int64(3); rev <= 5; rev++ {
 		h.must(w.Append(h.ctx, txn(rev)))
-		h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+		h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	}
 	return w, ww
 }
 
-func (h *harness) branchWithACheckpoint() (*Ledger, *wire) {
+func (h *harness) branchWithTwoCheckpoints() (*Ledger, *wire) {
 	h.t.Helper()
 	x, xw := h.openAt("x/")
 	h.must(x.Load(h.ctx, &recorded{}))
 	h.must(x.Acquire(h.ctx, func() {}))
 	h.must(x.Begin(h.ctx, &recorded{}))
-	h.must(x.Append(h.ctx, txn(10)))
-	h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: 10}, nil, 0, 0))
+	for rev := int64(10); rev <= 11; rev++ {
+		h.must(x.Append(h.ctx, txn(rev)))
+		h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
+	}
 	return x, xw
 }
 
@@ -524,6 +528,6 @@ func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {
 
 func (h *harness) checkpoint(l *Ledger, at uint64, rev int64) {
 	h.t.Helper()
-	h.must(l.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: rev}, nil, 0, 0))
+	h.must(l.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	h.must(l.Collect(h.ctx))
 }

@@ -6,8 +6,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## `kitva run` and `kitva fork`
 
-- A prefix placed inside another prefix's `checkpoint/`, `pins/`, `log/` or `probe/` breaks that tenant.
-  `kitva fork -from t/ -to t/checkpoint/` puts the branch's `root` among the source's checkpoints, and the source's later starts fail.
+- A prefix that is another prefix's `pins/` or `log/` breaks that tenant: `t/pins/` puts its lock among the pins of `t/`, whose collections then fail on it, and `t/log/` names objects where a journal may keep the entries of `t/`.
   On the directory journal a prefix `t/lock/` or `t/root/` beside the prefix `t/` does it too: one's key is the other's directory, and whichever starts second never serves.
   Whether `journals.Parse` refuses a prefix with such a segment is open.
 - A prefix is at most 100 bytes, since `kitva fork` names a branch's prefix, less its last slash, in one segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.

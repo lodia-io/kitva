@@ -1,110 +1,466 @@
 package ledger
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"runtime/debug"
+	"hash/crc32"
+	"io"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"go.etcd.io/etcd/api/v3/mvccpb"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protodelim"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/journal"
 )
 
-// giveBack counts size, the bytes of a checkpoint just read or written, and returns free memory to the system once 1 MiB
-// of checkpoints and segments went through memory since it last did. The count starts anew from size, since the state as
-// of this checkpoint may be gone by the next; what a later compaction drops is counted by the server. FreeOSMemory
-// collects the whole heap, too much for less.
-func (l *Ledger) giveBack(size int) {
-	l.mu.Lock()
-	l.passed += size
-	due := l.passed >= 1<<20
-	if due {
-		l.passed = size
-	}
-	l.mu.Unlock()
-	if due {
-		debug.FreeOSMemory()
-	}
-}
-
-// SinceCheckpoint returns how many segments and bytes of log a start would replay now.
-func (l *Ledger) SinceCheckpoint() (segments, size int) {
+// SinceCheckpoint returns how many segments and bytes the log took since the last Cut, and how many bytes the last
+// checkpoint this node wrote or read holds in the journal and held before compression.
+func (l *Ledger) SinceCheckpoint() (segments, size, stored, raw int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.sinceCkptN, l.sinceCkptB
+	return l.sinceCkptN, l.sinceCkptB, l.lastStored, l.lastRaw
 }
 
-// Checkpoint writes the state as of the segment at index. The write is sent once, with half a minute and a second for
-// each MiB; after one that was cut the next checkpoint gets twice as long, until one lands.
-func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue, segments, size int) error {
-	header.LogIndex, header.Term, header.Keys = at, l.term.Load(), int64(len(kvs))
-	var starts []uint64
+// Cut returns the index of the last segment, where a checkpoint taken now stands, and starts the count of what the log
+// takes anew, so that a checkpoint that fails is tried again after as many segments as one waits for. The committer
+// calls it between two appends.
+func (l *Ledger) Cut() uint64 {
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sinceCkptN, l.sinceCkptB = 0, 0
+	return l.loaded.Load()
+}
+
+const (
+	// format numbers how a checkpoint is written.
+	format = 1
+	// partBytes is where a part is cut: with one request more it stays under the 8 MiB that the journals' kit proves.
+	partBytes = 6 << 20
+	// encoderBlock is the most the encoder holds before it encodes a block.
+	encoderBlock = 128 << 10
+	// sends is how many times a create of a checkpoint's object is sent at most.
+	sends = 4
+)
+
+var castagnoli = crc32.MakeTable(crc32.Castagnoli)
+
+func partKey(header string, sum []byte) string { return header + "." + hex.EncodeToString(sum) }
+
+func newEncoder() (*zstd.Encoder, error) {
+	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
+}
+
+// Checkpoint writes the state as of at, an index Cut returned: the leases in the order of their ids and then the keys,
+// as one sequence that is cut into parts of partBytes, two of them on their way while a third is filled, and last the
+// header object, which names the parts and holds what follows the last of them. A key is let go once it is encoded, so
+// a version replaced since the cut does not stay for the whole checkpoint. A checkpoint that fails before its header
+// object was first sent deletes the parts it sent, since no header can name them. No index is tried twice, or a late
+// delete could take a part of the second try: at the index of the last checkpoint this node wrote Checkpoint answers at
+// once that it is there, and at that of one that failed with its failure.
+func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) (err error) {
+	l.mu.Lock()
+	tried, failed := l.tried, l.failed
 	for n := range l.starts {
 		if n <= at {
-			starts = append(starts, n)
+			header.TermStarts = append(header.TermStarts, n)
 		}
 	}
 	l.mu.Unlock()
-	slices.Sort(starts)
-	header.TermStarts = starts
-	need := proto.Size(header) + binary.MaxVarintLen64
-	for _, kv := range kvs {
-		need += proto.Size(kv) + binary.MaxVarintLen64
+	if at == tried {
+		return failed
 	}
-	var buf bytes.Buffer
-	buf.Grow(need)
-	if _, err := protodelim.MarshalTo(&buf, header); err != nil {
+	defer func() {
+		l.mu.Lock()
+		l.tried, l.failed = at, err
+		l.mu.Unlock()
+	}()
+	slices.Sort(header.TermStarts)
+	slices.SortFunc(leases, func(a, b *kitvapb.LeaseGrant) int { return cmp.Compare(a.Id, b.Id) })
+	header.Term, header.Format = l.term.Load(), format
+	header.LeaseCount, header.Keys = int64(len(leases)), int64(len(kvs))
+	enc, err := newEncoder()
+	if err != nil {
 		return err
 	}
-	for _, kv := range kvs {
-		if _, err := protodelim.MarshalTo(&buf, kv); err != nil {
+	k := key(l.Prefix, "checkpoint", at)
+	w := l.parts(ctx, k, enc)
+	named := false
+	defer func() {
+		if err != nil && !named {
+			w.abandon(ctx)
+		}
+	}()
+	for _, lease := range leases {
+		if err := w.add(lease); err != nil {
 			return err
 		}
 	}
-	cut, err := within(ctx, (halfMinute*l.Deadline+sending(buf.Len()))<<l.cuts, func(ctx context.Context) error {
-		_, err := l.Journal.Create(ctx, key(l.Prefix, "checkpoint", at), buf.Bytes())
-		return err
-	})
-	if err != nil && !errors.Is(err, journal.ErrRefused) {
-		if cut {
-			l.cuts++
+	for i, kv := range kvs {
+		kvs[i] = nil
+		if err := w.add(kv); err != nil {
+			return err
 		}
+	}
+	tail, err := w.finish()
+	if err != nil {
 		return err
 	}
-	l.cuts = 0
+	header.Parts = w.written
+	object := bytes.NewBuffer(make([]byte, 4, 4+tail.Len()+proto.Size(header)+binary.MaxVarintLen64))
+	enc.Reset(object)
+	if _, err := protodelim.MarshalTo(enc, header); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	object.Write(tail.Bytes())
+	binary.BigEndian.PutUint32(object.Bytes(), crc32.Checksum(object.Bytes()[4:], castagnoli))
+	named = true
+	if _, err := l.create(ctx, k, object.Bytes()); err != nil {
+		return err
+	}
+	l.knowWhole(at)
 	l.mu.Lock()
-	l.sinceCkptN -= segments
-	l.sinceCkptB -= size
+	l.lastStored, l.lastRaw = w.stored+object.Len(), w.raw
 	l.mu.Unlock()
-	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "keys", len(kvs), "bytes", buf.Len())
-	buf = bytes.Buffer{}
-	l.giveBack(need)
+	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "leases", len(leases), "keys", len(kvs), "parts", len(header.Parts), "bytes", w.stored+object.Len())
 	return nil
 }
 
+// knowWhole notes a checkpoint of this prefix that this node read whole or wrote.
+func (l *Ledger) knowWhole(at uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.whole = append(l.whole, at)
+	slices.Sort(l.whole)
+	l.whole = slices.Compact(l.whole)
+	l.whole = l.whole[max(0, len(l.whole)-2):]
+}
+
+// parts writes a checkpoint's sequence as parts, each one zstd frame. A part's buffer is filled again only once the first
+// send of the part was answered with success: a call that was cut may still be reading it, and a part must hold what
+// its name says.
+type parts struct {
+	l       *Ledger
+	header  string
+	ctx     context.Context
+	g       *errgroup.Group
+	enc     *zstd.Encoder
+	buf     *bytes.Buffer
+	free    chan *bytes.Buffer
+	filled  int
+	stored  int
+	raw     int
+	sent    []string
+	written [][]byte
+}
+
+func (l *Ledger) parts(ctx context.Context, header string, enc *zstd.Encoder) *parts {
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(2)
+	w := &parts{l: l, header: header, ctx: gctx, g: g, enc: enc, free: make(chan *bytes.Buffer, 3)}
+	w.next()
+	return w
+}
+
+func (w *parts) next() {
+	select {
+	case w.buf = <-w.free:
+		w.buf.Reset()
+	default:
+		w.buf = &bytes.Buffer{}
+	}
+	w.enc.Reset(w.buf)
+	w.filled = 0
+}
+
+// add encodes m, after it cuts a part once the part's bytes and those the encoder still holds reach partBytes.
+func (w *parts) add(m proto.Message) error {
+	if w.buf.Len()+w.filled%encoderBlock >= w.l.PartBytes {
+		if err := w.cut(); err != nil {
+			return err
+		}
+	}
+	n, err := protodelim.MarshalTo(w.enc, m)
+	w.filled += n
+	w.raw += n
+	return err
+}
+
+func (w *parts) cut() error {
+	if err := w.enc.Close(); err != nil {
+		return err
+	}
+	part := w.buf
+	sum := sha256.Sum256(part.Bytes())
+	k := partKey(w.header, sum[:])
+	w.written = append(w.written, sum[:])
+	w.sent = append(w.sent, k)
+	w.stored += part.Len()
+	w.g.Go(func() error {
+		first, err := w.l.create(w.ctx, k, part.Bytes())
+		if first {
+			w.free <- part
+		}
+		return err
+	})
+	if w.ctx.Err() != nil {
+		return cmp.Or(w.g.Wait(), w.ctx.Err())
+	}
+	w.next()
+	return nil
+}
+
+// finish ends the last frame, which the header object holds, and returns it once every part was answered.
+func (w *parts) finish() (*bytes.Buffer, error) {
+	if err := w.enc.Close(); err != nil {
+		return nil, err
+	}
+	return w.buf, w.g.Wait()
+}
+
+// abandon deletes the parts sent once no create of one is on its way from here, with one call of half a minute, unless
+// ctx ended: the parts of a node that stops go with the collections of the next two checkpoints.
+func (w *parts) abandon(ctx context.Context) {
+	_ = w.g.Wait()
+	if len(w.sent) == 0 || ctx.Err() != nil {
+		return
+	}
+	if _, err := within(ctx, halfMinute*w.l.Deadline, func(ctx context.Context) error {
+		return w.l.Journal.Delete(ctx, w.sent...)
+	}); err != nil && !Canceled(ctx, err) {
+		w.l.Log.WarnContext(ctx, "the parts of a checkpoint that failed cannot be deleted", "checkpoint", w.header, "parts", len(w.sent), "err", err)
+	}
+}
+
+// create writes an object of a checkpoint, whose key it holds alone, so a refusal is a send of its own that landed: it is
+// sent four times at most, with half a minute and a second for each MiB, twice as long after a cut, and a warning for
+// each failure. It says whether the first send was answered with success, after which nothing reads data any more.
+func (l *Ledger) create(ctx context.Context, k string, data []byte) (first bool, err error) {
+	limit, wait := halfMinute*l.Deadline+sending(len(data)), 20*time.Millisecond
+	for send := 1; ; send, wait = send+1, 2*wait {
+		cut, err := within(ctx, limit, func(ctx context.Context) error {
+			_, err := l.Journal.Create(ctx, k, data)
+			return err
+		})
+		switch {
+		case err == nil || errors.Is(err, journal.ErrRefused):
+			return send == 1 && err == nil, nil
+		case Canceled(ctx, err):
+			return false, err
+		}
+		l.Log.WarnContext(ctx, "an object of a checkpoint cannot be written", "key", k, "send", send, "err", err)
+		if send == sends {
+			return false, fmt.Errorf("ledger: %s: %w", k, err)
+		}
+		if cut {
+			limit *= 2
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
 var (
-	errNotWriter = errors.New("ledger: only the log's writer collects")
-	errStopped   = errors.New("ledger: the lock is no longer kept")
+	// errDamaged is a checkpoint whose bytes do not match their sum or whose keys do not come to their number.
+	errDamaged = errors.New("ledger: the checkpoint is damaged")
+	// errFormat is a checkpoint of a format this node does not know, which a newer Kitva wrote.
+	errFormat = errors.New("ledger: the checkpoint's format is not known")
+	// errUnread is an object of a checkpoint that the journal answered with other errors than a cut for as long as a
+	// start waits.
+	errUnread = errors.New("ledger: the journal answers the object with errors")
+)
+
+// patience is how long a start waits for an object of a checkpoint that the journal answers with errors before it
+// passes the checkpoint over, ten seconds at the default Deadline.
+func (l *Ledger) patience() time.Duration { return 5 * l.Deadline }
+
+// object reads an object of a checkpoint. A read that is cut is sent again with twice as long and without end, since a
+// slow link is no damage; one that the journal answers with other errors for patience gives up with errUnread.
+func (l *Ledger) object(ctx context.Context, k string, patience time.Duration) ([]byte, error) {
+	var failing time.Time
+	return retry(ctx, l, k, halfMinute*l.Deadline, endless, nil, func(call context.Context) ([]byte, error) {
+		data, _, err := l.Journal.Get(call, k)
+		switch {
+		case err == nil, errors.Is(err, journal.ErrNotFound), call.Err() != nil:
+			failing = time.Time{}
+		case failing.IsZero():
+			failing = time.Now()
+		case time.Since(failing) >= patience:
+			return nil, fmt.Errorf("%w: %w", errUnread, err)
+		}
+		return data, err
+	})
+}
+
+// checkpoint is what a start read of a checkpoint.
+type checkpoint struct {
+	header *kitvapb.CheckpointHeader
+	leases []*kitvapb.LeaseGrant
+	kvs    []*mvccpb.KeyValue
+	// stored is the bytes of its objects, and raw those of its leases and keys before compression.
+	stored, raw int
+}
+
+func newDecoder(data []byte) (*zstd.Decoder, error) {
+	return zstd.NewReader(bytes.NewReader(data), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
+}
+
+// readCheckpoint reads the checkpoint whose header object is at k: the header object and then its parts, four at a
+// time, each checked whole before a byte of it is decoded and decoded in order as it arrives.
+func (l *Ledger) readCheckpoint(ctx context.Context, k string, patience time.Duration) (*checkpoint, error) {
+	data, err := l.object(ctx, k, patience)
+	if err != nil {
+		return nil, err
+	}
+	header, dec, in, err := openHeader(data)
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	c := &checkpoint{header: header, stored: len(data)}
+	c.leases = make([]*kitvapb.LeaseGrant, 0, c.header.LeaseCount)
+	c.kvs = make([]*mvccpb.KeyValue, 0, c.header.Keys)
+	if err := l.readParts(ctx, k, c, patience); err != nil {
+		return nil, err
+	}
+	if err := c.decode(in); err != nil {
+		return nil, fmt.Errorf("%w: its header object: %w", errDamaged, err)
+	}
+	if int64(len(c.leases)) != c.header.LeaseCount || int64(len(c.kvs)) != c.header.Keys {
+		return nil, fmt.Errorf("%w: %d leases and %d keys, where its header says %d and %d", errDamaged, len(c.leases), len(c.kvs), c.header.LeaseCount, c.header.Keys)
+	}
+	return c, nil
+}
+
+// openHeader checks a header object whole against its sum and decodes the header at its start, of a format this node
+// knows, and returns the decoder of the object, which the caller closes, and in, which reads on after the header.
+func openHeader(data []byte) (header *kitvapb.CheckpointHeader, dec *zstd.Decoder, in *bufio.Reader, err error) {
+	if len(data) < 4 || binary.BigEndian.Uint32(data) != crc32.Checksum(data[4:], castagnoli) {
+		return nil, nil, nil, fmt.Errorf("%w: its header object does not match its sum", errDamaged)
+	}
+	if dec, err = newDecoder(data[4:]); err != nil {
+		return nil, nil, nil, err
+	}
+	header, in = &kitvapb.CheckpointHeader{}, bufio.NewReader(dec)
+	if err := (protodelim.UnmarshalOptions{MaxSize: -1}).UnmarshalFrom(in, header); err != nil {
+		dec.Close()
+		return nil, nil, nil, fmt.Errorf("%w: its header: %w", errDamaged, err)
+	}
+	if header.Format != format {
+		dec.Close()
+		return nil, nil, nil, fmt.Errorf("%w: %d", errFormat, header.Format)
+	}
+	return header, dec, in, nil
+}
+
+// readParts reads the parts of the checkpoint at k into c.
+func (l *Ledger) readParts(ctx context.Context, k string, c *checkpoint, patience time.Duration) error {
+	type got struct {
+		data []byte
+		err  error
+	}
+	parts := c.header.Parts
+	ready := make([]chan got, len(parts))
+	var calls sync.WaitGroup
+	defer calls.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	fetch := func(i int) {
+		ready[i] = make(chan got, 1)
+		calls.Go(func() {
+			data, err := l.object(ctx, partKey(k, parts[i]), patience)
+			ready[i] <- got{data, err}
+		})
+	}
+	for i := range min(4, len(parts)) {
+		fetch(i)
+	}
+	for i, part := range parts {
+		r := <-ready[i]
+		if i+4 < len(parts) {
+			fetch(i + 4)
+		}
+		name := partKey(k, part)
+		if r.err != nil {
+			return fmt.Errorf("%s: %w", name, r.err)
+		}
+		if sum := sha256.Sum256(r.data); !bytes.Equal(sum[:], part) {
+			return fmt.Errorf("%w: %s does not hold what its name says", errDamaged, name)
+		}
+		dec, err := newDecoder(r.data)
+		if err != nil {
+			return err
+		}
+		err = c.decode(bufio.NewReader(dec))
+		dec.Close()
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", errDamaged, name, err)
+		}
+		c.stored += len(r.data)
+	}
+	return nil
+}
+
+// decode reads the sequence on from where it stands, to the end of in: leases until there are as many as the header
+// counts, then keys.
+func (c *checkpoint) decode(in *bufio.Reader) error {
+	opts := protodelim.UnmarshalOptions{MaxSize: -1}
+	for {
+		var m proto.Message
+		lease := int64(len(c.leases)) < c.header.LeaseCount
+		if lease {
+			m = &kitvapb.LeaseGrant{}
+		} else {
+			m = &mvccpb.KeyValue{}
+		}
+		switch err := opts.UnmarshalFrom(in, m); {
+		case errors.Is(err, io.EOF):
+			return nil
+		case err != nil:
+			return err
+		}
+		c.raw += protowire.SizeBytes(proto.Size(m))
+		if lease {
+			c.leases = append(c.leases, m.(*kitvapb.LeaseGrant))
+		} else {
+			c.kvs = append(c.kvs, m.(*mvccpb.KeyValue))
+		}
+	}
+}
+
+var (
+	errStopped = errors.New("ledger: the lock is no longer kept")
 )
 
 // Collect asks for a collection and returns once it is over, with its error. A collection deletes what no start needs
-// any more: all but the two newest checkpoints, and trims the log up to the older of them, except what a branch has
-// pinned and the terms' first segments. It deletes and trims only once the lock carries a floor at or above what it
-// trims, so it waits for a write of the lock unless the lock carries it already; a branch that has a checkpoint of its own
-// raises its floor to through the same way before it deletes the pin at its key in the source, which a branch whose
-// name flattens alike shares. A collection ends once it is over or the ledger is fenced or stopped, whatever becomes
-// of the ctx of any call that asked for it: ctx bounds only this call's wait, so once ctx ends Collect returns its
-// error and the collection goes on.
+// any more. Its floor is the older of the two newest checkpoints that this node read whole or wrote, never one a
+// listing shows, which may be damaged or a header that landed late: every object under checkpoint/ whose index is below
+// the floor goes, header or part, unless a pin names that index, and the log is trimmed up to the floor, lowered to the
+// lowest pin, but for the terms' first segments. It deletes and trims only once the lock carries the floor, so it waits
+// for a write of the lock unless the lock carries it already; a branch deletes the pin at its key in the source, which
+// a branch whose name flattens alike shares, only after that. A collection ends once it is over or the ledger is fenced
+// or stopped, whatever becomes of the ctx of any call that asked for it: ctx bounds only this call's wait, so once ctx
+// ends Collect returns its error and the collection goes on.
 func (l *Ledger) Collect(ctx context.Context) error {
 	c := l.ask(ctx)
 	select {
@@ -165,9 +521,6 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
 	l.mu.Lock()
 	stopped := l.done
 	l.mu.Unlock()
-	if stopped == nil {
-		return errNotWriter
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer func() {
@@ -183,19 +536,11 @@ func (l *Ledger) collectOnce(ctx context.Context) (err error) {
 		}
 		cancel()
 	}()
-	checkpoints, err := l.listUncut(ctx, stopped, l.Prefix+"checkpoint/")
+	keys, err := l.listUncut(ctx, stopped, l.Prefix+"checkpoint/")
 	if err != nil {
 		return err
 	}
-	if l.root != nil && len(checkpoints) > 0 {
-		if err := l.raise(ctx, stopped, l.root.Through); err != nil {
-			return err
-		}
-		if err := l.deleteUncut(ctx, stopped, pinKey(l.root.Parent, l.Prefix)); err != nil {
-			return err
-		}
-	}
-	return l.collect(ctx, stopped, checkpoints)
+	return l.collect(ctx, stopped, keys)
 }
 
 // ended returns ErrFenced once the ledger is fenced, else errStopped once stopped is closed.
@@ -279,17 +624,28 @@ func (l *Ledger) await(ctx context.Context, stopped <-chan struct{}, asked func(
 	}
 }
 
-// collect trims the log from where collections finished up to the older of the two newest checkpoints, lowered to
-// the lowest pinned one, in ascending batches, and moves collected past each batch that was wholly trimmed, so a
-// collection cut short goes on from there. No log is listed: the collector has restored or followed every index it
-// trims, so it knows each term start among them.
-func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoints []string) error {
-	if len(checkpoints) < 2 {
+// collect deletes the objects of keys below the older of the two newest checkpoints this node read whole or wrote, and
+// trims the log from where collections finished up to it, lowered to the lowest pinned one, in ascending batches, and
+// moves collected past each batch that was wholly trimmed, so a collection cut short goes on from there. No log is
+// listed: the collector has restored or followed every index it trims, so it knows each term start among them. A
+// branch deletes its pin once the floor is raised to the older of two checkpoints of its own, so its source's checkpoint
+// stays until two of its own follow.
+func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, keys []string) error {
+	l.mu.Lock()
+	whole := slices.Clone(l.whole)
+	l.mu.Unlock()
+	if len(whole) < 2 {
 		return nil
 	}
-	floor, _ := index(checkpoints[len(checkpoints)-2])
+	older := whole[0]
+	floor := older
 	if err := l.raise(ctx, stopped, floor); err != nil {
 		return err
+	}
+	if l.root != nil {
+		if err := l.deleteUncut(ctx, stopped, pinKey(l.root.Parent, l.Prefix)); err != nil {
+			return err
+		}
 	}
 	pinned := map[uint64]bool{}
 	pins, err := l.listUncut(ctx, stopped, l.Prefix+"pins/")
@@ -298,10 +654,14 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 	}
 	for _, k := range pins {
 		var data []byte
-		if err := l.uncut(ctx, stopped, "get "+k, l.Deadline, minute*l.Deadline, func(ctx context.Context) (err error) {
+		err := l.uncut(ctx, stopped, "get "+k, l.Deadline, minute*l.Deadline, func(ctx context.Context) (err error) {
 			data, _, err = l.Journal.Get(ctx, k)
 			return err
-		}); err != nil {
+		})
+		if errors.Is(err, journal.ErrNotFound) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		pin := &kitvapb.Root{}
@@ -312,8 +672,8 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 		floor = min(floor, pin.Checkpoint)
 	}
 	var drop []string
-	for _, k := range checkpoints[:len(checkpoints)-2] {
-		if n, _ := index(k); !pinned[n] {
+	for _, k := range keys {
+		if n, err := index(k); err == nil && n < older && !pinned[n] {
 			drop = append(drop, k)
 		}
 	}
@@ -328,7 +688,7 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, checkpoin
 	if floor <= from {
 		return nil
 	}
-	l.Log.InfoContext(ctx, "collecting", "checkpoints", len(drop), "log from", from, "log floor", floor)
+	l.Log.InfoContext(ctx, "collecting", "objects", len(drop), "log from", from, "log floor", floor)
 	// Thousands of deletes in one request kept RustFS from answering a write of the lock for seconds.
 	for lo := from; lo < floor; {
 		hi := min(lo+100, floor)

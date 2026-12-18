@@ -16,8 +16,9 @@ import (
 )
 
 // Shared is a journal in memory that the ledgers of a test share, which checks on every call what no ledger may
-// send: a replace under an empty tag, a trim of a log above the floor of the log's lock, and a delete of a branch's
-// pin while the branch's lock carries a floor below its through. The probe's own logs, which have no lock, are not
+// send: a replace under an empty tag, a trim of a log above the floor of the log's lock, a delete of a branch's pin
+// while the branch's lock carries a floor below its through, and a checkpoint's header object created at or above the
+// floor of its lock that does not read whole. The probe's own logs, which have no lock, are not
 // checked. Of a write of a lock that takes effect it checks what it made of the version before: that the term and the
 // floor do not go back, that a lock not released changes its holder only once it has carried a challenge for its whole
 // validity, and that a challenge is written on a lock that carries none and changes nothing but challenger.
@@ -126,6 +127,9 @@ func (s *Shared) checkLock(key string, was, is *kitvapb.Lock) {
 }
 
 func (s *Shared) after(c mem.Call) error {
+	if c.Op == "create" {
+		s.checkCheckpoint(c.Keys[0])
+	}
 	s.mu.Lock()
 	f := s.landed
 	s.mu.Unlock()

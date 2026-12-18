@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -24,7 +22,6 @@ import (
 	"github.com/anishathalye/porcupine"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
-	"google.golang.org/protobuf/encoding/protodelim"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -54,8 +51,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	paced(t)
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 350, 90_000, 18_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 140_000, 26_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -87,6 +83,10 @@ func twoWriters(r *sim.Run) {
 	w.end()
 	<-w.recovered
 	w.readers.Wait()
+	for _, k := range r.Rotted() {
+		header, _, _ := strings.Cut(k, ".")
+		w.store.Excuse(header + " created at or above")
+	}
 	for _, b := range w.store.Broken() {
 		r.Errorf("the shared journal's check: %s", b)
 	}
@@ -153,6 +153,7 @@ type slot struct {
 
 type instance struct {
 	p          *sim.Process
+	ctx        context.Context
 	cancelOpen context.CancelFunc
 	stop       context.CancelFunc
 
@@ -241,7 +242,7 @@ func (w *world) start(s *slot) bool {
 	defer cancelOpen()
 	serveCtx, stop := context.WithCancel(context.Background())
 	defer stop()
-	in := &instance{cancelOpen: cancelOpen, stop: stop}
+	in := &instance{ctx: serveCtx, cancelOpen: cancelOpen, stop: stop}
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -250,12 +251,12 @@ func (w *world) start(s *slot) bool {
 	in.p = w.r.Process(s.name, in.kill)
 	s.current = in
 	s.mu.Unlock()
-	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, Address: s.name, Ask: w.ask(in), Log: testLog()})
+	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, PartBytes: 1, Address: s.name, Ask: w.ask(in), Log: testLog()})
 	if err != nil {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true
 	}
-	n := NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: simCheckpoints, CheckpointBytes: 1 << 30})
+	n := NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: simCheckpoints})
 	in.mu.Lock()
 	in.node = n
 	if in.killed {
@@ -329,6 +330,7 @@ func (w *world) segment(j journal.Journal, n uint64) (*kitvapb.Segment, error) {
 
 func (w *world) client(id int, s *slot) {
 	defer w.clients.Done()
+	var asked *instance
 	for {
 		w.mu.Lock()
 		over := w.over || w.acked >= simWrites
@@ -340,6 +342,10 @@ func (w *world) client(id int, s *slot) {
 		if n == nil {
 			time.Sleep(simPoll)
 			continue
+		}
+		if in != asked {
+			asked = in
+			_ = n.Checkpoint(in.ctx)
 		}
 		acked := 0
 		v, rev, err := w.read(id, n)
@@ -364,6 +370,7 @@ func (w *world) client(id int, s *slot) {
 			w.r.Logf("%s is stopped in order after %d writes", in.p.Name(), acked)
 			in.stopInOrder()
 		case simWrites:
+			time.Sleep(simApart / 2)
 			close(w.finished)
 		}
 	}
@@ -414,7 +421,10 @@ func (w *world) cas(id int, n *Node, old int, rev int64) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	got, err := (&kvServer{Server: n.Server}).Txn(ctx, &pb.TxnRequest{
 		Compare: []*pb.Compare{{Key: []byte("/counter"), Target: pb.Compare_MOD, Result: pb.Compare_EQUAL, TargetUnion: &pb.Compare_ModRevision{ModRevision: rev}}},
-		Success: []*pb.RequestOp{{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("/counter"), Value: []byte(strconv.Itoa(value))}}}},
+		Success: []*pb.RequestOp{
+			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("/counter"), Value: []byte(strconv.Itoa(value))}}},
+			{Request: &pb.RequestOp_RequestPut{RequestPut: &pb.PutRequest{Key: []byte("/a"), Value: []byte("same")}}},
+		},
 	})
 	cancel()
 	ret := w.now()
@@ -703,23 +713,15 @@ type view struct {
 
 func emptyView() *view { return &view{s: New(Config{Log: testLog()})} }
 
-func checkpointView(data []byte) (*view, error) {
-	in := bufio.NewReader(bytes.NewReader(data))
-	opts := protodelim.UnmarshalOptions{MaxSize: -1}
-	header := &kitvapb.CheckpointHeader{}
-	if err := opts.UnmarshalFrom(in, header); err != nil {
+func checkpointView(j journal.Journal, key string) (*view, error) {
+	c, err := sim.ReadCheckpoint(context.Background(), j, key)
+	if err != nil {
 		return nil, err
 	}
-	kvs := make([]*mvccpb.KeyValue, header.Keys)
-	for i := range kvs {
-		kvs[i] = &mvccpb.KeyValue{}
-		if err := opts.UnmarshalFrom(in, kvs[i]); err != nil {
-			return nil, err
-		}
-	}
 	v := emptyView()
-	v.s.Restore(header, kvs)
-	v.index, v.starts, v.term = header.LogIndex, header.TermStarts, header.Term
+	v.s.Restore(c.Header, c.Leases, c.KVs)
+	v.index, _ = sim.CheckpointIndex(key)
+	v.starts, v.term = c.Header.TermStarts, c.Header.Term
 	return v, nil
 }
 
@@ -746,9 +748,8 @@ func (w *world) checkWritten() {
 	slices.SortStableFunc(created, func(a, b checkpoint) int { return cmp.Compare(a.index, b.index) })
 	want := emptyView()
 	for _, c := range created {
-		got, err := checkpointView(c.data)
-		if err != nil {
-			w.r.Errorf("checkpoint %d does not parse: %v", c.index, err)
+		got := c.view
+		if got == nil {
 			continue
 		}
 		for want.index < c.index {
@@ -766,20 +767,20 @@ func (w *world) checkWritten() {
 }
 
 func (w *world) checkStored() {
-	keys, _ := w.store.List(context.Background(), "t/checkpoint/")
-	slices.Sort(keys)
+	keys := checkpoints(w.store)
 	for i, newer := range keys {
-		data, _, _ := w.store.Get(context.Background(), newer)
-		want, err := checkpointView(data)
+		want, err := checkpointView(w.store, newer)
 		if err != nil {
+			if i >= len(keys)-2 && !w.rotted(newer) {
+				w.r.Errorf("%s, one of the two newest checkpoints, does not read whole: %v", newer, err)
+			}
 			continue
 		}
 		for j, older := range keys[:i] {
 			if j < len(keys)-2 && w.log.landedLate(older) {
 				continue
 			}
-			data, _, _ := w.store.Get(context.Background(), older)
-			got, err := checkpointView(data)
+			got, err := checkpointView(w.store, older)
 			if err != nil {
 				continue
 			}
@@ -797,13 +798,17 @@ func (w *world) checkStored() {
 	}
 }
 
+func (w *world) rotted(header string) bool {
+	return slices.ContainsFunc(w.r.Rotted(), func(k string) bool { return k == header || strings.HasPrefix(k, header+".") })
+}
+
 func (w *world) checkShape() {
 	w.log.mu.Lock()
 	defer w.log.mu.Unlock()
 	checkpoints := map[uint64]int{}
 	for _, c := range w.log.checkpoints {
-		if v, err := checkpointView(c.data); err == nil {
-			checkpoints[v.term]++
+		if c.view != nil {
+			checkpoints[c.view.term]++
 		}
 	}
 	terms := 0
@@ -836,7 +841,17 @@ type record struct {
 
 type checkpoint struct {
 	index uint64
-	data  []byte
+	view  *view
+}
+
+func checkpoints(j journal.Journal) []string {
+	keys, _ := j.List(context.Background(), "t/checkpoint/")
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		_, ok := sim.CheckpointIndex(k)
+		return !ok
+	})
+	slices.Sort(keys)
+	return keys
 }
 
 func (j *record) written(index uint64) *kitvapb.Segment {
@@ -885,11 +900,10 @@ func (j *record) Replace(ctx context.Context, key string, data []byte, old strin
 func (j *record) landed(key string, data []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if at, ok := strings.CutPrefix(key, "t/checkpoint/"); ok {
-		index, _ := strconv.ParseUint(at, 10, 64)
-		j.checkpoints = append(j.checkpoints, checkpoint{index: index, data: slices.Clone(data)})
-		held, _ := j.store.List(context.Background(), "t/checkpoint/")
-		j.late[key] = slices.Max(held) != key
+	if index, ok := sim.CheckpointIndex(key); ok && strings.HasPrefix(key, "t/") {
+		v, _ := checkpointView(j.store, key)
+		j.checkpoints = append(j.checkpoints, checkpoint{index: index, view: v})
+		j.late[key] = slices.Max(checkpoints(j.store)) != key
 	}
 	if key != "t/lock" {
 		return

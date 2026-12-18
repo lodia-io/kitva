@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -149,5 +150,48 @@ func TestASourceOfCredentialsThatOffersHTTP2IsSpokenToInHTTP1(t *testing.T) {
 	}
 	if !slices.Equal(protos, []string{"HTTP/1.1"}) {
 		t.Errorf("the source was spoken to in %v", protos)
+	}
+}
+
+func TestAWindowOfReadsGoesOutAgainOnTheConnectionsOfTheLast(t *testing.T) {
+	clearEnv(t)
+	var opened atomic.Int32
+	var arrived sync.WaitGroup
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived.Done()
+		arrived.Wait()
+		_, _ = io.WriteString(w, "ok")
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	cfg, err := Load(t.Context(), "eu-north-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := New(cfg.HTTPClient)
+	for range 3 {
+		arrived.Add(idleConns)
+		var g sync.WaitGroup
+		for range idleConns {
+			g.Go(func() {
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			})
+		}
+		g.Wait()
+	}
+	if n := opened.Load(); n > idleConns+idleConns/4 {
+		t.Errorf("three windows of %d reads opened %d connections", idleConns, n)
 	}
 }

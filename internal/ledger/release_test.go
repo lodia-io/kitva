@@ -240,7 +240,7 @@ func TestAStopThatMeetsATakeReleasesWhatItMadeOrWouldMake(t *testing.T) {
 				}
 				lands()
 				synctest.Wait()
-				c.want.Holder, c.want.TtlMs, c.want.Released = s.ID(), 600, true
+				c.want.Holder, c.want.TtlMs, c.want.Released = s.Sign().Holder, 600, true
 				if lock := h.mem.LockOf("t/"); !proto.Equal(lock, c.want) {
 					t.Errorf("the lock is %v, want %v", lock, c.want)
 				}
@@ -267,7 +267,7 @@ func TestAStopAfterATakeThatAReadSettledAsLostWritesNothing(t *testing.T) {
 		}
 		sw.forget()
 		s.Release(h.ctx)
-		if got := sw.sent("*", "*"); len(got) != 0 || h.mem.LockOf("t/").Holder != b.ID() {
+		if got := sw.sent("*", "*"); len(got) != 0 || h.mem.LockOf("t/").Holder != b.Sign().Holder {
 			t.Errorf("it sent %v, and the lock is %v", got, h.mem.LockOf("t/"))
 		}
 	})
@@ -290,7 +290,7 @@ func TestAStopThatMeetsAChallengeLeavesTheLockToItsHolder(t *testing.T) {
 		}
 		sw.forget()
 		s.Release(h.ctx)
-		if got := sw.sent("*", "*"); len(got) != 0 || h.mem.LockOf("t/").Released || h.mem.LockOf("t/").Holder != a.ID() {
+		if got := sw.sent("*", "*"); len(got) != 0 || h.mem.LockOf("t/").Released || h.mem.LockOf("t/").Holder != a.Sign().Holder {
 			t.Errorf("it sent %v, and the lock is %v", got, h.mem.LockOf("t/"))
 		}
 	})

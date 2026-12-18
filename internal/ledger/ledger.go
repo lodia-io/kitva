@@ -45,7 +45,7 @@ var ErrRoot = errors.New("ledger: the root cannot be read as a root")
 // State is what a ledger loads a journal's content into.
 type State interface {
 	// Restore replaces the state with a checkpoint's.
-	Restore(header *kitvapb.CheckpointHeader, kvs []*mvccpb.KeyValue)
+	Restore(header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue)
 	// Replay applies one segment of the log.
 	Replay(segment *kitvapb.Segment)
 }
@@ -63,6 +63,8 @@ type Config struct {
 	// Deadline is how long a small call of the journal may go unanswered before it is cut, 2 s if zero; how long the
 	// others may are multiples of it.
 	Deadline time.Duration
+	// PartBytes is where a checkpoint's part is cut, 6 MiB if zero.
+	PartBytes int
 	// Address is where this node's admin port is reached, which its lock carries for the nodes that wait; empty if nobody
 	// told.
 	Address string
@@ -76,9 +78,12 @@ type Ledger struct {
 	id   string
 	root *kitvapb.Root
 
-	// loaded is the index of the last segment the state holds; restored says a checkpoint was looked for.
+	// loaded is the index of the last segment the state holds; restored says a checkpoint was looked for since the state
+	// was fresh, which a dropped state is again, and damaged holds the checkpoints this node found damaged or gone, which
+	// it does not read again.
 	loaded   atomic.Uint64
 	restored bool
+	damaged  map[string]error
 	term     atomic.Uint64
 	// seen is the highest term among the checkpoint and the segments loaded.
 	seen uint64
@@ -95,9 +100,9 @@ type Ledger struct {
 	validUntil time.Time
 	sinceCkptN int
 	sinceCkptB int
-	// passed is how many bytes of checkpoints and segments went through memory since it was last given back, with the
-	// checkpoint it was given back at.
-	passed int
+	// lastStored and lastRaw are the bytes of the last checkpoint this node wrote or read, in the journal and before
+	// compression.
+	lastStored, lastRaw int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
 	// want is the floor a collection asks the lock for, and raised says that it has asked; written is closed and
@@ -116,8 +121,13 @@ type Ledger struct {
 	// stuckAt is when the append in flight makes the writer stuck, zero while none is.
 	stuckAt time.Time
 
-	// cuts is how many writes of checkpoints were cut since the last that landed, which Checkpoint alone counts.
-	cuts int
+	// floor is the highest floor of the lock this node has read, below which a start tries no checkpoint.
+	floor uint64
+	// whole holds the indexes of the two newest checkpoints of this prefix that this node read whole or wrote, the
+	// newest last; tried is the index of the last checkpoint it began, and failed what became of it.
+	whole  []uint64
+	tried  uint64
+	failed error
 
 	lost     chan struct{}
 	lostOnce sync.Once
@@ -129,8 +139,16 @@ func key(prefix, kind string, index uint64) string {
 	return fmt.Sprintf("%s%s/%020d", prefix, kind, index)
 }
 
+// index is the index in the key of a segment, a checkpoint or a checkpoint's part.
 func index(key string) (uint64, error) {
-	return strconv.ParseUint(key[strings.LastIndexByte(key, '/')+1:], 10, 64)
+	digits, _, _ := strings.Cut(key[strings.LastIndexByte(key, '/')+1:], ".")
+	return strconv.ParseUint(digits, 10, 64)
+}
+
+// headers returns the keys of checkpoints' header objects among keys under checkpoint/: those whose last segment has no
+// dot, which a part's has and a prefix may have elsewhere.
+func headers(keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return strings.Contains(k[strings.LastIndexByte(k, '/')+1:], ".") })
 }
 
 // Open checks that the journal keeps the rules of its contract and reads the prefix's root, if it is a branch.
@@ -140,7 +158,8 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 		return nil, err
 	}
 	cfg.Deadline, cfg.Challenge = cmp.Or(cfg.Deadline, deadline), cmp.Or(cfg.Challenge, 5*cfg.TTL)
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
+	cfg.PartBytes = cmp.Or(cfg.PartBytes, partBytes)
+	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, damaged: map[string]error{}, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
 	if err := l.probe(ctx); err != nil {
 		return nil, err
 	}
@@ -157,7 +176,6 @@ func Open(ctx context.Context, cfg Config) (*Ledger, error) {
 	return l, nil
 }
 
-func (l *Ledger) ID() string     { return l.id }
 func (l *Ledger) Term() uint64   { return l.term.Load() }
 func (l *Ledger) Loaded() uint64 { return l.loaded.Load() }
 
@@ -199,16 +217,16 @@ func within(ctx context.Context, limit time.Duration, call func(context.Context)
 	return err != nil && errors.Is(own.Err(), context.DeadlineExceeded) && ctx.Err() == nil, err
 }
 
-// retry reads until a read succeeds or finds nothing, as Append writes: a read changes nothing, and one refused,
-// as a table refuses reads past its throughput, may pass a moment later. A read that was cut is sent again with twice
-// as long, most at most, and only once every channel of before is closed.
+// retry reads until a read succeeds, finds nothing or gives up with errUnread, as Append writes: a read changes
+// nothing, and one refused, as a table refuses reads past its throughput, may pass a moment later. A read that was cut
+// is sent again with twice as long, most at most, and only once every channel of before is closed.
 func retry[T any](ctx context.Context, l *Ledger, key string, limit, most time.Duration, before []chan struct{}, read func(context.Context) (T, error)) (v T, err error) {
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
 		cut, err := within(ctx, limit, func(ctx context.Context) (err error) {
 			v, err = read(ctx)
 			return err
 		})
-		if err == nil || errors.Is(err, journal.ErrNotFound) {
+		if err == nil || errors.Is(err, journal.ErrNotFound) || errors.Is(err, errUnread) {
 			return v, err
 		}
 		if !Canceled(ctx, err) {
@@ -252,9 +270,11 @@ func (l *Ledger) list(ctx context.Context, dir string) ([]string, error) {
 	})
 }
 
-// list returns the keys under dir in order: a journal lists them in any.
+// list returns the keys directly under dir in order: a journal lists them in any, and may list deeper levels too, where
+// a prefix placed inside dir keeps its own objects.
 func list(ctx context.Context, j journal.Journal, dir string) ([]string, error) {
 	keys, err := j.List(ctx, dir)
+	keys = slices.DeleteFunc(keys, func(k string) bool { return strings.Contains(strings.TrimPrefix(k, dir), "/") })
 	slices.Sort(keys)
 	return keys, err
 }

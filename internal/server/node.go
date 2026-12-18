@@ -112,9 +112,7 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 			}
 			n.holdsPastTheQuota(ctx)
 		}
-		read := starting()
 		follow()
-		read()
 		err := led.Acquire(ctx, follow)
 		if err == nil {
 			err = led.Begin(ctx, n.Server)

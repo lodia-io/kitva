@@ -10,6 +10,8 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
+
+	"go.kitva.io/kitva/internal/sim"
 )
 
 func create(t *testing.T, c *clientv3.Client, key, value string, lease clientv3.LeaseID) int64 {
@@ -256,5 +258,38 @@ func TestAPutThatKeepsWhatADeleteToTheEndBeforeItTookIsRefusedAndChangesNothing(
 	}
 	if next := create(t, c, "/z/c", "v", 0); next != kept+1 {
 		t.Fatalf("the next write took %d, want %d", next, kept+1)
+	}
+}
+
+func TestALogWithoutATransactionStartedFromWhereItBeginsAnswersRevision1(t *testing.T) {
+	mem := testBucket(t)
+	a := startNode(t, mem, "t/", nil)
+	a.waitServing(t)
+	checkpointNow(t, a)
+	a.stopInOrder(t)
+	k := checkpoints(mem)[0]
+	data, tag, err := mem.Get(short(t), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/2] ^= 0x10
+	if _, err := mem.Replace(short(t), k, data, tag); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sim.ReadCheckpoint(short(t), mem, k); err == nil {
+		t.Fatalf("%s reads whole", k)
+	}
+
+	b := startNode(t, mem, "t/", nil)
+	b.waitServing(t)
+	got, err := b.client.Get(short(t), "/k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Header.Revision != 1 {
+		t.Fatalf("a read answered revision %d, want 1", got.Header.Revision)
+	}
+	if next := create(t, b.client, "/k", "v", 0); next != 2 {
+		t.Fatalf("the first write is at revision %d, want 2", next)
 	}
 }

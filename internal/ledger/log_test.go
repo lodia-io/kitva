@@ -7,6 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"go.etcd.io/etcd/api/v3/mvccpb"
 )
 
 func TestASuccessorPausedInBeginDoesNotServe(t *testing.T) {
@@ -420,9 +423,13 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(x2.Begin(h.ctx, &recorded{}))
 		h.must(x2.Append(h.ctx, txn(11)))
 		h.checkpoint(x2, x2.Loaded(), 11)
+		h.must(x2.Append(h.ctx, txn(12)))
+		h.checkpoint(x2, x2.Loaded(), 12)
 		h.checkpoint(a, 3, 3)
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, 4, 4)
+		h.must(a.Append(h.ctx, txn(5)))
+		h.checkpoint(a, 5, 5)
 		x2.Release(h.ctx)
 		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
 
@@ -431,7 +438,7 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		atTake := s.Loaded()
 		err = s.Begin(h.ctx, state)
 		t.Logf("S took the lock at %d; Begin: %v; its term start at %d: %s", atTake, err, s.Loaded(), state)
-		if err != nil || !state.has(11) {
+		if err != nil || !state.has(12) {
 			t.Errorf("S cannot begin on the branch after a take right after a refused one, its load below through: %v, %s", err, state)
 		}
 	})
@@ -601,33 +608,81 @@ func TestAnAppendRefusedWhoseReadFailsIsNotTakenAsWritten(t *testing.T) {
 }
 
 func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		checkpointed bool
+	}{
+		{"its replacer's term in the log", false},
+		{"its replacer's term only in a checkpoint", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := h.open()
+				h.must(a.Acquire(h.ctx, func() {}))
+				b, _ := h.open()
+				h.must(b.Acquire(h.ctx, func() {}))
+				h.must(b.Begin(h.ctx, &recorded{}))
+				h.must(b.Append(h.ctx, txn(2)))
+				if c.checkpointed {
+					h.checkpoint(b, b.Loaded(), 2)
+				}
+				before := h.mem.Indexes("t/")
+
+				err := a.Begin(h.ctx, &recorded{})
+				after := h.mem.Indexes("t/")
+				t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
+				if !errors.Is(err, ErrFenced) {
+					t.Errorf("A's Begin returned %v, want ErrFenced", err)
+				}
+				if !slices.Equal(after, before) {
+					t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
+				}
+				if err := b.Append(h.ctx, txn(3)); err != nil {
+					t.Errorf("B's next append: %v", err)
+				}
+				select {
+				case <-b.Lost():
+					t.Errorf("B was fenced by a writer that was replaced before it began")
+				default:
+				}
+			})
+		})
+	}
+}
+
+func TestAWindowOfTheLogIsReadAtOnceAndTheOneAfterALargeEntryHoldsNoMoreThanWindowBytes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
-		a, _ := h.open()
-		h.must(a.Acquire(h.ctx, func() {}))
-		b, _ := h.open()
-		h.must(b.Acquire(h.ctx, func() {}))
-		h.must(b.Begin(h.ctx, &recorded{}))
-		h.must(b.Append(h.ctx, txn(2)))
-		before := h.mem.Indexes("t/")
-
-		err := a.Begin(h.ctx, &recorded{})
-		after := h.mem.Indexes("t/")
-		t.Logf("A's Begin after B began and appended: %v; the log %v, before %v", err, after, before)
-		if !errors.Is(err, ErrFenced) {
-			t.Errorf("A's Begin returned %v, want ErrFenced", err)
+		a, _ := writer(h)
+		const large = 6 << 20
+		for rev := int64(2); a.Loaded() < 60; rev++ {
+			records := txn(rev)
+			if a.Loaded()+1 == 10 {
+				records[0].GetTxn().Events = []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("k"), Value: make([]byte, large)}}}
+			}
+			h.must(a.Append(h.ctx, records))
 		}
-		if !slices.Equal(after, before) {
-			t.Errorf("A's Begin wrote to the log: %v, before %v", after, before)
+		b, bw := h.open()
+		bw.on("read", "t/log/*", hold, every, meanwhile(func() { time.Sleep(time.Second) })).open()
+		state := &recorded{}
+		h.must(b.Load(h.ctx, state))
+		if !state.has(60) {
+			t.Errorf("the load ended with %s", state)
 		}
-		if err := b.Append(h.ctx, txn(3)); err != nil {
-			t.Errorf("B's next append: %v", err)
+		var windows []int
+		var last time.Time
+		for _, s := range bw.sent("read", "t/log/*") {
+			if s.at != last {
+				windows = append(windows, 0)
+				last = s.at
+			}
+			windows[len(windows)-1]++
 		}
-		select {
-		case <-b.Lost():
-			t.Errorf("B was fenced by a writer that was replaced before it began")
-		default:
+		if want := []int{1, 2, 4, 8, windowBytes / large, 2 * (windowBytes / large)}; !slices.Equal(windows[:len(want)], want) {
+			t.Errorf("the log was read in windows of %v, want %v first", windows, want)
 		}
 	})
 }

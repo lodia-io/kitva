@@ -222,6 +222,89 @@ func TestEachDepartureActsAtItsStepWithItsOutcome(t *testing.T) {
 	}
 }
 
+const header = "t/checkpoint/00000000000000000002"
+
+func readObject(j journal.Journal) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	data, _, err := j.Get(ctx, header)
+	if err != nil {
+		return err.Error()
+	}
+	return string(data)
+}
+
+func TestAnObjectOfACheckpointRotsIsReadWrongOnceOrIsNotReadUntilTheHeal(t *testing.T) {
+	for _, c := range []struct {
+		schedule string
+		trace    []string
+		read     []string
+		stored   string
+		rotted   []string
+	}{
+		{
+			schedule: "",
+			trace:    []string{"1 0s A1:create:" + header + " answer ok", "2 0s A1:get:" + header + " answer ok", "3 100ms B1:get:" + header + " answer ok", "4 100ms B1:get:" + header + " answer ok"},
+			read:     []string{"abcd", "abcd", "abcd"},
+			stored:   "abcd",
+		},
+		{
+			schedule: "1:rot",
+			trace:    []string{"1 0s A1:create:" + header + " rot ok", "2 0s A1:get:" + header + " answer ok", "3 100ms B1:get:" + header + " answer ok", "4 100ms B1:get:" + header + " answer ok"},
+			read:     []string{"absd", "absd", "absd"},
+			stored:   "absd",
+			rotted:   []string{header},
+		},
+		{
+			schedule: "2:garble",
+			trace:    []string{"1 0s A1:create:" + header + " answer ok", "2 0s A1:get:" + header + " garble ok", "3 100ms B1:get:" + header + " answer ok", "4 100ms B1:get:" + header + " answer ok"},
+			read:     []string{"absd", "abcd", "abcd"},
+			stored:   "abcd",
+		},
+		{
+			schedule: "2:outage",
+			trace:    []string{"1 0s A1:create:" + header + " answer ok", "2 0s A1:get:" + header + " outage", "3 100ms B1:get:" + header + " answer ok"},
+			read:     []string{ErrFailed.Error(), ErrFailed.Error(), "abcd"},
+			stored:   "abcd",
+		},
+	} {
+		t.Run(c.schedule, func(t *testing.T) {
+			j := mem.New()
+			var read []string
+			var rotted []string
+			res := run(t, Options{}, mustParse(t, c.schedule), nil, func(r *Run) {
+				a := r.Process("A", nil).Gate(j, "")
+				b := r.Process("B", nil).Gate(j, "")
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				_, _ = a.Create(ctx, header, []byte("abcd"))
+				cancel()
+				read = append(read, readObject(a))
+				time.Sleep(100 * time.Millisecond)
+				read = append(read, readObject(b))
+				r.Heal()
+				read = append(read, readObject(b))
+				rotted = r.Rotted()
+				time.Sleep(time.Second)
+			})
+			if len(res.failures) > 0 {
+				t.Fatal(res.failures)
+			}
+			if got := lines(res); !slices.Equal(got, c.trace) {
+				t.Errorf("trace\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.trace, "\n"))
+			}
+			if !slices.Equal(read, c.read) {
+				t.Errorf("the reads answered %q, want %q", read, c.read)
+			}
+			if stored := readObject(j); stored != c.stored {
+				t.Errorf("the journal holds %q, want %q", stored, c.stored)
+			}
+			if !slices.Equal(rotted, c.rotted) {
+				t.Errorf("the run rotted %v, want %v", rotted, c.rotted)
+			}
+		})
+	}
+}
+
 func TestACallerWhoseContextEndsWhileItsCallIsHeldGetsItsErrorAndTheCallStillLands(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:hold"), nil, func(r *Run) {
@@ -551,6 +634,54 @@ func TestTheSearchRunsEveryScheduleWithinTheBoundOnce(t *testing.T) {
 			}
 		}
 		if len(want) != 1+16+10+13+11+11+5+7+6 {
+			t.Fatalf("the hand count is %d", len(want))
+		}
+		slices.Sort(want)
+		if got := slices.Sorted(slices.Values(e.ran)); !slices.Equal(got, want) {
+			t.Errorf("ran %d schedules\n%s\nwant %d\n%s", len(got), strings.Join(got, "\n"), len(want), strings.Join(want, "\n"))
+		}
+	})
+	t.Run("the objects of a checkpoint", func(t *testing.T) {
+		part := header + ".00"
+		e := search(t, Options{Depth: 2, All: true}, func(r *Run) {
+			a := r.Process("A", func() {}).Gate(mem.New(), "")
+			_ = create(a, header)
+			_ = create(a, part)
+			_ = get(a, header)
+			r.Heal()
+			time.Sleep(time.Second)
+		})
+		if len(e.failed) > 0 {
+			t.Fatal(e.failed)
+		}
+		creates := []string{"fail", "lose", "strand", "rot", "hold", "drop", "kill", "pause"}
+		gets := []string{"fail", "garble", "outage", "hold", "drop", "kill", "pause"}
+		want := []string{""}
+		add := func(prefix, step string, choices ...string) {
+			for _, c := range choices {
+				want = append(want, prefix+step+":"+c)
+			}
+		}
+		add("", "1", creates...)
+		add("", "2", creates...)
+		add("", "3", gets...)
+		for _, first := range creates {
+			if first == "kill" || first == "pause" {
+				continue
+			}
+			var land []string
+			if first == "hold" || first == "strand" {
+				land = []string{"land=A1:create:" + header}
+			}
+			add("1:"+first+",", "2", slices.Concat(slices.DeleteFunc(slices.Clone(creates), func(c string) bool { return first == "rot" && c == "rot" }), land)...)
+			add("1:"+first+",", "3", slices.Concat(gets, land)...)
+			land = nil
+			if first == "hold" || first == "strand" {
+				land = []string{"land=A1:create:" + part}
+			}
+			add("2:"+first+",", "3", slices.Concat(gets, land)...)
+		}
+		if len(want) != 1+8+8+7+(4*15-1+2*17)+(4*7+2*8) {
 			t.Fatalf("the hand count is %d", len(want))
 		}
 		slices.Sort(want)
