@@ -423,9 +423,13 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(x2.Begin(h.ctx, &recorded{}))
 		h.must(x2.Append(h.ctx, txn(11)))
 		h.checkpoint(x2, x2.Loaded(), 11)
+		h.must(x2.Append(h.ctx, txn(12)))
+		h.checkpoint(x2, x2.Loaded(), 12)
 		h.checkpoint(a, 3, 3)
 		h.must(a.Append(h.ctx, txn(4)))
 		h.checkpoint(a, 4, 4)
+		h.must(a.Append(h.ctx, txn(5)))
+		h.checkpoint(a, 5, 5)
 		x2.Release(h.ctx)
 		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
 
@@ -434,7 +438,7 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		atTake := s.Loaded()
 		err = s.Begin(h.ctx, state)
 		t.Logf("S took the lock at %d; Begin: %v; its term start at %d: %s", atTake, err, s.Loaded(), state)
-		if err != nil || !state.has(11) {
+		if err != nil || !state.has(12) {
 			t.Errorf("S cannot begin on the branch after a take right after a refused one, its load below through: %v, %s", err, state)
 		}
 	})
