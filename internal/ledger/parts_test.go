@@ -330,6 +330,41 @@ func TestAKeyIsLetGoOnceItIsEncoded(t *testing.T) {
 	})
 }
 
+func TestTheLastCheckpointsSizesAreThoseItsNodeWroteOrRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a := writerWith(h, Config{PartBytes: 4 << 10})
+		h.must(a.Append(h.ctx, txn(2)))
+		leases := []*kitvapb.LeaseGrant{{Id: 1, Ttl: 60}, {Id: 2, Ttl: 60}}
+		kvs := randomKVs(100, 1<<10, 4)
+		raw := 0
+		for _, lease := range leases {
+			n, _ := protodelim.MarshalTo(io.Discard, lease)
+			raw += n
+		}
+		for _, kv := range kvs {
+			n, _ := protodelim.MarshalTo(io.Discard, kv)
+			raw += n
+		}
+		h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, leases, kvs))
+		stored := 0
+		for _, k := range h.list("t/checkpoint/") {
+			data, _, err := h.mem.Get(h.ctx, k)
+			h.must(err)
+			stored += len(data)
+		}
+		if _, _, s, r := a.SinceCheckpoint(); s != stored || r != raw {
+			t.Errorf("the writer's last checkpoint stored %d and held %d, want %d and %d", s, r, stored, raw)
+		}
+		b, _ := h.open()
+		h.must(b.Load(h.ctx, &recorded{}))
+		if _, _, s, r := b.SinceCheckpoint(); s != stored || r != raw {
+			t.Errorf("the reader's last checkpoint stored %d and held %d, want %d and %d", s, r, stored, raw)
+		}
+	})
+}
+
 func TestCutReturnsTheLastIndexAndStartsTheLogsCountAnew(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
@@ -338,17 +373,17 @@ func TestCutReturnsTheLastIndexAndStartsTheLogsCountAnew(t *testing.T) {
 		for rev := int64(2); rev <= 4; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
 		}
-		if n, b := a.SinceCheckpoint(); n != 4 || b == 0 {
+		if n, b, _, _ := a.SinceCheckpoint(); n != 4 || b == 0 {
 			t.Errorf("before the cut the log took %d segments and %d bytes, want 4", n, b)
 		}
 		if at := a.Cut(); at != 4 {
 			t.Errorf("the cut is at %d, want 4", at)
 		}
-		if n, b := a.SinceCheckpoint(); n != 0 || b != 0 {
+		if n, b, _, _ := a.SinceCheckpoint(); n != 0 || b != 0 {
 			t.Errorf("after the cut the log took %d segments and %d bytes, want none", n, b)
 		}
 		h.must(a.Append(h.ctx, txn(5)))
-		if n, _ := a.SinceCheckpoint(); n != 1 || a.Cut() != 5 {
+		if n, _, _, _ := a.SinceCheckpoint(); n != 1 || a.Cut() != 5 {
 			t.Errorf("after one more segment the log took %d, want 1, and the cut is not at 5", n)
 		}
 	})

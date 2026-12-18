@@ -42,6 +42,10 @@ const (
 	maxTxnOps         = 128
 	maxRequestBytes   = 1536 << 10
 	grpcOverheadBytes = 512 << 10
+
+	storedPerSegment = 4 << 10
+	mostSegments     = 20_000
+	checkpointBytes  = 64 << 20
 )
 
 var (
@@ -66,9 +70,8 @@ type Config struct {
 	QuotaBytes int64
 	// Memory is the limit on the memory of the process's container, 0 when nothing limits it.
 	Memory int64
-	// A checkpoint is written once the log after the last one has this many segments, or this many bytes and no
-	// fewer than the state has.
-	CheckpointSegments, CheckpointBytes int
+	// CheckpointSegments is the fewest segments after which a checkpoint is written.
+	CheckpointSegments int
 	// TLS, when not nil, is how the etcd API is served; nil serves it in plain text.
 	TLS *tls.Config
 	// GRPCMetrics, when not nil, counts every call the node serves.
@@ -283,7 +286,6 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
-	s.checkpoint(ctx, nil)
 	for {
 		var batch []*proposal
 		select {
@@ -543,6 +545,14 @@ func (s *Server) Checkpoint(ctx context.Context) error {
 	}
 }
 
+// due says whether the log since the last checkpoint has grown as much as a checkpoint costs, which is as much as the
+// state is large: a segment more for each storedPerSegment bytes the last one stored, mostSegments at most, or as many
+// bytes as it held before compression.
+func (s *Server) due(segments, size, stored, raw int) bool {
+	every := s.CheckpointSegments
+	return segments >= max(every, min(mostSegments, every+stored/storedPerSegment)) || size >= max(checkpointBytes, raw)
+}
+
 // checkpoint writes a checkpoint once the log after the last one is long enough, or when done is given, and then asks
 // for a collection, which only done waits for. The committer calls it between two batches, where the state and the
 // log's end agree; the upload runs beside it.
@@ -550,15 +560,8 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 	if s.Ledger == nil {
 		return
 	}
-	n, b := s.Ledger.SinceCheckpoint()
-	if done == nil && n < s.CheckpointSegments {
-		// A checkpoint costs as much as the state is large: the log must have grown as much to be worth one.
-		s.mu.RLock()
-		live := s.kv.LiveBytes()
-		s.mu.RUnlock()
-		if int64(b) < max(int64(s.CheckpointBytes), live) {
-			return
-		}
+	if done == nil && !s.due(s.Ledger.SinceCheckpoint()) {
+		return
 	}
 	if !s.checkpointing.CompareAndSwap(false, true) {
 		if done != nil {

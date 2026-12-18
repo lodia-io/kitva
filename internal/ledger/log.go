@@ -39,12 +39,15 @@ func (l *Ledger) start(ctx context.Context, state State) error {
 	return nil
 }
 
-// follow reads the log by index: the next one alone, then windows that double up to 64, 16 reads in flight, each
-// applied in order up to its first absent index. A read that was cut is sent again only once every earlier one of its
-// window is in, so one at a time: those cut together, since they share a slow link, would all be cut again. A branch
-// reads its source's log up to through, in windows that end there, since the source writes on past it.
+// follow reads the log by index: the next one alone, then windows that double up to 64, every read of a window at once,
+// each applied in order up to its first absent index. A window holds no more than windowBytes at the size of the last
+// window's largest entry, so a window of large entries after one of small ones is the last that may hold more. A read
+// that was cut is sent again only once every earlier one of its window is in, so one at a time: those cut together, since
+// they share a slow link, would all be cut again. A branch reads its source's log up to through, in windows that end
+// there, since the source writes on past it.
 func (l *Ledger) follow(ctx context.Context, state State) error {
-	for n := uint64(1); ; n = min(2*n, 64) {
+	var largest int
+	for n := uint64(1); ; n = min(2*n, 64, uint64(max(1, windowBytes/largest))) {
 		next := l.loaded.Load() + 1
 		log, count := l.Prefix, n
 		if l.root != nil && next <= l.root.Through {
@@ -54,7 +57,6 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		sizes := make([]int, count)
 		done := make([]chan struct{}, count)
 		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(16)
 		for i := range segments {
 			done[i] = make(chan struct{})
 			g.Go(func() error {
@@ -73,6 +75,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		if err := g.Wait(); err != nil {
 			return err
 		}
+		largest = max(1, slices.Max(sizes))
 		for i, segment := range segments {
 			if segment == nil {
 				if log != l.Prefix {
@@ -93,6 +96,8 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		}
 	}
 }
+
+const windowBytes = 64 << 20
 
 // restore brings the state to the newest checkpoint that reads whole, from the newest down to the highest floor this
 // node has read, and below them, while that floor is 0, to where the log begins: the empty state at revision 1, or a
@@ -187,6 +192,7 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 	for _, n := range c.header.TermStarts {
 		l.starts[n] = true
 	}
+	l.lastStored, l.lastRaw = c.stored, c.raw
 	l.mu.Unlock()
 	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", c.header.Revision, "leases", len(c.leases), "keys", len(c.kvs), "parts", len(c.header.Parts), "bytes", c.stored)
 }

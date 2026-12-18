@@ -52,7 +52,7 @@ const (
 
 func TestTwoWriters(t *testing.T) {
 	paced(t)
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 120_000, 18_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 140_000, 26_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -154,6 +154,7 @@ type slot struct {
 
 type instance struct {
 	p          *sim.Process
+	ctx        context.Context
 	cancelOpen context.CancelFunc
 	stop       context.CancelFunc
 
@@ -242,7 +243,7 @@ func (w *world) start(s *slot) bool {
 	defer cancelOpen()
 	serveCtx, stop := context.WithCancel(context.Background())
 	defer stop()
-	in := &instance{cancelOpen: cancelOpen, stop: stop}
+	in := &instance{ctx: serveCtx, cancelOpen: cancelOpen, stop: stop}
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -256,7 +257,7 @@ func (w *world) start(s *slot) bool {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true
 	}
-	n := NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: simCheckpoints, CheckpointBytes: 1 << 30})
+	n := NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: simCheckpoints})
 	in.mu.Lock()
 	in.node = n
 	if in.killed {
@@ -330,6 +331,7 @@ func (w *world) segment(j journal.Journal, n uint64) (*kitvapb.Segment, error) {
 
 func (w *world) client(id int, s *slot) {
 	defer w.clients.Done()
+	var asked *instance
 	for {
 		w.mu.Lock()
 		over := w.over || w.acked >= simWrites
@@ -341,6 +343,10 @@ func (w *world) client(id int, s *slot) {
 		if n == nil {
 			time.Sleep(simPoll)
 			continue
+		}
+		if in != asked {
+			asked = in
+			_ = n.Checkpoint(in.ctx)
 		}
 		acked := 0
 		v, rev, err := w.read(id, n)
@@ -365,6 +371,7 @@ func (w *world) client(id int, s *slot) {
 			w.r.Logf("%s is stopped in order after %d writes", in.p.Name(), acked)
 			in.stopInOrder()
 		case simWrites:
+			time.Sleep(simApart / 2)
 			close(w.finished)
 		}
 	}

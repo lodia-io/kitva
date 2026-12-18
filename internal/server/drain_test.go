@@ -32,7 +32,7 @@ func startAtTheDefaults(t *testing.T, j journal.Journal, address string, ask ask
 	if err != nil {
 		t.Fatal(err)
 	}
-	n = &testNode{Node: NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: 1 << 30, CheckpointBytes: 1 << 30}), gate: g, done: make(chan error, 1)}
+	n = &testNode{Node: NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: 1 << 30}), gate: g, done: make(chan error, 1)}
 	lis := bufconn.Listen(1 << 16)
 	conn, err := grpc.NewClient("passthrough:///"+address, grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }))

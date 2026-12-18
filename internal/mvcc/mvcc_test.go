@@ -98,7 +98,7 @@ func TestEachVersionWeighsItsKeyItsValueAnd256Bytes(t *testing.T) {
 
 func state(s *Store) string {
 	live, history := s.Weights()
-	out := fmt.Sprintf("revision %d, %d keys of %d bytes weighing %d and a history of %d:", s.Rev(), s.Keys(), s.LiveBytes(), live, history)
+	out := fmt.Sprintf("revision %d, %d keys weighing %d and a history of %d:", s.Rev(), s.Keys(), live, history)
 	for _, kv := range s.Snapshot(s.Rev() + 1) {
 		out += fmt.Sprintf(" %s=%s@%d", kv.Key, kv.Value, kv.ModRevision)
 	}

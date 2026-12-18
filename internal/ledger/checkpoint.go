@@ -21,17 +21,19 @@ import (
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protodelim"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/journal"
 )
 
-// SinceCheckpoint returns how many segments and bytes the log took since the last Cut.
-func (l *Ledger) SinceCheckpoint() (segments, size int) {
+// SinceCheckpoint returns how many segments and bytes the log took since the last Cut, and how many bytes the last
+// checkpoint this node wrote or read holds in the journal and held before compression.
+func (l *Ledger) SinceCheckpoint() (segments, size, stored, raw int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.sinceCkptN, l.sinceCkptB
+	return l.sinceCkptN, l.sinceCkptB, l.lastStored, l.lastRaw
 }
 
 // Cut returns the index of the last segment, where a checkpoint taken now stands, and starts the count of what the log
@@ -134,6 +136,9 @@ func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.Chec
 		return err
 	}
 	l.knowWhole(at)
+	l.mu.Lock()
+	l.lastStored, l.lastRaw = w.stored+object.Len(), w.raw
+	l.mu.Unlock()
 	l.Log.InfoContext(ctx, "checkpoint written", "index", at, "revision", header.Revision, "leases", len(leases), "keys", len(kvs), "parts", len(header.Parts), "bytes", w.stored+object.Len())
 	return nil
 }
@@ -161,6 +166,7 @@ type parts struct {
 	free    chan *bytes.Buffer
 	filled  int
 	stored  int
+	raw     int
 	sent    []string
 	written [][]byte
 }
@@ -193,6 +199,7 @@ func (w *parts) add(m proto.Message) error {
 	}
 	n, err := protodelim.MarshalTo(w.enc, m)
 	w.filled += n
+	w.raw += n
 	return err
 }
 
@@ -310,8 +317,8 @@ type checkpoint struct {
 	header *kitvapb.CheckpointHeader
 	leases []*kitvapb.LeaseGrant
 	kvs    []*mvccpb.KeyValue
-	// stored is the bytes of its objects.
-	stored int
+	// stored is the bytes of its objects, and raw those of its leases and keys before compression.
+	stored, raw int
 }
 
 func newDecoder(data []byte) (*zstd.Decoder, error) {
@@ -432,6 +439,7 @@ func (c *checkpoint) decode(in *bufio.Reader) error {
 		case err != nil:
 			return err
 		}
+		c.raw += protowire.SizeBytes(proto.Size(m))
 		if lease {
 			c.leases = append(c.leases, m.(*kitvapb.LeaseGrant))
 		} else {

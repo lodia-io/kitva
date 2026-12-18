@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strconv"
@@ -784,6 +785,64 @@ func TestACheckpointBoundsTheLog(t *testing.T) {
 	}
 	if n, at := counter(t, b.client); n != 100 || at != rev {
 		t.Fatalf("the counter is %d at %d", n, at)
+	}
+}
+
+func TestACheckpointWaitsForOneSegmentMoreForEach4KiBTheLastOneStored(t *testing.T) {
+	a := startNode(t, testBucket(t), "t/", func(c *Config) { c.CheckpointSegments = 10 })
+	a.waitServing(t)
+	src := rand.NewChaCha8([32]byte{})
+	for i := range 4 {
+		value := make([]byte, 64<<10)
+		_, _ = src.Read(value)
+		if _, err := a.client.Put(short(t), fmt.Sprint("/k/", i), string(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpointNow(t, a)
+	_, _, stored, _ := a.Ledger.SinceCheckpoint()
+	due := 10 + stored/storedPerSegment
+	written := a.Checkpoints.Load()
+	for i := 0; a.Checkpoints.Load() == written; i++ {
+		if n, _, _, _ := a.Ledger.SinceCheckpoint(); n == due-1 {
+			time.Sleep(time.Second)
+			break
+		}
+		if _, err := a.client.Put(short(t), "/small", strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.Checkpoints.Load() != written {
+		t.Fatalf("a checkpoint was written before %d segments followed one that stored %d bytes", due, stored)
+	}
+	if _, err := a.client.Put(short(t), "/small", "last"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a checkpoint after its segments", func() bool { return a.Checkpoints.Load() > written })
+}
+
+func TestACheckpointIsDueAfterSegmentsForWhatTheLastStoredOrBytesForWhatItHeld(t *testing.T) {
+	for _, c := range []struct {
+		every, segments, size, stored, raw int
+		due                                bool
+	}{
+		{4096, 4095, 0, 0, 0, false},
+		{4096, 4096, 0, 0, 0, true},
+		{4096, 4096, 0, 4 << 10, 0, false},
+		{4096, 4097, 0, 4 << 10, 0, true},
+		{4096, 19_999, 0, 1 << 40, 0, false},
+		{4096, 20_000, 0, 1 << 40, 0, true},
+		{30_000, 29_999, 0, 1 << 40, 0, false},
+		{30_000, 30_000, 0, 1 << 40, 0, true},
+		{4096, 0, 64<<20 - 1, 0, 0, false},
+		{4096, 0, 64 << 20, 0, 0, true},
+		{4096, 0, 100 << 20, 0, 100<<20 + 1, false},
+		{4096, 0, 100<<20 + 1, 0, 100<<20 + 1, true},
+	} {
+		s := &Server{Config: Config{CheckpointSegments: c.every}}
+		if got := s.due(c.segments, c.size, c.stored, c.raw); got != c.due {
+			t.Errorf("every %d, %d segments and %d bytes after one that stored %d and held %d: due %v, want %v", c.every, c.segments, c.size, c.stored, c.raw, got, c.due)
+		}
 	}
 }
 

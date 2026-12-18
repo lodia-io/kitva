@@ -7,6 +7,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"go.etcd.io/etcd/api/v3/mvccpb"
 )
 
 func TestASuccessorPausedInBeginDoesNotServe(t *testing.T) {
@@ -643,4 +646,39 @@ func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAWindowOfTheLogIsReadAtOnceAndTheOneAfterALargeEntryHoldsNoMoreThanWindowBytes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		const large = 6 << 20
+		for rev := int64(2); a.Loaded() < 60; rev++ {
+			records := txn(rev)
+			if a.Loaded()+1 == 10 {
+				records[0].GetTxn().Events = []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("k"), Value: make([]byte, large)}}}
+			}
+			h.must(a.Append(h.ctx, records))
+		}
+		b, bw := h.open()
+		bw.on("read", "t/log/*", hold, every, meanwhile(func() { time.Sleep(time.Second) })).open()
+		state := &recorded{}
+		h.must(b.Load(h.ctx, state))
+		if !state.has(60) {
+			t.Errorf("the load ended with %s", state)
+		}
+		var windows []int
+		var last time.Time
+		for _, s := range bw.sent("read", "t/log/*") {
+			if s.at != last {
+				windows = append(windows, 0)
+				last = s.at
+			}
+			windows[len(windows)-1]++
+		}
+		if want := []int{1, 2, 4, 8, windowBytes / large, 2 * (windowBytes / large)}; !slices.Equal(windows[:len(want)], want) {
+			t.Errorf("the log was read in windows of %v, want %v first", windows, want)
+		}
+	})
 }

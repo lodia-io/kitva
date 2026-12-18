@@ -23,13 +23,17 @@ PRICES = {
 
 MONTH = 730 * 3600
 GB = 2**30
+# A checkpoint comes after CHECKPOINT_SEGMENTS appends and one more for each STORED_PER_SEGMENT bytes the last one
+# stored, MOST_SEGMENTS at most (internal/server/server.go).
 CHECKPOINT_SEGMENTS = 4096
+STORED_PER_SEGMENT = 4096
+MOST_SEGMENTS = 20_000
 PART_BYTES = 6 * 2**20
 # What a checkpoint and the collection after it send (internal/ledger/checkpoint.go), each a write: the create of its
-# header object; the lists of the checkpoints and of the pins; the replace of the lock that raises its floor; the delete
-# of the objects it lets go; and a trim, which is a DeleteObjects too, for each 100 of the segments it lets go. A create
-# of a part for each PART_BYTES of its upload comes on top.
-CHECKPOINT_REQUESTS = {"create": 1, "list": 2, "replace": 1, "delete": 1, "trim": math.ceil(CHECKPOINT_SEGMENTS / 100)}
+# header object; the lists of the checkpoints and of the pins; the replace of the lock that raises its floor; and the
+# delete of the objects it lets go. A trim, which is a DeleteObjects too, for each 100 of the segments it lets go, and
+# a create of a part for each PART_BYTES of its upload come on top.
+CHECKPOINT_REQUESTS = {"create": 1, "list": 2, "replace": 1, "delete": 1}
 OPS = ("append", "replace", "list", "trim", "create", "delete", "get", "read")
 
 BEFORE = (
@@ -116,8 +120,8 @@ def rates(figures):
 def price(kind, figures):
     """The month's price of the window's appends and reads and of the checkpoints, or None where kind has no price.
 
-    A checkpoint and its collection come once in CHECKPOINT_SEGMENTS appends, so whether the window holds one is chance:
-    the window prices only the appends and the reads, and a checkpoint is priced from its appends' rate.
+    A checkpoint and its collection come once in thousands of appends, so whether the window holds one is chance: the
+    window prices only the appends and the reads, and a checkpoint is priced from its appends' rate.
     """
     rate = rates(figures)
     if kind not in PRICES or rate is None:
@@ -125,8 +129,10 @@ def price(kind, figures):
     p = PRICES[kind]
     requests = MONTH * (rate["append"] * p["write"] + (rate["get"] + rate["read"]) * p["read"])
     upload = float(figures["store_bytes"])
-    checkpoint = (sum(CHECKPOINT_REQUESTS.values()) + upload // PART_BYTES) * p["write"] + upload / GB * p["upload_gb"]
-    return requests, MONTH * rate["append"] / CHECKPOINT_SEGMENTS * checkpoint
+    segments = min(MOST_SEGMENTS, CHECKPOINT_SEGMENTS + upload // STORED_PER_SEGMENT)
+    writes = sum(CHECKPOINT_REQUESTS.values()) + math.ceil(segments / 100) + upload // PART_BYTES
+    checkpoint = writes * p["write"] + upload / GB * p["upload_gb"]
+    return requests, MONTH * rate["append"] / segments * checkpoint
 
 
 def column(kind, figures, ops):
@@ -171,8 +177,10 @@ def render(runs):
         return "\n".join(lines)
     note = (
         f"Prices of eu-central-1 read on {PRICES_READ}, a month of 730 hours. The requests at rest are the window's appends and reads; "
-        f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends, is priced as the create of its header object and of a part for each "
-        f"{PART_BYTES // 2**20} MiB of its upload, its upload and the {sum(CHECKPOINT_REQUESTS.values()) - 1} other requests of its collection. "
+        f"a checkpoint, one in {CHECKPOINT_SEGMENTS:,} appends and one more for each {STORED_PER_SEGMENT // 2**10} KiB of its upload, "
+        f"{MOST_SEGMENTS:,} at most, is priced as the create of its header object and of a part for each "
+        f"{PART_BYTES // 2**20} MiB of its upload, its upload, the {sum(CHECKPOINT_REQUESTS.values()) - 1} other requests of its collection "
+        "and a trim for each 100 appends. "
         "Its upload is counted at the weight of what lives, which beside the keys and values counts 256 bytes for each version and each lease, "
         "and as if nothing compressed it. The upload of the appended bytes, under 1 % of the figure, is not counted."
     )

@@ -100,6 +100,9 @@ type Ledger struct {
 	validUntil time.Time
 	sinceCkptN int
 	sinceCkptB int
+	// lastStored and lastRaw are the bytes of the last checkpoint this node wrote or read, in the journal and before
+	// compression.
+	lastStored, lastRaw int
 	// starts holds the indexes of the terms' first segments, which a collection keeps.
 	starts map[uint64]bool
 	// want is the floor a collection asks the lock for, and raised says that it has asked; written is closed and
