@@ -387,3 +387,24 @@ func TestTwoLateAppendsPutBackInARowAreReadAndRestoredPast(t *testing.T) {
 		})
 	}
 }
+
+func TestAWriterEndsWhenWhatItPackedDoesNotUnpackAsTheSegment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		h.must(a.Append(h.ctx, txn(2)))
+		raw, err := proto.Marshal(&kitvapb.Segment{Term: a.Term(), Writer: a.id, Records: txn(3)})
+		h.must(err)
+		var other packer
+		_, err = other.pack(raw, true)
+		h.must(err)
+		a.out = other
+		if err := a.Append(h.ctx, txn(3)); err == nil || errors.Is(err, ErrFenced) {
+			t.Errorf("the writer went on with %v", err)
+		}
+		if got := h.mem.Indexes("t/"); !slices.Equal(got, []uint64{1, 2}) {
+			t.Errorf("the log holds %v", got)
+		}
+	})
+}

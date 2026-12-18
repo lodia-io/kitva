@@ -291,10 +291,12 @@ func (l *Ledger) stuckFrom(at time.Time) {
 }
 
 // Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
-// segment is there instead, and this ledger must not be used again. The segment is packed once, and the stream goes on
-// from it only once it landed. An append that was cut, and a read that was as it settled whose segment is there, are sent
-// again with twice as long, four times the first limit at most; an answer of the read that does not match its sum is no
-// answer, and does not settle it.
+// segment is there instead, and this ledger must not be used again. The segment is packed once and unpacked once before
+// it is sent, with a decoder of this writer's own, which ends the writer if the segment does not come out: an entry
+// that does not would cost every entry after it up to the next stream's beginning, and no other copy exists. The
+// stream goes on from it only once it landed. An append that was cut, and a read that was as it settled whose segment
+// is there, are sent again with twice as long, four times the first limit at most; an answer of the read that does not
+// match its sum is no answer, and does not settle it.
 func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	raw, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
 	if err != nil {
@@ -307,6 +309,9 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	data, err := l.out.pack(raw, begins)
 	if err != nil {
 		return err
+	}
+	if _, err := l.own.unpack(data); err != nil {
+		return fmt.Errorf("ledger: what this writer packed does not unpack: %w", err)
 	}
 	n := l.loaded.Load() + 1
 	k := key(l.Prefix, "log", n)

@@ -95,8 +95,9 @@ type Ledger struct {
 	// in unpacks what this ledger reads, and refused is the last index whose refusal made a pass restore.
 	in      unpacker
 	refused uint64
-	// out packs what this ledger appends.
+	// out packs what this ledger appends, and own unpacks it before it is sent, as a reader will.
 	out packer
+	own unpacker
 
 	mu sync.Mutex
 	// lock is the last version of the lock known to have been in the journal while this ledger held it, under lockTag.
