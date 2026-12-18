@@ -226,6 +226,9 @@ func TestPod(t *testing.T) {
 		}
 		peak := history()
 		t.Logf("the peak of the history: %d MiB", peak>>20)
+		if peak == 0 {
+			t.Error("no history was read from /metrics")
+		}
 		if peak >= 128<<20 {
 			t.Errorf("the history weighed up to %d MiB, want less than 128, twice its least size of an eighth of 512 MiB", peak>>20)
 		}

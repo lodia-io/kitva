@@ -182,6 +182,11 @@ func (s *store) phase(what string, f func()) {
 	if peak >= memory {
 		t.Errorf("%s peaked at %d MiB, want less than the container's %d", what, peak>>20, memory>>20)
 	}
+	for _, name := range []string{"kitva_history_bytes", "kitva_live_bytes"} {
+		if _, ok := m[name]; !ok {
+			t.Errorf("after %s /metrics has no %s", what, name)
+		}
+	}
 	if history > bound+slack {
 		t.Errorf("in %s the history weighed %d MiB, want no more than %d MiB past its bound of %d", what, history>>20, slack>>20, bound>>20)
 	}

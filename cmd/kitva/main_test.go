@@ -517,6 +517,9 @@ func TestRunSetsGosLimitTo90PercentOfTheContainersMemoryOrElseTheMachines(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GOMEMLIMIT", "")
+	t.Setenv("AUTOMEMLIMIT", "")
+	os.Unsetenv("AUTOMEMLIMIT")
 	before := debug.SetMemoryLimit(math.MaxInt64)
 	t.Cleanup(func() { debug.SetMemoryLimit(before) })
 	r := start(t, "-memory")
@@ -540,6 +543,7 @@ func TestRunLeavesGosLimitAsItIsWithGOMEMLIMITInTheEnvironment(t *testing.T) {
 func TestRunWarnsOnceWhenGosLimitCannotBeSetAndServes(t *testing.T) {
 	before := debug.SetMemoryLimit(-1)
 	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	t.Setenv("GOMEMLIMIT", "")
 	t.Setenv("AUTOMEMLIMIT", "abc")
 	var lines logged
 	r := startLogging(t, slog.New(slog.NewTextHandler(&lines, nil)), "-memory")
