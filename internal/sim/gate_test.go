@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -105,7 +106,7 @@ func operations(prefix string) []operation {
 }
 
 func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing.T) {
-	for _, answer := range []error{nil, journal.ErrRefused, errors.New("cut")} {
+	for _, answer := range []error{nil, journal.ErrNotFound, journal.ErrRefused, errors.New("cut")} {
 		for _, o := range operations("t/") {
 			j := &echo{answer: answer}
 			want := o.call(context.Background(), &echo{answer: answer})
@@ -121,8 +122,12 @@ func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing
 			if got != want {
 				t.Errorf("%s answering %v answers %q through the gate, want %q", o.name, answer, got, want)
 			}
-			if calls := j.calls(); !slices.Equal(calls, []string{o.sends}) {
-				t.Errorf("%s reaches the journal as %q, want %q", o.name, calls, o.sends)
+			sends := []string{o.sends}
+			if o.name == "read" {
+				sends = []string{o.sends, o.sends}
+			}
+			if calls := j.calls(); !slices.Equal(calls, sends) {
+				t.Errorf("%s reaches the journal as %q, want %q", o.name, calls, sends)
 			}
 			steps := res.steps()
 			if len(steps) != 1 || steps[0].Call != "A1:"+o.step {
@@ -132,13 +137,43 @@ func TestEveryOperationIsOneStepWithTheAnswerOfTheJournalAndItsFaults(t *testing
 			if o.write {
 				faults = []choice{{kind: fail}, {kind: lose}, {kind: strand}, {kind: hold}, {kind: drop}, {kind: stall}, {kind: kill}, {kind: pause}}
 			}
-			if o.name == "read" {
+			if o.name == "read" && answer == nil {
 				faults = slices.Insert(faults, 1, choice{kind: garble})
 			}
 			if !slices.Equal(steps[0].Choices, faults) {
 				t.Errorf("%s may %v, want %v", o.name, steps[0].Choices, faults)
 			}
 		}
+	}
+}
+
+func TestAReadMayBeAnsweredWithAByteChangedOnlyWhereItsIndexHoldsAnEntryAtItsStep(t *testing.T) {
+	res := run(t, Options{}, nil, nil, func(r *Run) {
+		j := mem.New()
+		a, b := r.Process("A", nil).Gate(j, ""), r.Process("B", nil).Gate(j, "")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_, _ = a.Read(ctx, "t/", 1)
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = a.Append(ctx, "t/", 1, []byte("abcd")) })
+		wg.Go(func() { _, _ = b.Read(ctx, "t/", 1) })
+		wg.Wait()
+		_ = a.Trim(ctx, "t/", 1)
+		_, _ = a.Read(ctx, "t/", 1)
+		_ = a.Append(ctx, "t/", 1, nil)
+		_, _ = a.Read(ctx, "t/", 1)
+	})
+	if len(res.failures) > 0 {
+		t.Fatal(res.failures)
+	}
+	var garbled []string
+	for _, s := range res.steps() {
+		if slices.Contains(s.Choices, choice{kind: garble}) {
+			garbled = append(garbled, s.Call)
+		}
+	}
+	if len(res.steps()) != 7 || !slices.Equal(garbled, []string{"B1:read:t/log/00000000000000000001"}) {
+		t.Errorf("a byte may be changed in the answers of %q, want of B's read alone, of the steps\n%s", garbled, strings.Join(lines(res), "\n"))
 	}
 }
 
@@ -153,7 +188,7 @@ func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
 			for _, o := range operations(prefix) {
 				_ = o.call(ctx, g)
 			}
-			if calls := j.calls(); len(calls) != 8 {
+			if calls := slices.Compact(j.calls()); len(calls) != 8 {
 				r.Errorf("the journal got %q", calls)
 			}
 		})

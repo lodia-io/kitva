@@ -12,10 +12,10 @@
 // arriving stays in flight, and then each lands in the order above; its process is killed or paused; a held call lands;
 // a paused process resumes. An object of a checkpoint has three more: its create lands with a byte changed for good, once
 // in a run, a read of it is answered with a byte changed once, or the store answers that read and every read of an object
-// of a checkpoint sent after it with an error until the heal. A read of an entry of a log has one more: it is answered
-// with a byte changed once. A question from one process to another is a step too, whose one departure is that it fails.
-// When nothing is pending, time moves to the next timer. Once the scenario heals, a stall and an outage end, every held
-// call lands, every paused process resumes, and the steps after it make no departure.
+// of a checkpoint sent after it with an error until the heal. A read of a log at an index that holds an entry has one more:
+// it is answered with a byte changed once. A question from one process to another is a step too, whose one departure is
+// that it fails. When nothing is pending, time moves to the next timer. Once the scenario heals, a stall and an outage
+// end, every held call lands, every paused process resumes, and the steps after it make no departure.
 package sim
 
 import (
@@ -409,10 +409,11 @@ func (r *Run) land(c *call) string {
 // choices lists what a step may do besides letting first through: each other pending call through instead, a
 // fault on first or its process, a held call landing, a paused process resuming. A read that takes effect and is
 // answered with an error is a read that failed, so only a write offers lose and strand. A rot is offered while nothing
-// has rotted, since two checkpoints are kept for one damage. Only the first step after time moved
-// offers a stall, to keep the search small: one that begins between two steps of an instant is not searched. A question
-// to another process offers its failure alone and goes before no other call, for the same reason.
-func (r *Run) choices(first *call, moved bool) []choice {
+// has rotted, since two checkpoints are kept for one damage. A read of a log offers a garble only where holds says that
+// its index holds an entry, since elsewhere the answer has no byte to change. Only the first step after time moved offers
+// a stall, to keep the search small: one that begins between two steps of an instant is not searched. A question to
+// another process offers its failure alone and goes before no other call, for the same reason.
+func (r *Run) choices(first *call, moved, holds bool) []choice {
 	if first.to != "" {
 		return []choice{{kind: fail}}
 	}
@@ -434,7 +435,7 @@ func (r *Run) choices(first *call, moved bool) []choice {
 	switch {
 	case first.object && first.op == "get":
 		out = append(out, choice{kind: garble}, choice{kind: outage})
-	case first.op == "read":
+	case holds:
 		out = append(out, choice{kind: garble})
 	}
 	out = append(out, choice{kind: hold}, choice{kind: drop})
@@ -480,7 +481,14 @@ func (r *Run) step() bool {
 	now := time.Now()
 	s := Step{N: r.steps, Call: first.name, Did: choice{kind: answer}}
 	if !r.healed {
-		s.Choices = r.choices(first, !now.Equal(r.stepped))
+		holds := false
+		if first.op == "read" {
+			r.mu.Unlock()
+			a := first.do(first.ctx)
+			holds = a.err == nil && len(a.data) > 0
+			r.mu.Lock()
+		}
+		s.Choices = r.choices(first, !now.Equal(r.stepped), holds)
 	}
 	if first.to == "" {
 		r.stepped = now
