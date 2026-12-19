@@ -447,6 +447,9 @@ func TestABranchWhoseSourceLacksAnIndexThroughThroughDoesNotServe(t *testing.T) 
 		if loaded == nil || begun == nil {
 			t.Errorf("the branch's node goes on though its source lacks index 3, at or below through %d: Load %v, Begin %v", root.Through, loaded, begun)
 		}
+		if state.restores != 1 {
+			t.Errorf("Begin restored after an error that is no entry's refusal: %s", state)
+		}
 	})
 }
 

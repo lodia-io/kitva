@@ -105,8 +105,7 @@ type Ledger struct {
 	lock       *kitvapb.Lock
 	lockTag    string
 	validUntil time.Time
-	// goes says that the last entry this ledger packed landed and the next goes on with its stream, which a Cut and a
-	// term's start end.
+	// goes says that the next entry goes on with the stream of the last, which landed, until a Cut.
 	goes       bool
 	sinceCkptN int
 	sinceCkptB int

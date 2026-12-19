@@ -91,8 +91,8 @@ func TestAnEntryChangedInAnyByteEmptyOutOfOrderOrOfAnotherStreamIsRefusedWithNoL
 		if n := allocated(func() { _, err = u.unpack(data) }); n > most {
 			t.Errorf("%s allocated %d bytes", what, n)
 		}
-		if !errors.Is(err, errEntry) {
-			t.Errorf("%s was not refused: %v", what, err)
+		if err == nil {
+			t.Errorf("%s was not refused", what)
 		}
 	}
 	read := func(what string, u *unpacker, data []byte) {
@@ -251,34 +251,52 @@ func TestAnEntryRefusedHasTheNextPassRestoreOnceAfterReadingItForPatience(t *tes
 }
 
 func TestABeginPastDamageThatANewerCheckpointCovers(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		h := newHarness(t)
-		defer h.close()
-		a, _ := writer(h)
-		h.must(a.Append(h.ctx, txn(2)))
-		h.checkpoint(a, 2)
-		h.must(a.Append(h.ctx, txn(3)))
-		h.must(a.Append(h.ctx, txn(4)))
-		b, bw := h.open()
-		bw.on("read", key("t/", "log", 4), wrong, every)
-		state := &recorded{}
-		ctx, cancel := context.WithTimeout(h.ctx, 4*b.patience())
-		defer cancel()
-		for range 2 {
-			if err := b.Load(ctx, state); !errors.Is(err, errEntry) {
-				t.Fatalf("a pass over the damage ended with %v", err)
-			}
-		}
-		h.must(a.Append(h.ctx, txn(5)))
-		h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: 5}, nil, nil))
-		h.must(a.Append(h.ctx, txn(6)))
-		a.Release(h.ctx)
-		h.must(b.Acquire(h.ctx, func() {}))
-		h.must(b.Begin(h.ctx, state))
-		if !state.has(6) || state.restored != 5 {
-			t.Errorf("the writer begins with %s", state)
-		}
-	})
+	var p packer
+	noSegment, err := p.pack([]byte{0xff}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		damage func([]byte) []byte
+	}{
+		{"a byte changed", flip(func(n int) int { return n / 2 })},
+		{"an entry that does not parse", func([]byte) []byte { return summed([]byte{0xff}) }},
+		{"a segment that does not parse", func([]byte) []byte { return noSegment }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				defer h.close()
+				a, _ := writer(h)
+				h.must(a.Append(h.ctx, txn(2)))
+				h.checkpoint(a, 2)
+				h.must(a.Append(h.ctx, txn(3)))
+				h.must(a.Append(h.ctx, txn(4)))
+				data, err := h.mem.Read(h.ctx, "t/", 4)
+				h.must(err)
+				b, bw := h.open()
+				bw.Journal = replaced{h.mem, 4, c.damage(data)}
+				state := &recorded{}
+				ctx, cancel := context.WithTimeout(h.ctx, 4*b.patience())
+				defer cancel()
+				for range 2 {
+					if err := b.Load(ctx, state); !errors.Is(err, errEntry) {
+						t.Fatalf("a pass over the damage ended with %v", err)
+					}
+				}
+				h.must(a.Append(h.ctx, txn(5)))
+				h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: 5}, nil, nil))
+				h.must(a.Append(h.ctx, txn(6)))
+				a.Release(h.ctx)
+				h.must(b.Acquire(h.ctx, func() {}))
+				h.must(b.Begin(h.ctx, state))
+				if !state.has(6) || state.restored != 5 {
+					t.Errorf("the writer begins with %s", state)
+				}
+			})
+		})
+	}
 }
 
 func TestAStreamAcrossACheckpointATakeoverAndAFailedCheckpointReadsBackAsWritten(t *testing.T) {

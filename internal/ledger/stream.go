@@ -71,33 +71,21 @@ func (p *packer) pack(raw []byte, begins bool) ([]byte, error) {
 // next.
 type unpacker struct {
 	dec *zstd.Decoder
-	in  feed
+	in  bytes.Reader
 	raw bytes.Buffer
 	// going says that the last entry given came out whole, so the next may go on with its stream.
 	going bool
 }
 
-// feed gives the decoder one entry's data and no more.
-type feed struct{ data []byte }
-
-func (f *feed) Read(p []byte) (int, error) {
-	if len(f.data) == 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	n := copy(p, f.data)
-	f.data = f.data[n:]
-	return n, nil
-}
-
-// unpack returns the segment's bytes that an entry holds, which are the unpacker's until its next call. Nothing of an
-// entry that does not match its sum is decoded, so the decoder keeps its place.
+// unpack returns the segment's bytes that an entry holds, which are the unpacker's until its next call, or why the entry
+// is refused. Nothing of an entry that does not match its sum is decoded, so the decoder keeps its place.
 func (u *unpacker) unpack(data []byte) ([]byte, error) {
 	if !whole(data) {
-		return nil, fmt.Errorf("%w: it does not match its sum", errEntry)
+		return nil, errors.New("it does not match its sum")
 	}
 	e := &kitvapb.Entry{}
 	if err := proto.Unmarshal(data[4:], e); err != nil {
-		return nil, fmt.Errorf("%w: %w", errEntry, err)
+		return nil, err
 	}
 	going := u.going
 	u.going = false
@@ -114,14 +102,14 @@ func (u *unpacker) unpack(data []byte) ([]byte, error) {
 			return nil, err
 		}
 	case e.Begins != 0:
-		return nil, fmt.Errorf("%w: it begins a stream of format %d, which this node does not know", errEntry, e.Begins)
+		return nil, fmt.Errorf("it begins a stream of format %d, which this node does not know", e.Begins)
 	case !going:
-		return nil, fmt.Errorf("%w: it goes on from an entry this node did not read", errEntry)
+		return nil, errors.New("it goes on from an entry this node did not read")
 	}
-	u.in.data = e.Data
+	u.in.Reset(e.Data)
 	u.raw.Reset()
 	if _, err := io.CopyN(&u.raw, u.dec, int64(e.Size)); err != nil || crc32.Checksum(u.raw.Bytes(), castagnoli) != e.Sum {
-		return nil, fmt.Errorf("%w: its segment does not come out as its size and sum say", errEntry)
+		return nil, errors.New("its segment does not come out as its size and sum say")
 	}
 	u.going = true
 	return u.raw.Bytes(), nil

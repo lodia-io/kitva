@@ -94,7 +94,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 					l.refused, l.again = next+uint64(i), true
 					l.Log.WarnContext(ctx, "an entry of the log is refused; the next pass restores", "key", k, "err", err)
 				}
-				return fmt.Errorf("ledger: %s: %w", k, err)
+				return fmt.Errorf("%w: %s: %w", errEntry, k, err)
 			}
 			state.Replay(segment)
 			l.seen = max(l.seen, segment.Term)
@@ -119,7 +119,7 @@ func (l *Ledger) unpack(data []byte) (*kitvapb.Segment, int, error) {
 	}
 	segment := &kitvapb.Segment{}
 	if err := proto.Unmarshal(raw, segment); err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", errEntry, err)
+		return nil, 0, err
 	}
 	return segment, len(raw), nil
 }
@@ -224,9 +224,9 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
 // segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written the
-// lock, which proves that no later writer has taken it. The term's first segment begins a stream, since it is the first
-// this ledger packs or comes after one that did not land. An entry refused has it restore once more, whatever the passes
-// before did: a checkpoint written since may stand past it.
+// lock, which proves that no later writer has taken it. The term's first segment begins a stream, since no entry of this
+// ledger landed before it. An entry refused has it restore once more, whatever the passes before did: a checkpoint
+// written since may stand past it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
 	more := true
 	for {
@@ -291,13 +291,13 @@ func (l *Ledger) stuckFrom(at time.Time) {
 	l.mu.Unlock()
 }
 
-// Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's
-// segment is there instead, and this ledger must not be used again. The segment is packed once and unpacked once before
-// it is sent, with a decoder of this writer's own, which ends the writer if the segment does not come out: an entry
-// that does not would cost every entry after it up to the next stream's beginning, and no other copy exists. The
-// stream goes on from it only once it landed. An append that was cut, and a read that was as it settled whose segment
-// is there, are sent again with twice as long, four times the first limit at most; an answer of the read that does not
-// match its sum is no answer, and does not settle it.
+// Append writes the next segment and returns once the journal holds it. ErrFenced means another writer's segment is
+// there instead. After any error but a term start's taken index this ledger is not used again: its stream goes on only
+// from an entry that landed. The segment is packed once and unpacked once before it is sent, with a decoder of this
+// writer's own, which ends the writer if the segment does not come out: an entry that does not would cost every entry
+// after it up to the next stream's beginning, and no other copy exists. An append that was cut, and a read that was as it
+// settled whose segment is there, are sent again with twice as long, four times the first limit at most; an answer of the
+// read that does not match its sum is no answer, and does not settle it.
 func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	raw, err := proto.Marshal(&kitvapb.Segment{Term: l.term.Load(), Writer: l.id, Records: records})
 	if err != nil {
@@ -305,7 +305,6 @@ func (l *Ledger) Append(ctx context.Context, records []*kitvapb.Record) error {
 	}
 	l.mu.Lock()
 	begins := !l.goes
-	l.goes = false
 	l.mu.Unlock()
 	data, err := l.out.pack(raw, begins)
 	if err != nil {
