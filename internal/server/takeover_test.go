@@ -527,6 +527,10 @@ func (d deaf) Replace(ctx context.Context, key string, data []byte, tag string) 
 	return d.Journal.Replace(context.WithoutCancel(ctx), key, data, tag)
 }
 
+func (d deaf) List(ctx context.Context, dir string) ([]string, error) {
+	return d.Journal.List(context.WithoutCancel(ctx), dir)
+}
+
 func (d deaf) Append(ctx context.Context, log string, index uint64, data []byte) error {
 	return d.Journal.Append(context.WithoutCancel(ctx), log, index, data)
 }
