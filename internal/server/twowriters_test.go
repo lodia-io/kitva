@@ -126,7 +126,7 @@ func newWorld(r *sim.Run) *world {
 	return &world{
 		r:        r,
 		store:    store,
-		log:      &record{Journal: store, store: store, r: r, first: map[uint64]*kitvapb.Segment{}, gone: map[uint64]bool{}, late: map[string]bool{}},
+		log:      &record{Journal: store, store: store, r: r, first: map[uint64]*kitvapb.Segment{}, entries: map[string]*kitvapb.Segment{}, gone: map[uint64]bool{}, late: map[string]bool{}},
 		slots:    []*slot{{name: "A", done: make(chan struct{})}, {name: "B", done: make(chan struct{})}},
 		began:    time.Now(),
 		ackedAt:  map[int]int64{},
@@ -310,7 +310,7 @@ func (w *world) watch(name string, led *ledger.Ledger, ended <-chan struct{}) {
 	lock := w.store.LockOf("t/").Term
 	var segment uint64
 	for _, n := range w.store.Indexes("t/") {
-		if seg, err := w.segment(w.store, n); err == nil {
+		if seg := w.segment(n); seg != nil {
 			segment = max(segment, seg.Term)
 		}
 	}
@@ -319,13 +319,14 @@ func (w *world) watch(name string, led *ledger.Ledger, ended <-chan struct{}) {
 	}
 }
 
-func (w *world) segment(j journal.Journal, n uint64) (*kitvapb.Segment, error) {
-	data, err := j.Read(context.Background(), "t/", n)
+func (w *world) segment(n uint64) *kitvapb.Segment {
+	data, err := w.store.Read(context.Background(), "t/", n)
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	seg := &kitvapb.Segment{}
-	return seg, proto.Unmarshal(data, seg)
+	w.log.mu.Lock()
+	defer w.log.mu.Unlock()
+	return w.log.entries[string(data)]
 }
 
 func (w *world) client(id int, s *slot) {
@@ -768,31 +769,41 @@ func (w *world) checkWritten() {
 
 func (w *world) checkStored() {
 	keys := checkpoints(w.store)
-	for i, newer := range keys {
-		want, err := checkpointView(w.store, newer)
+	views := make([]*view, len(keys))
+	for i, k := range keys {
+		v, err := checkpointView(w.store, k)
 		if err != nil {
-			if i >= len(keys)-2 && !w.rotted(newer) {
-				w.r.Errorf("%s, one of the two newest checkpoints, does not read whole: %v", newer, err)
+			if i >= len(keys)-2 && !w.rotted(k) {
+				w.r.Errorf("%s, one of the two newest checkpoints, does not read whole: %v", k, err)
 			}
 			continue
 		}
-		for j, older := range keys[:i] {
-			if j < len(keys)-2 && w.log.landedLate(older) {
-				continue
-			}
-			got, err := checkpointView(w.store, older)
+		views[i] = v
+	}
+	for j, older := range keys {
+		if views[j] == nil || j < len(keys)-2 && w.log.landedLate(older) {
+			continue
+		}
+		got, _ := checkpointView(w.store, older)
+		var in sim.Stream
+		newer := j + 1
+		for n := got.index + 1; ; n++ {
+			data, err := w.store.Read(context.Background(), "t/", n)
 			if err != nil {
-				continue
+				break
 			}
-			whole := true
-			for n := got.index + 1; n <= want.index && whole; n++ {
-				seg, err := w.segment(w.store, n)
-				if whole = err == nil; whole {
-					got.replay(n, seg)
+			seg, err := in.Read(data)
+			if err != nil {
+				w.r.Errorf("entry %d does not read on from %s: %v", n, older, err)
+				break
+			}
+			got.replay(n, seg)
+			for ; newer < len(keys) && (views[newer] == nil || views[newer].index <= n); newer++ {
+				if want := views[newer]; want != nil && want.index == n {
+					if d := got.differs(want); d != "" {
+						w.r.Errorf("%s is not what %s and the segments between give: %s", keys[newer], older, d)
+					}
 				}
-			}
-			if d := got.differs(want); whole && d != "" {
-				w.r.Errorf("%s is not what %s and the segments between give: %s", newer, older, d)
 			}
 		}
 	}
@@ -829,6 +840,8 @@ type record struct {
 
 	mu          sync.Mutex
 	first       map[uint64]*kitvapb.Segment
+	entries     map[string]*kitvapb.Segment
+	stream      sim.Stream
 	gone        map[uint64]bool
 	checkpoints []checkpoint
 	late        map[string]bool
@@ -871,9 +884,10 @@ func (j *record) Append(ctx context.Context, log string, index uint64, data []by
 	if err == nil && log == "t/" {
 		j.mu.Lock()
 		if _, ok := j.first[index]; !ok {
-			seg := &kitvapb.Segment{}
-			if proto.Unmarshal(data, seg) == nil {
-				j.first[index] = seg
+			if seg, err := j.stream.Read(data); err != nil {
+				j.r.Errorf("entry %d, first written, does not read on from the one before it: %v", index, err)
+			} else {
+				j.first[index], j.entries[string(data)] = seg, seg
 			}
 		}
 		j.mu.Unlock()

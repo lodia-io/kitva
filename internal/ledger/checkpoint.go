@@ -28,21 +28,22 @@ import (
 	"go.kitva.io/kitva/journal"
 )
 
-// SinceCheckpoint returns how many segments and bytes the log took since the last Cut, and how many bytes the last
-// checkpoint this node wrote or read holds in the journal and held before compression.
+// SinceCheckpoint returns how many entries the log took since the last Cut and how many bytes their segments held
+// before compression, and how many bytes the last checkpoint this node wrote or read holds in the journal and held before
+// compression.
 func (l *Ledger) SinceCheckpoint() (segments, size, stored, raw int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.sinceCkptN, l.sinceCkptB, l.lastStored, l.lastRaw
 }
 
-// Cut returns the index of the last segment, where a checkpoint taken now stands, and starts the count of what the log
-// takes anew, so that a checkpoint that fails is tried again after as many segments as one waits for. The committer
-// calls it between two appends.
+// Cut returns the index of the last segment, where a checkpoint taken now stands, has the next append begin a stream,
+// where a start from that checkpoint reads on, and starts the count of what the log takes anew, so that a checkpoint
+// that fails is tried again after as many segments as one waits for. The committer calls it between two appends.
 func (l *Ledger) Cut() uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.sinceCkptN, l.sinceCkptB = 0, 0
+	l.goes, l.sinceCkptN, l.sinceCkptB = false, 0, 0
 	return l.loaded.Load()
 }
 
@@ -62,7 +63,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 func partKey(header string, sum []byte) string { return header + "." + hex.EncodeToString(sum) }
 
 func newEncoder() (*zstd.Encoder, error) {
-	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
+	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(zstdWindow), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
 }
 
 // Checkpoint writes the state as of at, an index Cut returned: the leases in the order of their ids and then the keys,
@@ -291,7 +292,8 @@ var (
 )
 
 // patience is how long a start waits for an object of a checkpoint that the journal answers with errors before it
-// passes the checkpoint over, ten seconds at the default Deadline.
+// passes the checkpoint over, and a reader for an entry of the log answered wrong before it refuses it, ten seconds at the
+// default Deadline.
 func (l *Ledger) patience() time.Duration { return 5 * l.Deadline }
 
 // object reads an object of a checkpoint. A read that is cut is sent again with twice as long and without end, since a

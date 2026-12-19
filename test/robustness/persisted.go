@@ -7,12 +7,13 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/tests/v3/robustness/model"
 	"go.kitva.io/kitva/internal/kitvapb"
-	"google.golang.org/protobuf/proto"
+	"go.kitva.io/kitva/internal/sim"
 )
 
-// PersistedRequests maps the entries of Kitva's log, in index order, to the requests etcd's WAL would hold for
-// them, and checks them against the model: replayed, each transaction must bring it to the revision the log gives
-// the transaction, and nothing else may move it. A mismatch is Kitva's fault or the mapping's.
+// PersistedRequests maps the entries of Kitva's log, in index order from the first, to the requests etcd's WAL would
+// hold for them, and checks them against the model: replayed, each transaction must bring it to the revision the log
+// gives the transaction, and nothing else may move it. A mismatch is Kitva's fault or the mapping's, and an entry that
+// does not read on from the one before it is Kitva's.
 //
 // Kitva writes a lease's revocation as the transaction that deleted the lease's keys followed by the revocation,
 // adjacent in one segment, and a client's transaction may stand next to a revocation that deleted nothing. The two
@@ -31,9 +32,10 @@ func PersistedRequests(entries [][]byte) ([]model.EtcdRequest, error) {
 		requests = append(requests, r)
 		revisions = append(revisions, want)
 	}
+	var stream sim.Stream
 	for n, data := range entries {
-		segment := &kitvapb.Segment{}
-		if err := proto.Unmarshal(data, segment); err != nil {
+		segment, err := stream.Read(data)
+		if err != nil {
 			return nil, fmt.Errorf("entry %d: %w", n+1, err)
 		}
 		records := segment.Records

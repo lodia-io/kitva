@@ -3,8 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"log/slog"
 	"math/rand/v2"
 	"runtime"
@@ -24,25 +26,28 @@ import (
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/internal/ledger"
+	"go.kitva.io/kitva/internal/sim"
 	"go.kitva.io/kitva/journal"
 )
 
 func writers(t *testing.T, j journal.Journal, prefix string, upTo uint64) map[string]int {
 	t.Helper()
 	out := map[string]int{}
+	var in sim.Stream
 	for n := uint64(1); ; n++ {
 		data, err := j.Read(t.Context(), prefix, n)
 		switch {
 		case errors.Is(err, journal.ErrNotFound) && n <= upTo:
+			in = sim.Stream{}
 			continue
 		case errors.Is(err, journal.ErrNotFound):
 			return out
 		case err != nil:
 			t.Fatal(err)
 		}
-		seg := &kitvapb.Segment{}
-		if err := proto.Unmarshal(data, seg); err != nil {
-			t.Fatal(err)
+		seg, err := in.Read(data)
+		if err != nil {
+			t.Fatalf("entry %d: %v", n, err)
 		}
 		out[seg.Writer]++
 	}
@@ -522,6 +527,10 @@ func (d deaf) Replace(ctx context.Context, key string, data []byte, tag string) 
 	return d.Journal.Replace(context.WithoutCancel(ctx), key, data, tag)
 }
 
+func (d deaf) List(ctx context.Context, dir string) ([]string, error) {
+	return d.Journal.List(context.WithoutCancel(ctx), dir)
+}
+
 func (d deaf) Append(ctx context.Context, log string, index uint64, data []byte) error {
 	return d.Journal.Append(context.WithoutCancel(ctx), log, index, data)
 }
@@ -553,16 +562,12 @@ func TestAFenceThatAStopMeetsEndsTheNodeWithTheFence(t *testing.T) {
 		fence       func(t *testing.T, j journal.Journal, n *testNode)
 	}{
 		{"an append", "append", "t/log/", true, func(t *testing.T, j journal.Journal, n *testNode) {
-			if err := j.Append(t.Context(), "t/", n.Ledger.Loaded()+1, []byte("another writer's segment")); err != nil {
+			if err := j.Append(t.Context(), "t/", n.Ledger.Loaded()+1, (&sim.Packer{}).Pack(&kitvapb.Segment{Term: n.Ledger.Term() + 1, Writer: "another"}, true)); err != nil {
 				t.Fatal(err)
 			}
 		}},
 		{"its term's first segment", "append", "t/log/", false, func(t *testing.T, j journal.Journal, _ *testNode) {
-			data, err := proto.Marshal(&kitvapb.Segment{Term: 2, Writer: "another"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := j.Append(t.Context(), "t/", 1, data); err != nil {
+			if err := j.Append(t.Context(), "t/", 1, (&sim.Packer{}).Pack(&kitvapb.Segment{Term: 2, Writer: "another"}, true)); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -602,6 +607,16 @@ func TestAFenceThatAStopMeetsEndsTheNodeWithTheFence(t *testing.T) {
 	}
 }
 
+func plantRefused(t *testing.T, j journal.Journal) {
+	e, err := proto.Marshal(&kitvapb.Entry{Begins: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Append(t.Context(), "t/", 1, append(binary.BigEndian.AppendUint32(nil, crc32.Checksum(e, crc32.MakeTable(crc32.Castagnoli))), e...)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure(t *testing.T) {
 	for _, c := range []struct {
 		in, op, key string
@@ -613,11 +628,7 @@ func TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, nil},
-		{"a segment that does not parse", "read", "t/log/", func(t *testing.T, j journal.Journal) {
-			if err := j.Append(t.Context(), "t/", 1, []byte("not a segment")); err != nil {
-				t.Fatal(err)
-			}
-		}, []string{"the log cannot be followed"}},
+		{"an entry that is refused", "read", "t/log/", plantRefused, []string{"an entry of the log is refused", "the log cannot be followed", "the log cannot be read on; this writer restores before its term starts", "an entry of the log is refused"}},
 	} {
 		t.Run(c.in, func(t *testing.T) {
 			mem := testBucket(t)
@@ -693,18 +704,13 @@ func TestANodeThatEndsOtherwiseThanByAStopReturnsAnError(t *testing.T) {
 }
 
 func TestANodeThatEndsBeforeItServesLeavesNoLockHeld(t *testing.T) {
-	unparsable := func(t *testing.T, j journal.Journal) {
-		if err := j.Append(t.Context(), "t/", 1, []byte("not a segment")); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, c := range []struct {
 		how     string
 		plant   func(t *testing.T, j journal.Journal)
 		op, key string
 		fails   bool
 	}{
-		{"its Begin fails", unparsable, "", "", true},
+		{"its Begin fails", plantRefused, "", "", true},
 		{"it is stopped as it takes the lock", nil, "create", "t/lock", false},
 		{"it is stopped as its term starts", nil, "append", "t/log/", false},
 		{"it is stopped as it confirms its term", nil, "replace", "t/lock", false},

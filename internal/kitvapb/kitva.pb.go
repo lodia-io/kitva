@@ -22,7 +22,80 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Segment is one entry of the log: everything one group commit wrote.
+// Entry is one entry of the log after the CRC-32C of its bytes, in four bytes big-endian: a segment as the log's zstd
+// stream holds it.
+type Entry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// begins is the format of the stream that begins at this entry, 1 now; 0 goes on with the stream of the entry before.
+	Begins uint32 `protobuf:"varint,1,opt,name=begins,proto3" json:"begins,omitempty"`
+	// sum is the CRC-32C of the segment's bytes, and size their number.
+	Sum  uint32 `protobuf:"fixed32,2,opt,name=sum,proto3" json:"sum,omitempty"`
+	Size uint32 `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
+	// data is what the stream's encoder gave for the segment, flushed.
+	Data          []byte `protobuf:"bytes,4,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Entry) Reset() {
+	*x = Entry{}
+	mi := &file_kitva_v1_kitva_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Entry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Entry) ProtoMessage() {}
+
+func (x *Entry) ProtoReflect() protoreflect.Message {
+	mi := &file_kitva_v1_kitva_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Entry.ProtoReflect.Descriptor instead.
+func (*Entry) Descriptor() ([]byte, []int) {
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Entry) GetBegins() uint32 {
+	if x != nil {
+		return x.Begins
+	}
+	return 0
+}
+
+func (x *Entry) GetSum() uint32 {
+	if x != nil {
+		return x.Sum
+	}
+	return 0
+}
+
+func (x *Entry) GetSize() uint32 {
+	if x != nil {
+		return x.Size
+	}
+	return 0
+}
+
+func (x *Entry) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+// Segment is what one group commit wrote, which one entry of the log holds.
 type Segment struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Term          uint64                 `protobuf:"varint,1,opt,name=term,proto3" json:"term,omitempty"`
@@ -34,7 +107,7 @@ type Segment struct {
 
 func (x *Segment) Reset() {
 	*x = Segment{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[0]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -46,7 +119,7 @@ func (x *Segment) String() string {
 func (*Segment) ProtoMessage() {}
 
 func (x *Segment) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[0]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -59,7 +132,7 @@ func (x *Segment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Segment.ProtoReflect.Descriptor instead.
 func (*Segment) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{0}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *Segment) GetTerm() uint64 {
@@ -99,7 +172,7 @@ type Record struct {
 
 func (x *Record) Reset() {
 	*x = Record{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[1]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -111,7 +184,7 @@ func (x *Record) String() string {
 func (*Record) ProtoMessage() {}
 
 func (x *Record) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[1]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -124,7 +197,7 @@ func (x *Record) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Record.ProtoReflect.Descriptor instead.
 func (*Record) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{1}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Record) GetKind() isRecord_Kind {
@@ -224,7 +297,7 @@ type Txn struct {
 
 func (x *Txn) Reset() {
 	*x = Txn{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[2]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -236,7 +309,7 @@ func (x *Txn) String() string {
 func (*Txn) ProtoMessage() {}
 
 func (x *Txn) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[2]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -249,7 +322,7 @@ func (x *Txn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Txn.ProtoReflect.Descriptor instead.
 func (*Txn) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{2}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Txn) GetRevision() int64 {
@@ -276,7 +349,7 @@ type LeaseGrant struct {
 
 func (x *LeaseGrant) Reset() {
 	*x = LeaseGrant{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[3]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -288,7 +361,7 @@ func (x *LeaseGrant) String() string {
 func (*LeaseGrant) ProtoMessage() {}
 
 func (x *LeaseGrant) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[3]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -301,7 +374,7 @@ func (x *LeaseGrant) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseGrant.ProtoReflect.Descriptor instead.
 func (*LeaseGrant) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{3}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *LeaseGrant) GetId() int64 {
@@ -327,7 +400,7 @@ type LeaseRevoke struct {
 
 func (x *LeaseRevoke) Reset() {
 	*x = LeaseRevoke{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[4]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -339,7 +412,7 @@ func (x *LeaseRevoke) String() string {
 func (*LeaseRevoke) ProtoMessage() {}
 
 func (x *LeaseRevoke) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[4]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -352,7 +425,7 @@ func (x *LeaseRevoke) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseRevoke.ProtoReflect.Descriptor instead.
 func (*LeaseRevoke) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{4}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *LeaseRevoke) GetId() int64 {
@@ -370,7 +443,7 @@ type TermStart struct {
 
 func (x *TermStart) Reset() {
 	*x = TermStart{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[5]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -382,7 +455,7 @@ func (x *TermStart) String() string {
 func (*TermStart) ProtoMessage() {}
 
 func (x *TermStart) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[5]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -395,7 +468,7 @@ func (x *TermStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TermStart.ProtoReflect.Descriptor instead.
 func (*TermStart) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{5}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{6}
 }
 
 // Compaction is an accepted Compact, at its place in its batch: a read at a revision below it is refused.
@@ -408,7 +481,7 @@ type Compaction struct {
 
 func (x *Compaction) Reset() {
 	*x = Compaction{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -420,7 +493,7 @@ func (x *Compaction) String() string {
 func (*Compaction) ProtoMessage() {}
 
 func (x *Compaction) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[6]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -433,7 +506,7 @@ func (x *Compaction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Compaction.ProtoReflect.Descriptor instead.
 func (*Compaction) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{6}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Compaction) GetRevision() int64 {
@@ -466,7 +539,7 @@ type CheckpointHeader struct {
 
 func (x *CheckpointHeader) Reset() {
 	*x = CheckpointHeader{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -478,7 +551,7 @@ func (x *CheckpointHeader) String() string {
 func (*CheckpointHeader) ProtoMessage() {}
 
 func (x *CheckpointHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[7]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -491,7 +564,7 @@ func (x *CheckpointHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointHeader.ProtoReflect.Descriptor instead.
 func (*CheckpointHeader) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{7}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CheckpointHeader) GetFormat() uint32 {
@@ -576,7 +649,7 @@ type Lock struct {
 
 func (x *Lock) Reset() {
 	*x = Lock{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -588,7 +661,7 @@ func (x *Lock) String() string {
 func (*Lock) ProtoMessage() {}
 
 func (x *Lock) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[8]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -601,7 +674,7 @@ func (x *Lock) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Lock.ProtoReflect.Descriptor instead.
 func (*Lock) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{8}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Lock) GetHolder() string {
@@ -686,7 +759,7 @@ type Root struct {
 
 func (x *Root) Reset() {
 	*x = Root{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +771,7 @@ func (x *Root) String() string {
 func (*Root) ProtoMessage() {}
 
 func (x *Root) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[9]
+	mi := &file_kitva_v1_kitva_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -711,7 +784,7 @@ func (x *Root) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Root.ProtoReflect.Descriptor instead.
 func (*Root) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{9}
+	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Root) GetParent() string {
@@ -739,7 +812,12 @@ var File_kitva_v1_kitva_proto protoreflect.FileDescriptor
 
 const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\n" +
-	"\x14kitva/v1/kitva.proto\x12\bkitva.v1\x1a\x18etcd/api/mvccpb/kv.proto\"a\n" +
+	"\x14kitva/v1/kitva.proto\x12\bkitva.v1\x1a\x18etcd/api/mvccpb/kv.proto\"Y\n" +
+	"\x05Entry\x12\x16\n" +
+	"\x06begins\x18\x01 \x01(\rR\x06begins\x12\x10\n" +
+	"\x03sum\x18\x02 \x01(\aR\x03sum\x12\x12\n" +
+	"\x04size\x18\x03 \x01(\rR\x04size\x12\x12\n" +
+	"\x04data\x18\x04 \x01(\fR\x04data\"a\n" +
 	"\aSegment\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x16\n" +
 	"\x06writer\x18\x02 \x01(\tR\x06writer\x12*\n" +
@@ -812,28 +890,29 @@ func file_kitva_v1_kitva_proto_rawDescGZIP() []byte {
 	return file_kitva_v1_kitva_proto_rawDescData
 }
 
-var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_kitva_v1_kitva_proto_goTypes = []any{
-	(*Segment)(nil),          // 0: kitva.v1.Segment
-	(*Record)(nil),           // 1: kitva.v1.Record
-	(*Txn)(nil),              // 2: kitva.v1.Txn
-	(*LeaseGrant)(nil),       // 3: kitva.v1.LeaseGrant
-	(*LeaseRevoke)(nil),      // 4: kitva.v1.LeaseRevoke
-	(*TermStart)(nil),        // 5: kitva.v1.TermStart
-	(*Compaction)(nil),       // 6: kitva.v1.Compaction
-	(*CheckpointHeader)(nil), // 7: kitva.v1.CheckpointHeader
-	(*Lock)(nil),             // 8: kitva.v1.Lock
-	(*Root)(nil),             // 9: kitva.v1.Root
-	(*mvccpb.Event)(nil),     // 10: mvccpb.Event
+	(*Entry)(nil),            // 0: kitva.v1.Entry
+	(*Segment)(nil),          // 1: kitva.v1.Segment
+	(*Record)(nil),           // 2: kitva.v1.Record
+	(*Txn)(nil),              // 3: kitva.v1.Txn
+	(*LeaseGrant)(nil),       // 4: kitva.v1.LeaseGrant
+	(*LeaseRevoke)(nil),      // 5: kitva.v1.LeaseRevoke
+	(*TermStart)(nil),        // 6: kitva.v1.TermStart
+	(*Compaction)(nil),       // 7: kitva.v1.Compaction
+	(*CheckpointHeader)(nil), // 8: kitva.v1.CheckpointHeader
+	(*Lock)(nil),             // 9: kitva.v1.Lock
+	(*Root)(nil),             // 10: kitva.v1.Root
+	(*mvccpb.Event)(nil),     // 11: mvccpb.Event
 }
 var file_kitva_v1_kitva_proto_depIdxs = []int32{
-	1,  // 0: kitva.v1.Segment.records:type_name -> kitva.v1.Record
-	2,  // 1: kitva.v1.Record.txn:type_name -> kitva.v1.Txn
-	3,  // 2: kitva.v1.Record.lease_grant:type_name -> kitva.v1.LeaseGrant
-	4,  // 3: kitva.v1.Record.lease_revoke:type_name -> kitva.v1.LeaseRevoke
-	5,  // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
-	6,  // 5: kitva.v1.Record.compaction:type_name -> kitva.v1.Compaction
-	10, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
+	2,  // 0: kitva.v1.Segment.records:type_name -> kitva.v1.Record
+	3,  // 1: kitva.v1.Record.txn:type_name -> kitva.v1.Txn
+	4,  // 2: kitva.v1.Record.lease_grant:type_name -> kitva.v1.LeaseGrant
+	5,  // 3: kitva.v1.Record.lease_revoke:type_name -> kitva.v1.LeaseRevoke
+	6,  // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
+	7,  // 5: kitva.v1.Record.compaction:type_name -> kitva.v1.Compaction
+	11, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
 	7,  // [7:7] is the sub-list for method output_type
 	7,  // [7:7] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
@@ -846,7 +925,7 @@ func file_kitva_v1_kitva_proto_init() {
 	if File_kitva_v1_kitva_proto != nil {
 		return
 	}
-	file_kitva_v1_kitva_proto_msgTypes[1].OneofWrappers = []any{
+	file_kitva_v1_kitva_proto_msgTypes[2].OneofWrappers = []any{
 		(*Record_Txn)(nil),
 		(*Record_LeaseGrant)(nil),
 		(*Record_LeaseRevoke)(nil),
@@ -859,7 +938,7 @@ func file_kitva_v1_kitva_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kitva_v1_kitva_proto_rawDesc), len(file_kitva_v1_kitva_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

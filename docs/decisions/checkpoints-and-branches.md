@@ -12,7 +12,8 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   A small state has no part, only the header object.
   A start from it answers `Compact` by the compacted revision and holds nothing below the checkpoint's revision ([watch and compaction](watch-and-compaction.md)).
   It is taken between two batches, where the state and the log's end agree, from pointers, and the write of it runs beside the writes of the log.
-  `Cut` gives the index it is taken at and starts the log's count anew, so one that fails is tried again after as many segments as a checkpoint waits for; `Checkpoint` takes that index.
+  `Cut` gives the index it is taken at, starts the log's count anew, so one that fails is tried again after as many segments as a checkpoint waits for, and has the next append begin a stream of the log; `Checkpoint` takes that index, so none is written where no stream begins.
+  So a stream begins at the segment after each checkpoint's index, whether the checkpoint is then written or not, and every place a reader starts at begins one: the first index, a checkpoint's next and a branch's first ([the log](the-log-and-the-revision.md)).
 - **Writing.**
   The encoder is klauspost/compress' zstd at its fastest level, with a window of 1 MiB, one goroutine and low memory.
   A part is cut before a lease or a key once the part's bytes and those the encoder still holds reach 6 MiB, so with a request's limit it stays under the 8 MiB that the journals' kit proves.
@@ -39,7 +40,7 @@ Built, but for the gaps under Consequences; `internal/ledger/checkpoint.go` (`Ch
   A checkpoint passed over is not one this node read whole, so the last good one is kept until two good ones follow.
 - **When one is written.**
   Once the log after the last has 4,096 segments (`-checkpoint-segments`) and one more for each 4 KiB that the last checkpoint this node wrote or read stored, 20,000 at most or the flag if it is higher.
-  Or once that log holds 64 MiB and no less than that checkpoint held before compression.
+  Or once the segments of that log hold, before compression, 64 MiB and no less than that checkpoint held.
   And on `POST /checkpoint` on the admin port.
 - **Garbage collection.**
   The two newest checkpoints that this node read whole or wrote are kept, and the log after the older of them, so a checkpoint that cannot be read still leaves a start.

@@ -560,6 +560,28 @@ func TestRunWarnsOnceWhenGosLimitCannotBeSetAndServes(t *testing.T) {
 	}
 }
 
+func TestRunHasGoCollectOnceTheHeapHasGrownBy75Percent(t *testing.T) {
+	before := debug.SetGCPercent(100)
+	t.Cleanup(func() { debug.SetGCPercent(before) })
+	t.Setenv("GOGC", "")
+	r := start(t, "-memory")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	if got := gauge(t, r.families(t), "go_gc_gogc_percent"); got != 75 {
+		t.Errorf("Go collects at %v %% of growth, want 75", got)
+	}
+}
+
+func TestRunLeavesGosCollectionAsItIsWithGOGCInTheEnvironment(t *testing.T) {
+	before := debug.SetGCPercent(150)
+	t.Cleanup(func() { debug.SetGCPercent(before) })
+	t.Setenv("GOGC", "150")
+	r := start(t, "-memory")
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	if got := gauge(t, r.families(t), "go_gc_gogc_percent"); got != 150 {
+		t.Errorf("with GOGC=150 Go collects at %v %% of growth, want 150", got)
+	}
+}
+
 func TestAStandbyAnswersLivezButNotReadyzAndIsNotTheWriter(t *testing.T) {
 	where := "file://" + t.TempDir() + "?prefix=t/"
 	held := []string{"-journal", where, "-lock-ttl", "10s", "-lock-renew", "1s"}

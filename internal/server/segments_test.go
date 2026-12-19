@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/sim"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -37,16 +38,19 @@ func evaluatedWhileSent(t *testing.T, n *testNode) int64 {
 
 func segmentsAfter(t *testing.T, j journal.Journal, prefix string, from, through uint64) (sizes []int, segments []*kitvapb.Segment) {
 	t.Helper()
-	for i := from + 1; i <= through; i++ {
+	var in sim.Stream
+	for i := uint64(1); i <= through; i++ {
 		data, err := j.Read(t.Context(), prefix, i)
 		if err != nil {
 			t.Fatal(err)
 		}
-		seg := &kitvapb.Segment{}
-		if err := proto.Unmarshal(data, seg); err != nil {
-			t.Fatal(err)
+		seg, err := in.Read(data)
+		if err != nil {
+			t.Fatalf("entry %d: %v", i, err)
 		}
-		sizes, segments = append(sizes, len(data)), append(segments, seg)
+		if i > from {
+			sizes, segments = append(sizes, proto.Size(seg)), append(segments, seg)
+		}
 	}
 	return sizes, segments
 }
@@ -225,7 +229,7 @@ func TestAWriteEvaluatedAfterTheLastSegmentThatLandedIsNotAnsweredAsWritten(t *t
 	reach(t, h)
 	h.release <- struct{}{}
 	reach(t, h)
-	if err := j.Append(t.Context(), "t/", n.Ledger.Loaded()+1, []byte("another writer's")); err != nil {
+	if err := j.Append(t.Context(), "t/", n.Ledger.Loaded()+1, (&sim.Packer{}).Pack(&kitvapb.Segment{Term: n.Ledger.Term() + 1, Writer: "another"}, true)); err != nil {
 		t.Fatal(err)
 	}
 	h.armed.Store(false)

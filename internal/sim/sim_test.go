@@ -305,6 +305,63 @@ func TestAnObjectOfACheckpointRotsIsReadWrongOnceOrIsNotReadUntilTheHeal(t *test
 	}
 }
 
+func TestAReadOfAnEntryOfALogIsAnsweredWrongOnce(t *testing.T) {
+	for _, c := range []struct {
+		schedule string
+		trace    []string
+		read     []string
+	}{
+		{
+			schedule: "",
+			trace:    []string{"1 0s A1:append:t/log/00000000000000000001 answer ok", "2 0s A1:read:t/log/00000000000000000001 answer ok", "3 100ms B1:read:t/log/00000000000000000001 answer ok"},
+			read:     []string{"abcd", "abcd"},
+		},
+		{
+			schedule: "2:garble",
+			trace:    []string{"1 0s A1:append:t/log/00000000000000000001 answer ok", "2 0s A1:read:t/log/00000000000000000001 garble ok", "3 100ms B1:read:t/log/00000000000000000001 answer ok"},
+			read:     []string{"absd", "abcd"},
+		},
+	} {
+		t.Run(c.schedule, func(t *testing.T) {
+			j := mem.New()
+			read := func(j journal.Journal) string {
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				defer cancel()
+				data, err := j.Read(ctx, "t/", 1)
+				if err != nil {
+					return err.Error()
+				}
+				return string(data)
+			}
+			var got []string
+			res := run(t, Options{}, mustParse(t, c.schedule), nil, func(r *Run) {
+				a := r.Process("A", nil).Gate(j, "")
+				b := r.Process("B", nil).Gate(j, "")
+				ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+				_ = a.Append(ctx, "t/", 1, []byte("abcd"))
+				cancel()
+				got = append(got, read(a))
+				time.Sleep(100 * time.Millisecond)
+				got = append(got, read(b))
+				r.Heal()
+				time.Sleep(time.Second)
+			})
+			if len(res.failures) > 0 {
+				t.Fatal(res.failures)
+			}
+			if lines := lines(res); !slices.Equal(lines, c.trace) {
+				t.Errorf("trace\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(c.trace, "\n"))
+			}
+			if !slices.Equal(got, c.read) {
+				t.Errorf("the reads answered %q, want %q", got, c.read)
+			}
+			if stored := read(j); stored != "abcd" {
+				t.Errorf("the journal holds %q, want abcd", stored)
+			}
+		})
+	}
+}
+
 func TestACallerWhoseContextEndsWhileItsCallIsHeldGetsItsErrorAndTheCallStillLands(t *testing.T) {
 	var o *outcomes
 	res := run(t, Options{}, mustParse(t, "1:hold"), nil, func(r *Run) {

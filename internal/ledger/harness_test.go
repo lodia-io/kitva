@@ -66,6 +66,7 @@ var (
 	errLost  = errors.New("the answer was lost")
 	errCut   = errors.New("the journal cannot be reached")
 	errBlank = errors.New("the answer's tag is blanked")
+	errWrong = errors.New("the answer has a byte changed")
 )
 
 type mode int
@@ -77,6 +78,7 @@ const (
 	fail
 	blank
 	late
+	wrong
 )
 
 type plan struct {
@@ -265,6 +267,11 @@ func (w *wire) writes(ctx context.Context, s sent, call func() error, landing fu
 			return err
 		}
 		return errBlank
+	case wrong:
+		if err := call(); err != nil {
+			return err
+		}
+		return errWrong
 	case late:
 		err := call()
 		select {
@@ -344,6 +351,11 @@ func (w *wire) Read(ctx context.Context, log string, index uint64) (data []byte,
 		data, e = w.Journal.Read(ctx, log, index)
 		return e
 	}, func() {})
+	if errors.Is(err, errWrong) {
+		data = slices.Clone(data)
+		data[len(data)/2] ^= 0x10
+		return data, nil
+	}
 	return data, err
 }
 
@@ -482,7 +494,7 @@ func (h *harness) sourceUpToA() *Ledger {
 	h.must(a.Acquire(h.ctx, func() {}))
 	h.must(a.Begin(h.ctx, &recorded{}))
 	h.must(a.Append(h.ctx, txn(2)))
-	h.checkpoint(a, 2, 2)
+	h.checkpoint(a, 2)
 	a.Release(h.ctx)
 	return a
 }
@@ -493,12 +505,12 @@ func (h *harness) sourceWithAPin() (*Ledger, *wire) {
 	h.must(w.Acquire(h.ctx, func() {}))
 	h.must(w.Begin(h.ctx, &recorded{}))
 	h.must(w.Append(h.ctx, txn(2)))
-	h.must(w.Checkpoint(h.ctx, 2, &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
+	h.must(w.Checkpoint(h.ctx, w.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
 	_, err := Fork(h.ctx, h.mem, "t/", "x/")
 	h.must(err)
 	for rev := int64(3); rev <= 5; rev++ {
 		h.must(w.Append(h.ctx, txn(rev)))
-		h.must(w.Checkpoint(h.ctx, w.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
+		h.must(w.Checkpoint(h.ctx, w.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	}
 	return w, ww
 }
@@ -511,7 +523,7 @@ func (h *harness) branchWithTwoCheckpoints() (*Ledger, *wire) {
 	h.must(x.Begin(h.ctx, &recorded{}))
 	for rev := int64(10); rev <= 11; rev++ {
 		h.must(x.Append(h.ctx, txn(rev)))
-		h.must(x.Checkpoint(h.ctx, x.Loaded(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
+		h.must(x.Checkpoint(h.ctx, x.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	}
 	return x, xw
 }
@@ -526,8 +538,8 @@ func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {
 	return held
 }
 
-func (h *harness) checkpoint(l *Ledger, at uint64, rev int64) {
+func (h *harness) checkpoint(l *Ledger, rev int64) {
 	h.t.Helper()
-	h.must(l.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
+	h.must(l.Checkpoint(h.ctx, l.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	h.must(l.Collect(h.ctx))
 }

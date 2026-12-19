@@ -3,7 +3,7 @@ Fails: ./internal/ledger TestATermStartLearnedByFollowingIsKept
 Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -83,11 +83,6 @@
+@@ -98,11 +98,6 @@
  			state.Replay(segment)
  			l.seen = max(l.seen, segment.Term)
  			l.loaded.Add(1)
@@ -13,5 +13,5 @@ Fails without -race: ./internal/server TestTwoWriters
 -				l.mu.Unlock()
 -			}
  			l.sinceCkptN++
- 			l.sinceCkptB += sizes[i]
+ 			l.sinceCkptB += size
  		}
