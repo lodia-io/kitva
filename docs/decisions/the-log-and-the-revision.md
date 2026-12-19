@@ -62,7 +62,6 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 - **One stream for the log**, since a segment holds little that the ones before it do not: 3,270 segments of a kind cluster's work, a Deployment rolled out, scaled and replaced and four bundles installed and upgraded, left 1 in 25.7 of their bytes as one stream with a window of 1 MiB, and 1 in 4.8 each by itself, on 2026-12-16.
   Where a stream begins costs little: begun anew every 512 segments it left 1 in 24.4.
 - **The writer's own unpack**, since an entry whose segment does not come out costs every entry after it up to the next stream's beginning, and no other copy exists.
-  It takes 2 to 4 µs a segment of the work above, and its decoder holds 1.5 MiB.
 - **The sum before the entry**, since zstd checks a frame's sum at its end and the stream's frame never ends: a damaged length believed would have the decoder ask for hundreds of MiB, and a damaged entry decoded would move the decoder off its place for every entry after it.
   The inner sum catches an entry that is whole and of another stream.
 - **No LSM is needed under the log**, and no log of Kitva's own above one: the state is served from memory, and the journal holds only a log and checkpoints.
@@ -84,7 +83,9 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 
 - **One append at a time** bounds the write rate at the batch size over the journal's latency.
   A write alone waits for one append, and one that arrives during an append waits for up to two.
+- **A writer unpacks every segment it appends**: 2.6 to 2.9 µs for one of the 3,270 above, which hold 7.3 KB on average, after 8.7 to 9.4 to pack it, on a Mac on 2026-12-19, and a decoder of 1.5 MiB.
 - **A damaged entry costs the entries after it up to the next stream's beginning**, a term's first segment or the one after the next checkpoint's index, and a reader cannot start between two of them.
+  A node that waits reads such an entry for ten seconds at each poll, the lock unread meanwhile, so it takes a dead writer's lock over later: 41 s after the writer's end in place of 18.5 in one run at the defaults, where it could not ask the writer, and it read the entry for ten seconds more before it restored from the checkpoint past it and served.
 - **The journal must enforce both conditions**, an append refused where the index exists and a replace refused under a stale tag.
   A journal that ignores them would let two writers in, so a start proves them first ([journals](journals.md), [the lock](the-lock.md)).
 
