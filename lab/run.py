@@ -365,10 +365,11 @@ def start_prober(label, at=DOOR):
     return subprocess.Popen([sys.executable, str(LAB / "prober.py"), str(log), str(at)]), log
 
 
-def prober_report(log, t0, held, moved=float("inf")):
+def prober_report(log, t0, held, moved=float("inf"), since="reached"):
     """held is the counter in the store before the door moved, or at the end where it did not; a counter read after the
     client has written again hides a lost write under the next one. A write on a connection that reached a site before moved was
-    answered by the first, however late: one that wakes answers what it was sent before it hung."""
+    answered by the first, however late: one that wakes answers what it was sent before it hung. A frozen site takes a
+    connection and shakes hands when it wakes, so there since is "opened"."""
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     acked = [r for r in rows if r["status"] == 200]
     before = [r for r in acked if r["t"] + r["d"] <= t0]
@@ -389,7 +390,8 @@ def prober_report(log, t0, held, moved=float("inf")):
         "last acknowledged before the loss": last_before["i"] if last_before else None,
         "its resourceVersion": last_before["rv"] if last_before else None,
         "the counter the store held": held,
-        "acknowledged writes lost": sum(r["reached"] < moved and r["i"] > (held or 0) for r in acked),
+        "acknowledged writes lost": sum(r[since] < moved and r["i"] > (held or 0) for r in acked),
+        "acknowledged by the new site": sum(r[since] >= moved for r in acked),
         "resourceVersions seen by the client, in order": all(a["rv"] < b["rv"] for a, b in zip(acked, acked[1:])),
         "longest time without an acknowledged write, s": round(stall, 2),
         "first acknowledged after, s": round(after[0]["t"] + after[0]["d"] - t0, 2) if after else None,
@@ -428,22 +430,28 @@ def settled():
     )
 
 
+def healthy(n):
+    return n.get("ready") == "True" and not n.get("taints")
+
+
 def observe(seconds, lease_before):
-    """Samples the node and the pods for a while; returns what went wrong and when the lease moved again."""
-    bad, renewed = [], None
+    """Samples the node for a while; returns when it was not healthy, when nobody answered, and when the lease moved again."""
+    bad, silent, renewed = [], [], None
     end = time.time() + seconds
     while time.time() < end:
         try:
             n = node()
-            if n.get("ready") != "True" or n.get("taints"):
+            if n["status"] != 200:
+                silent.append([round(time.time(), 2), n])
+            elif not healthy(n):
                 bad.append([round(time.time(), 2), n])
             now = lease()
             if renewed is None and now and lease_before and now > lease_before:
                 renewed = time.time()
         except Exception as e:  # noqa: BLE001
-            bad.append([round(time.time(), 2), f"{type(e).__name__}: {str(e)[:80]}"])
+            silent.append([round(time.time(), 2), f"{type(e).__name__}: {str(e)[:80]}"])
         time.sleep(0.5)
-    return bad, renewed
+    return bad, silent, renewed
 
 
 def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, prober, log, watch=60):
@@ -453,11 +461,13 @@ def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, pro
         "the pod deleted seconds before the loss is gone or going": "gone" not in first_pods or first_pods["gone"]["deleting"],
         "pods whose UID changed": [n for n, p in first_pods.items() if n in before and before[n]["uid"] != p["uid"]],
     }
-    bad, renewed = observe(watch, lease_before)
+    bad, silent, renewed = observe(watch, lease_before)
     tl.mark("the kubelet renewed its Lease on the new site", renewed) if renewed else None
     result["node not Ready or tainted, samples"] = bad[:10]
+    result["nobody answered for the node, samples"] = silent[:10]
     result["what the tenant asked for before the loss runs"] = wait(settled, 120, 0.2) is not None
     tl.mark("what the tenant asked for before the loss was waited for")
+    result["the node is Ready in the end"] = wait(lambda: healthy(node()), 60) is not None
     after, run = pods(), containers()
     kept = sorted(n for n, p in after.items() if n in before and before[n]["uid"] == p["uid"] and before[n]["container"] == p["container"])
     result["after"] = {
@@ -473,7 +483,7 @@ def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, pro
         "containers that run": len(run),
     }
     prober.terminate()
-    result["client"] = prober_report(log, t0, result[HELD], moved)
+    result["client"] = prober_report(log, t0, result[HELD], moved, "opened" if result["scenario"] == "frozen" else "reached")
     result["kubelet log"] = kubelet_log(t0)[:40]
 
 
@@ -877,6 +887,7 @@ def branch(label):
     ll("ledger-up", "c", PREFIX="t1-x1")
     must(lambda: leads("c"), 120, "the branch's ledger leads", step=0.02)
     tl.mark("the branch's ledger leads")
+    result["the branch's revision"] = rev("c")
     ll("site-up", "c", SPLIT=1, HELD=1)
     must(lambda: ready(port("c", 5)), 120, "the branch's API server ready", step=0.05)
     tl.mark("the branch's API server ready")
@@ -884,7 +895,6 @@ def branch(label):
     branch_objects = {i["metadata"]["name"]: i["metadata"]["uid"] for i in listing["items"]}
     branch_pods = pods(at=port("c", 5))
     result["the source's revision"] = source_rev
-    result["the branch's revision"] = rev("c")
     result["ConfigMaps of the namespace: the same names and UIDs"] = source_objects == branch_objects
     result["pods: the same names and UIDs"] = {n: p["uid"] for n, p in source_pods.items()} == {n: p["uid"] for n, p in branch_pods.items()}
     result["a write on the branch"] = api("POST", "/api/v1/namespaces/app/configmaps", {"metadata": {"name": "only-on-branch"}, "data": {"v": "1"}}, at=port("c", 5))[0]

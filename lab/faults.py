@@ -13,8 +13,12 @@ def takeover(r):
         (after["pods restarted"], f"pods restarted: {after['pods restarted']}"),
         (after["kubelet restarted"], "the kubelet restarted"),
         # The kubelet stays with a frozen site's API server, which wakes with a scratch that works, until the lab removes it,
-        # near the 50 s after which the new site's controller manager gives a node up.
-        (r["scenario"] != "frozen" and r["node not Ready or tainted, samples"], f"the node was not Ready, tainted or not answered for: {r['node not Ready or tainted, samples'][:2]}"),
+        # about as late as the new site's controller manager gives a node up.
+        (r["scenario"] != "frozen" and r["node not Ready or tainted, samples"], f"the node was not Ready or tainted: {r['node not Ready or tainted, samples'][:2]}"),
+        (not r["the node is Ready in the end"], "the node is not Ready in the end"),
+        (r["nobody answered for the node, samples"], f"the new site did not answer for the node: {r['nobody answered for the node, samples'][:2]}"),
+        (not r["client"]["last acknowledged before the loss"], "the client had no write acknowledged before the loss"),
+        (not r["client"]["acknowledged by the new site"], "the new site acknowledged no write of the client"),
         (not r["client"]["resourceVersions seen by the client, in order"], "the client saw a resourceVersion go back"),
         (zombie.get("acknowledged by site A"), f"the replaced site acknowledged {zombie.get('acknowledged by site A')} writes"),
         (zombie.get("zombie field on site B") is not None, "a write of the replaced site is in the new one"),
