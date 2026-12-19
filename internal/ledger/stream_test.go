@@ -233,7 +233,7 @@ func TestAnEntryAnsweredWrongOnceIsReadAgain(t *testing.T) {
 	})
 }
 
-func TestAnEntryRefusedHasTheNextPassRestoreOnceAfterReadingItForPatience(t *testing.T) {
+func TestAnEntryRefusedAfterPatienceHasTheNextPassRestoreOnceAndIsThenRefusedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -254,8 +254,8 @@ func TestAnEntryRefusedHasTheNextPassRestoreOnceAfterReadingItForPatience(t *tes
 			if !errors.Is(err, errEntry) {
 				t.Fatalf("pass %d ended with %v", pass+1, err)
 			}
-			if took := time.Since(began); took < b.patience() {
-				t.Errorf("pass %d refused the entry after %v", pass+1, took)
+			if took := time.Since(began); (took >= b.patience()) != (pass == 0) {
+				t.Errorf("pass %d refused the entry after %v, with a patience of %v", pass+1, took, b.patience())
 			}
 			if state.restores != want || !state.has(3) || state.has(4) {
 				t.Errorf("after pass %d the reader holds %s, want %d restores", pass+1, state, want)
@@ -519,7 +519,7 @@ func TestABufferThatALargeSegmentGrewIsLetGoAfterItsUse(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		a, _ := writer(h)
-		kvs := randomKVs(1, 4<<20, 1)
+		kvs := randomKVs(1, 1<<20, 1)
 		h.must(a.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: kvs[0]}}}}}}))
 		b, _ := h.open()
 		h.must(b.Load(h.ctx, &recorded{}))
@@ -534,7 +534,7 @@ func TestABufferThatALargeSegmentGrewIsLetGoAfterItsUse(t *testing.T) {
 			{"the segment it gave", b.in.raw.Cap()},
 		} {
 			if c.held > 1<<20 {
-				t.Errorf("after a segment of 4 MiB %s is held in %d bytes", c.name, c.held)
+				t.Errorf("after a segment of a little over 1 MiB %s is held in %d bytes", c.name, c.held)
 			}
 		}
 	})

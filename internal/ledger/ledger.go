@@ -268,8 +268,8 @@ func (l *Ledger) get(ctx context.Context, key string, limit, most time.Duration)
 	})
 }
 
-// read reads an entry of a log. An answer that does not match its sum is read again for patience, and then returned for
-// the reader to refuse.
+// read reads an entry of a log. An answer that does not match its sum is read again for patience, but for an index that was
+// refused before, and then returned for the reader to refuse.
 func (l *Ledger) read(ctx context.Context, log string, index uint64, before []chan struct{}) ([]byte, error) {
 	var wrong time.Time
 	return retry(ctx, l, key(log, "log", index), l.Deadline, minute*l.Deadline, before, func(ctx context.Context) ([]byte, error) {
@@ -280,7 +280,7 @@ func (l *Ledger) read(ctx context.Context, log string, index uint64, before []ch
 		if wrong.IsZero() {
 			wrong = time.Now()
 		}
-		if time.Since(wrong) >= l.patience() {
+		if index == l.refused || time.Since(wrong) >= l.patience() {
 			return data, nil
 		}
 		return nil, errSum

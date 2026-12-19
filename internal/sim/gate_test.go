@@ -178,7 +178,7 @@ func TestAReadMayBeAnsweredWithAByteChangedOnlyWhereItsIndexHoldsAnEntryAtItsSte
 }
 
 func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
-	steps := func(through, prefix string) []string {
+	steps := func(through, prefix string, sent int) []string {
 		var made []string
 		res := run(t, Options{}, nil, nil, func(r *Run) {
 			j := &echo{}
@@ -188,8 +188,8 @@ func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
 			for _, o := range operations(prefix) {
 				_ = o.call(ctx, g)
 			}
-			if calls := slices.Compact(j.calls()); len(calls) != 8 {
-				r.Errorf("the journal got %q", calls)
+			if calls := j.calls(); len(calls) != sent {
+				r.Errorf("the journal got %q, want %d calls", calls, sent)
 			}
 		})
 		if len(res.failures) > 0 {
@@ -200,11 +200,11 @@ func TestOnlyCallsWhollyUnderThePrefixPassTheGate(t *testing.T) {
 		}
 		return made
 	}
-	if got := steps("t/probe/", "t/probe/x/"); len(got) > 0 {
+	if got := steps("t/probe/", "t/probe/x/", 8); len(got) > 0 {
 		t.Errorf("calls under the prefix made the steps %q", got)
 	}
 	for _, c := range [][2]string{{"t/probe/", "t/"}, {"t/probe/", "t/prob"}, {"", "t/probe/"}} {
-		if got := steps(c[0], c[1]); len(got) != 8 {
+		if got := steps(c[0], c[1], 9); len(got) != 8 {
 			t.Errorf("with %q passing, calls under %q made the steps %q, want 8", c[0], c[1], got)
 		}
 	}

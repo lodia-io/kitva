@@ -23,8 +23,8 @@ const (
 )
 
 var (
-	// errEntry is an entry of the log that a reader refuses: one that does not match its sum, one of a stream it cannot go
-	// on with, and one whose segment does not come out as its size and sum say.
+	// errEntry is an entry of the log that a reader refuses: one that does not match its sum or does not parse, one of a
+	// stream it cannot go on with, and one whose segment does not come out as its size and sum say or does not parse.
 	errEntry = errors.New("ledger: the log's entry is refused")
 	// errSum is an answer of the log that does not match its sum, which is not known, like a call that failed.
 	errSum = errors.New("ledger: the answer does not match its sum")
