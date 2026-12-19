@@ -485,7 +485,7 @@ func TestAStreamThatAsksAndReadsNoAnswerIsHeldAt128(t *testing.T) {
 func TestAHundredWatchesThatReadOnOneStreamAreNotEndedByCompactionsAtTheHead(t *testing.T) {
 	n := startNode(t, testBucket(t), "t/", nil)
 	n.waitServing(t)
-	ctx := short(t)
+	ctx := t.Context()
 	var ws []clientv3.WatchChan
 	for range 100 {
 		w := n.client.Watch(ctx, "k", clientv3.WithPrevKV(), clientv3.WithCreatedNotify())
