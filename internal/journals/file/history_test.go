@@ -1,10 +1,12 @@
 package file
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/anishathalye/porcupine"
@@ -93,18 +95,78 @@ func check(part []porcupine.Operation) porcupine.CheckResult {
 	for _, o := range part {
 		read[o.Output.(Outcome).Value] = true
 	}
-	without := func(left func(Operation) bool) []porcupine.Operation {
-		return slices.DeleteFunc(slices.Clone(part), func(o porcupine.Operation) bool {
-			return o.Output.(Outcome).Result == Unknown && left(o.Input.(Operation))
-		})
+	var known, unread, trims []porcupine.Operation
+	for _, o := range part {
+		switch in := o.Input.(Operation); {
+		case o.Output.(Outcome).Result != Unknown:
+			known = append(known, o)
+		case in.Kind == DoTrim:
+			trims = append(trims, o)
+		case read[in.Value]:
+			known = append(known, o)
+		default:
+			unread = append(unread, o)
+		}
 	}
-	for _, withFewerUnknown := range [][]porcupine.Operation{
-		without(func(in Operation) bool { return in.Kind == DoTrim || !read[in.Value] }),
-		without(func(in Operation) bool { return in.Kind == DoAppend && !read[in.Value] }),
-	} {
-		if porcupine.CheckOperationsTimeout(entryModel, withFewerUnknown, time.Second) == porcupine.Ok {
-			return porcupine.Ok
+	slices.SortFunc(unread, func(a, b porcupine.Operation) int { return cmp.Compare(a.Call, b.Call) })
+	for kept := range len(unread) + 1 {
+		for _, trims := range [][]porcupine.Operation{nil, trims} {
+			if porcupine.CheckOperationsTimeout(entryModel, slices.Concat(known, unread[:kept], trims), time.Second) == porcupine.Ok {
+				return porcupine.Ok
+			}
 		}
 	}
 	return porcupine.CheckOperationsTimeout(entryModel, part, 10*time.Second)
+}
+
+func TestAHistoryThatOneUnreadAppendExplainsIsLinearizable(t *testing.T) {
+	t.Parallel()
+	var history []porcupine.Operation
+	for _, o := range []struct {
+		kind         byte
+		value        string
+		result       byte
+		got          string
+		call, answer int64
+	}{
+		{DoAppend, "3:", Unknown, "", 4, Never},
+		{DoTrim, "", Unknown, "", 12, Never},
+		{DoAppend, "16:", Unknown, "", 17, Never},
+		{DoAppend, "20:", Unknown, "", 21, Never},
+		{DoTrim, "", Unknown, "", 29, Never},
+		{DoAppend, "27:", Unknown, "", 28, Never},
+		{DoAppend, "23:", Refused, "", 24, 34},
+		{DoAppend, "35:", Refused, "", 36, 37},
+		{DoTrim, "", Done, "", 38, 41},
+		{DoRead, "", Absent, "", 42, 43},
+		{DoAppend, "44:", Done, "", 45, 46},
+		{DoTrim, "", Done, "", 47, 50},
+		{DoAppend, "48:", Unknown, "", 49, Never},
+		{DoAppend, "51:", Unknown, "", 52, Never},
+		{DoTrim, "", Unknown, "", 55, Never},
+		{DoAppend, "56:", Unknown, "", 57, Never},
+		{DoTrim, "", Unknown, "", 60, Never},
+		{DoAppend, "62:", Unknown, "", 63, Never},
+		{DoTrim, "", Unknown, "", 65, Never},
+		{DoAppend, "69:", Unknown, "", 70, Never},
+		{DoRead, "", Absent, "", 72, 73},
+		{DoAppend, "74:", Unknown, "", 75, Never},
+		{DoAppend, "76:", Refused, "", 77, 79},
+		{DoAppend, "10:", Done, "", 11, 81},
+		{DoTrim, "", Done, "", 9, 82},
+		{DoRead, "", Done, "10:", 89, 90},
+		{DoTrim, "", Done, "", 131, 132},
+		{DoRead, "", Absent, "", 139, 140},
+	} {
+		history = append(history, porcupine.Operation{Input: Operation{o.kind, 2, o.value}, Output: Outcome{o.result, o.got}, Call: o.call, Return: o.answer})
+	}
+	if wrong := NotLinearizable(history); wrong != "" {
+		t.Error(wrong)
+	}
+	noneLanded := slices.DeleteFunc(history, func(o porcupine.Operation) bool {
+		return o.Input.(Operation).Kind == DoAppend && o.Output.(Outcome).Result == Unknown
+	})
+	if NotLinearizable(noneLanded) == "" {
+		t.Error("appends were refused at an index that nothing held, and the history passed")
+	}
 }
