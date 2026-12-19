@@ -60,6 +60,7 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
 - **One stream for the log**, since a segment holds little that the ones before it do not: 3,270 segments of a kind cluster's work, a Deployment rolled out, scaled and replaced and four bundles installed and upgraded, left 1 in 25.7 of their bytes as one stream with a window of 1 MiB, and 1 in 4.8 each by itself, on 2026-12-16.
   Where a stream begins costs little: begun anew every 512 segments it left 1 in 24.4.
 - **The writer's own unpack**, since an entry whose segment does not come out costs every entry after it up to the next stream's beginning, and no other copy exists.
+  It takes 2 to 4 µs a segment of the work above, and its decoder holds 1.5 MiB.
 - **The sum before the entry**, since zstd checks a frame's sum at its end and the stream's frame never ends: a damaged length believed would have the decoder ask for hundreds of MiB, and a damaged entry decoded would move the decoder off its place for every entry after it.
   The inner sum catches an entry that is whole and of another stream.
 - **No LSM is needed under the log**, and no log of Kitva's own above one: the state is served from memory, and the journal holds only a log and checkpoints.

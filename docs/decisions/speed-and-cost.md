@@ -96,11 +96,25 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
 | gets a second, 32 clients | 1.52, 1.61 | 1.50, 1.63 |
 
   Each bound stands about a quarter from the worse of the two, for another runner and for honest change, but for two on `mem://` with 32 clients, puts a second and the CPU of a put, which stand at the promise itself, 7 and 10 % away; the second set of rounds is what keeps noise from failing a pull request there.
-- **`tenant`** ends with Kitva at 0.58 to 0.62 of etcd's resident memory after the writes: 71 to 78 MiB against 121 to 125.
+  Three runs on a Mac on 2026-12-19 gave, at the medians of their rounds,
+
+| figure | `-memory` | `mem://` |
+|---|---|---|
+| CPU a put, 1 client | 0.52 to 0.58 | 0.64 to 0.71 |
+| CPU a put, 32 clients | 0.60 to 0.64 | 0.72 to 0.75 |
+| CPU a get, 1 client | 0.48 to 0.56 | 0.49 to 0.57 |
+| CPU a get, 32 clients | 0.63 to 0.68 | 0.63 to 0.68 |
+| puts a second, 1 client | 1.23 to 1.34 | 1.14 to 1.25 |
+| puts a second, 32 clients | 1.69 to 1.77 | 1.47 to 1.51 |
+| gets a second, 1 client | 1.18 to 1.33 | 1.25 to 1.34 |
+| gets a second, 32 clients | 1.25 to 1.32 | 1.27 to 1.30 |
+
+- **`tenant`** ends with Kitva, in two runs in a container of four processors on that Mac, at 0.56 and 0.58 of etcd's resident memory after the writes with `-memory` and at 0.69 and 0.71 on `file://`: 73 and 75 MiB, and 91 and 93, against 131 and 132.
+  In the three runs on the Mac itself they were 0.62 to 0.63 and 0.73 to 0.75, 77 MiB and 90 to 93 against 124.
   Kitva's counts the garbage beside what lives, which Go collects once the heap has grown by 75 % ([watch and compaction](watch-and-compaction.md)).
   etcd's counts its database file where it is mapped, about 33 MiB.
-  10 s after the compaction, in the eight rounds of a pull request's run and a night's, `-memory` ends at 41 to 42 MiB and `file://` at 41 to 45, 0.33 to 0.36 of etcd's 125 to 128, and 1.7 to 1.8 times their own when empty, at 23 to 26 MiB; before memory was given back they stayed at 70 to 75.
-- **`disk`** gives one client 1.26 to 1.32 of etcd's puts a second, and 32 clients 1.84 to 2.29, in four runs in a container of four CPUs on ext4.
+  10 s after the compaction, in the container, `-memory` ends at 43 and 44 MiB and `file://` at 51 and 52, 0.31 to 0.38 of etcd's 136, and 1.6 to 1.8 times their own when empty, at 26 to 30 MiB.
+- **`disk`** gives one client 1.34 and 1.36 of etcd's puts a second, and 32 clients 1.87 and 1.97, in two runs in a container of four CPUs on ext4.
   Before the entries of a log [shared a file](journals.md#the-log-on-a-directory) the same container gave 0.40 twice and 0.83 and 0.87, and GitHub's runner 0.58 and 0.63 and 1.09 and 1.05.
   On GitHub's runner a pull request's run and a night's give one client 1.21 and 1.13 of etcd's puts a second, and 32 clients 1.24 and 1.26, for 0.84 and 0.80 of etcd's CPU a put.
   The bound stands at the promise, 0.75, a third below the lower of the two.
@@ -110,7 +124,7 @@ Built; `test/bench` holds it, `make bench` runs it, the job `bench` of `ci.yml` 
   A broken bound doubles the rounds of its workload, so the test of the job `bench` is allowed 25 minutes and that of `bench-nightly` 45.
 - A failed request fails the run, so a runner so loaded that etcd answers "request timed out" fails it as a broken server would; the run is then repeated whole.
 - The Mac's own fsync, `F_FULLFSYNC`, makes `disk` take minutes there, and the figures of a Mac with other work on it vary by several times; the bounds are meant for the runner.
-  On macOS the two bounds to a server's own memory when empty do not hold and are left out: what Go gives back still counts as resident there, 75 MiB for `-memory` and 79 for `file://` after the compaction as before it.
+  On macOS the two bounds to a server's own memory when empty do not hold and are left out: what Go gives back still counts as resident there, 77 MiB for `-memory` and 90 to 94 for `file://` after the compaction as before it.
 
 ## Code
 
