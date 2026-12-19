@@ -2,7 +2,9 @@ package robustness
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,9 +18,9 @@ import (
 	"go.etcd.io/etcd/tests/v3/robustness/model"
 	"go.etcd.io/etcd/tests/v3/robustness/traffic"
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/sim"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
-	"google.golang.org/protobuf/proto"
 )
 
 const childRun = "KITVA_ROBUSTNESS_CHILD"
@@ -169,23 +171,66 @@ func (r rewriteTheRecord) Inject(ctx context.Context, _ *zap.Logger, c *Cluster)
 func (r *recorder) rewrite(log string, rewrite func(*kitvapb.Txn) bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for n := uint64(1); n <= uint64(len(r.first[log])); n++ {
-		segment := &kitvapb.Segment{}
-		if proto.Unmarshal(r.first[log][n], segment) != nil {
-			return false
+	var held [][]byte
+	for n := uint64(1); r.first[log][n] != nil; n++ {
+		held = append(held, r.first[log][n])
+	}
+	if _, err := rewritten(held, rewrite); err != nil {
+		return false
+	}
+	r.edit = func(l string, entries [][]byte) ([][]byte, error) {
+		if l != log {
+			return entries, nil
+		}
+		return rewritten(entries, rewrite)
+	}
+	return true
+}
+
+func rewritten(entries [][]byte, rewrite func(*kitvapb.Txn) bool) ([][]byte, error) {
+	var stream sim.Stream
+	segments := make([]*kitvapb.Segment, len(entries))
+	done := false
+	for i, data := range entries {
+		segment, err := stream.Read(data)
+		if err != nil {
+			return nil, fmt.Errorf("entry %d: %w", i+1, err)
 		}
 		for _, record := range segment.Records {
-			if txn := record.GetTxn(); txn != nil && rewrite(txn) {
-				data, err := proto.Marshal(segment)
-				if err != nil {
-					return false
-				}
-				r.first[log][n] = data
-				return true
+			if txn := record.GetTxn(); txn != nil && !done {
+				done = rewrite(txn)
 			}
 		}
+		segments[i] = segment
 	}
-	return false
+	if !done {
+		return nil, errors.New("no transaction to rewrite")
+	}
+	var p sim.Packer
+	out := make([][]byte, len(segments))
+	for i, segment := range segments {
+		out[i] = p.Pack(segment, i == 0)
+	}
+	return out, nil
+}
+
+func TestARewrittenRecordReadsOnPastTheEntriesAppendedAfterTheRewrite(t *testing.T) {
+	s := NewStore(1)
+	var p sim.Packer
+	values := []string{fmt.Sprint(rand.New(rand.NewPCG(1, 2)).Perm(100)), fmt.Sprint(rand.New(rand.NewPCG(3, 4)).Perm(100))}
+	appendPut := func(n int, key, value string) {
+		data := p.Pack(&kitvapb.Segment{Term: 1, Records: []*kitvapb.Record{txn(int64(n+1), put(key, value, 0))}}, n == 1)
+		require.NoError(t, s.Switch(0).Append(t.Context(), Prefix, uint64(n), data))
+	}
+	appendPut(1, "a", values[0])
+	appendPut(2, "b", values[1])
+	require.True(t, s.rec.rewrite(Prefix, rewriteAPutsValue().rewrite))
+	appendPut(3, "a", values[0])
+	entries, err := s.Record(Prefix)
+	require.NoError(t, err)
+	got, err := PersistedRequests(entries)
+	require.NoError(t, err)
+	require.Equal(t, []model.EtcdRequest{txnReq(putOp("a", "rewritten", 0)), txnReq(putOp("b", values[1], 0)), txnReq(putOp("a", values[0], 0))}, got)
 }
 
 func rewriteAPutsValue() rewriteTheRecord {

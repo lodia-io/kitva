@@ -651,13 +651,13 @@ func TestACollectionsFloorComesFromCheckpointsItsNodeReadWholeOrWroteAndNeverFro
 		defer h.close()
 		a, _ := writer(h)
 		h.must(a.Append(h.ctx, txn(2)))
-		h.checkpoint(a, 2, 2)
+		h.checkpoint(a, 2)
 		h.must(a.Append(h.ctx, txn(3)))
 		_, err := h.mem.Create(h.ctx, key("t/", "checkpoint", 3), []byte("a header no node wrote whole"))
 		h.must(err)
 		h.mem.Excuse(key("t/", "checkpoint", 3))
 		h.must(a.Append(h.ctx, txn(4)))
-		h.checkpoint(a, 4, 4)
+		h.checkpoint(a, 4)
 		if floor := h.mem.LockOf("t/").Floor; floor != 2 || !slices.Contains(h.list("t/checkpoint/"), key("t/", "checkpoint", 2)) {
 			t.Errorf("the collection raised the floor to %d and left %v, want 2 and checkpoint 2", floor, h.list("t/checkpoint/"))
 		}

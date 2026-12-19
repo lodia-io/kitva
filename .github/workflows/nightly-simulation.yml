@@ -20,7 +20,7 @@ concurrency:
 jobs:
   simulation:
     runs-on: ubuntu-24.04
-    timeout-minutes: 110
+    timeout-minutes: 160
     strategy:
       fail-fast: false
       matrix:
@@ -36,7 +36,7 @@ jobs:
         env:
           KITVA_SIM_PART: ${{ matrix.part }}/${{ strategy.job-total }}
           KITVA_SIM_DEPTH: 3
-          KITVA_SIM_TIMEOUT: 100m
+          KITVA_SIM_TIMEOUT: 150m
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

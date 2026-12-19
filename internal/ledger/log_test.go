@@ -39,9 +39,9 @@ func TestASuccessorPausedInBeginDoesNotServe(t *testing.T) {
 		w3, _ := h.open()
 		h.must(w3.Acquire(h.ctx, func() {}))
 		h.must(w3.Begin(h.ctx, &recorded{}))
-		h.checkpoint(w3, w3.Loaded(), 4)
+		h.checkpoint(w3, 4)
 		h.must(w3.Append(h.ctx, txn(5)))
-		h.checkpoint(w3, w3.Loaded(), 5)
+		h.checkpoint(w3, 5)
 		t.Logf("W3 took the lock from W2 and collected: log %v", h.mem.Indexes("t/"))
 
 		paused.open()
@@ -80,9 +80,9 @@ func TestASuccessorWhoseConfirmationIsNotKnownDoesNotServe(t *testing.T) {
 		w3, _ := h.open()
 		h.must(w3.Acquire(h.ctx, func() {}))
 		h.must(w3.Begin(h.ctx, &recorded{}))
-		h.checkpoint(w3, w3.Loaded(), 4)
+		h.checkpoint(w3, 4)
 		h.must(w3.Append(h.ctx, txn(5)))
-		h.checkpoint(w3, w3.Loaded(), 5)
+		h.checkpoint(w3, 5)
 		t.Logf("W3 took the lock from W2 and collected: log %v", h.mem.Indexes("t/"))
 
 		w2w.on("replace", "t/lock", fail)
@@ -110,9 +110,9 @@ func TestAStandbyRestoresPastARefillInItsLastPass(t *testing.T) {
 		<-pass.reached
 
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		h.must(held.land())
 		b.Release(h.ctx)
 		pass.open()
@@ -140,9 +140,9 @@ func TestAStandbyRestoresPastARefillInItsFirstLoad(t *testing.T) {
 		first := make(chan error, 1)
 		go func() { first <- s.Load(h.ctx, state) }()
 		<-pass.reached
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		h.must(held.land())
 		pass.open()
 		h.must(<-first)
@@ -180,9 +180,9 @@ func standbyRestoresPastARefillBeforeARead(t *testing.T, m mode) {
 		<-pass.reached
 
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		h.must(held.land())
 		b.Release(h.ctx)
 		sw.on("get", "t/lock", m)
@@ -214,9 +214,9 @@ func TestAStandbyWhoseNextIndexWasCollectedRestores(t *testing.T) {
 
 		h.must(a.Append(h.ctx, txn(4)))
 		h.must(a.Append(h.ctx, txn(5)))
-		h.checkpoint(a, 5, 5)
+		h.checkpoint(a, 5)
 		h.must(a.Append(h.ctx, txn(6)))
-		h.checkpoint(a, 6, 6)
+		h.checkpoint(a, 6)
 		floor := h.mem.LockOf("t/").Floor
 		a.Release(h.ctx)
 		pass.open()
@@ -254,9 +254,9 @@ func TestATakeFoundAfterAPassBelowItsFloorIsSettledOnlyOnceItRestored(t *testing
 
 		h.must(b.Acquire(h.ctx, func() {}))
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		h.must(held.land())
@@ -292,9 +292,9 @@ func TestATakeFoundChallengedBelowItsFloorRestoresThoughItsAnswerIsCut(t *testin
 
 		h.must(b.Acquire(h.ctx, func() {}))
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		b.Release(h.ctx)
 		h.must(held.land())
 		sw.on("replace", "t/lock", lose).open()
@@ -330,9 +330,9 @@ func TestATakeRightAfterARefusedOneRestoresInBegin(t *testing.T) {
 
 		h.must(b.Acquire(h.ctx, func() {}))
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
@@ -362,9 +362,9 @@ func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
 
 		h.must(b.Acquire(h.ctx, func() {}))
 		h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		floor := h.mem.LockOf("t/").Floor
 		b.Release(h.ctx)
 		take.open()
@@ -392,7 +392,7 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(a.Acquire(h.ctx, func() {}))
 		h.must(a.Begin(h.ctx, &recorded{}))
 		h.must(a.Append(h.ctx, txn(2)))
-		h.checkpoint(a, 2, 2)
+		h.checkpoint(a, 2)
 		h.must(a.Append(h.ctx, txn(3)))
 		root, err := Fork(h.ctx, h.mem, "t/", "x/")
 		h.must(err)
@@ -422,14 +422,14 @@ func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
 		h.must(x2.Acquire(h.ctx, func() {}))
 		h.must(x2.Begin(h.ctx, &recorded{}))
 		h.must(x2.Append(h.ctx, txn(11)))
-		h.checkpoint(x2, x2.Loaded(), 11)
+		h.checkpoint(x2, 11)
 		h.must(x2.Append(h.ctx, txn(12)))
-		h.checkpoint(x2, x2.Loaded(), 12)
-		h.checkpoint(a, 3, 3)
+		h.checkpoint(x2, 12)
+		h.checkpoint(a, 3)
 		h.must(a.Append(h.ctx, txn(4)))
-		h.checkpoint(a, 4, 4)
+		h.checkpoint(a, 4)
 		h.must(a.Append(h.ctx, txn(5)))
-		h.checkpoint(a, 5, 5)
+		h.checkpoint(a, 5)
 		x2.Release(h.ctx)
 		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
 
@@ -461,9 +461,9 @@ func TestALoadStopsAtAHoleBelowTheFloor(t *testing.T) {
 		h.must(w2.Acquire(h.ctx, func() {}))
 		h.must(w2.Begin(h.ctx, &recorded{}))
 		h.must(w2.Append(h.ctx, txn(3)))
-		h.checkpoint(w2, 4, 3)
+		h.checkpoint(w2, 3)
 		h.must(w2.Append(h.ctx, txn(4)))
-		h.checkpoint(w2, 5, 4)
+		h.checkpoint(w2, 4)
 		h.must(s.Load(h.ctx, state))
 		t.Logf("the log %v, the floor %d; S at %d: %s", h.mem.Indexes("t/"), h.mem.LockOf("t/").Floor, s.Loaded(), state)
 		if s.Loaded() != 3 || state.has(4) {
@@ -526,9 +526,9 @@ func TestABeginReplacedWhileItsLoadMeetsAGapDoesNotServe(t *testing.T) {
 		h.must(w3.Acquire(h.ctx, func() {}))
 		h.must(w3.Begin(h.ctx, &recorded{}))
 		h.must(w3.Append(h.ctx, txn(6)))
-		h.checkpoint(w3, 7, 6)
+		h.checkpoint(w3, 6)
 		h.must(w3.Append(h.ctx, txn(7)))
-		h.checkpoint(w3, 8, 7)
+		h.checkpoint(w3, 7)
 		t.Logf("W3 took the lock from W2, began at 6 and collected: log %v", h.mem.Indexes("t/"))
 
 		paused.open()
@@ -626,7 +626,7 @@ func TestAWriterReplacedBeforeItBeganDoesNotFenceItsReplacer(t *testing.T) {
 				h.must(b.Begin(h.ctx, &recorded{}))
 				h.must(b.Append(h.ctx, txn(2)))
 				if c.checkpointed {
-					h.checkpoint(b, b.Loaded(), 2)
+					h.checkpoint(b, 2)
 				}
 				before := h.mem.Indexes("t/")
 
@@ -661,7 +661,7 @@ func TestAWindowOfTheLogIsReadAtOnceAndTheOneAfterALargeEntryHoldsNoMoreThanWind
 		for rev := int64(2); a.Loaded() < 60; rev++ {
 			records := txn(rev)
 			if a.Loaded()+1 == 10 {
-				records[0].GetTxn().Events = []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("k"), Value: make([]byte, large)}}}
+				records[0].GetTxn().Events = []*mvccpb.Event{{Kv: &mvccpb.KeyValue{Key: []byte("k"), Value: random(large)}}}
 			}
 			h.must(a.Append(h.ctx, records))
 		}

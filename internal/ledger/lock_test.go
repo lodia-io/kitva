@@ -19,15 +19,18 @@ func TestAWriteOfTheLockLostWhileTheFloorRisesKeepsTheFloor(t *testing.T) {
 		h.must(w.Begin(h.ctx, &recorded{}))
 		for rev := int64(2); rev <= 5; rev++ {
 			h.must(w.Append(h.ctx, txn(rev)))
+			if rev == 3 {
+				h.checkpoint(w, 3)
+			}
 		}
-		h.checkpoint(w, 3, 3)
 		lost := ww.on("replace", "t/lock", lose)
 		h.challenge()
 		<-lost.reached
 
 		collected := make(chan error, 1)
+		at := w.Cut()
 		go func() {
-			if err := w.Checkpoint(h.ctx, 5, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil); err != nil {
+			if err := w.Checkpoint(h.ctx, at, &kitvapb.CheckpointHeader{Revision: 5}, nil, nil); err != nil {
 				collected <- err
 				return
 			}
@@ -70,9 +73,9 @@ func TestEveryWriteOfTheLockCarriesTheFloor(t *testing.T) {
 		<-pass.reached
 
 		held := h.beginBWithAHeldTermStart(a, b, bw)
-		h.checkpoint(b, 4, 3)
+		h.checkpoint(b, 3)
 		h.must(b.Append(h.ctx, txn(4)))
-		h.checkpoint(b, 5, 4)
+		h.checkpoint(b, 4)
 		b.Release(h.ctx)
 		c, _ := h.open()
 		h.must(c.Acquire(h.ctx, func() {}))

@@ -208,9 +208,10 @@ func TestAStandbyThatIsAnsweredRestoresOnceAFloorPassedIt(t *testing.T) {
 		}
 		for rev := int64(3); rev <= 6; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
+			if rev == 4 || rev == 5 {
+				h.checkpoint(a, rev)
+			}
 		}
-		h.checkpoint(a, 4, 4)
-		h.checkpoint(a, 5, 5)
 		pass.open()
 		time.Sleep(time.Second)
 		synctest.Wait()
@@ -241,9 +242,10 @@ func TestAStandbyThatMissesAWriterWhichReleasedALockAboveItsStateRestoresInBegin
 		time.Sleep(100 * time.Millisecond)
 		for rev := int64(2); rev <= 6; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
+			if rev == 4 || rev == 5 {
+				h.checkpoint(a, rev)
+			}
 		}
-		h.checkpoint(a, 4, 4)
-		h.checkpoint(a, 5, 5)
 		a.Release(h.ctx)
 		h.must(s.takes())
 		if got := names(s.wire.sent("read", "*")); len(got) != 0 {

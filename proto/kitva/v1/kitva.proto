@@ -6,7 +6,19 @@ import "etcd/api/mvccpb/kv.proto";
 
 option go_package = "go.kitva.io/kitva/internal/kitvapb";
 
-// Segment is one entry of the log: everything one group commit wrote.
+// Entry is one entry of the log after the CRC-32C of its bytes, in four bytes big-endian: a segment as the log's zstd
+// stream holds it.
+message Entry {
+  // begins is the format of the stream that begins at this entry, 1 now; 0 goes on with the stream of the entry before.
+  uint32 begins = 1;
+  // sum is the CRC-32C of the segment's bytes, and size their number.
+  fixed32 sum = 2;
+  uint32 size = 3;
+  // data is what the stream's encoder gave for the segment, flushed.
+  bytes data = 4;
+}
+
+// Segment is what one group commit wrote, which one entry of the log holds.
 message Segment {
   uint64 term = 1;
   string writer = 2;

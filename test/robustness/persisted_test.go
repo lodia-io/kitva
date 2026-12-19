@@ -1,13 +1,15 @@
 package robustness
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/tests/v3/robustness/model"
 	"go.kitva.io/kitva/internal/kitvapb"
-	"google.golang.org/protobuf/proto"
+	"go.kitva.io/kitva/internal/sim"
 )
 
 func put(key, value string, lease int64) *mvccpb.Event {
@@ -41,10 +43,9 @@ func termStart() *kitvapb.Record {
 func segments(t *testing.T, segs ...[]*kitvapb.Record) [][]byte {
 	t.Helper()
 	var out [][]byte
+	var p sim.Packer
 	for i, records := range segs {
-		data, err := proto.Marshal(&kitvapb.Segment{Term: uint64(i + 1), Records: records})
-		require.NoError(t, err)
-		out = append(out, data)
+		out = append(out, p.Pack(&kitvapb.Segment{Term: uint64(i + 1), Records: records}, i == 0))
 	}
 	return out
 }
@@ -185,4 +186,23 @@ func TestARecordWithoutAKindFailsTheMapping(t *testing.T) {
 	log := segments(t, []*kitvapb.Record{{}})
 	_, err := PersistedRequests(log)
 	require.ErrorContains(t, err, "a record of no kind")
+}
+
+func TestAnEntryThatDoesNotReadOnFailsTheMappingAndIsNamed(t *testing.T) {
+	value := strings.Repeat("0123456789abcdef", 4)
+	log := segments(t,
+		[]*kitvapb.Record{txn(2, put("a", "1", 0))},
+		[]*kitvapb.Record{txn(3, put("b", value, 0))},
+		[]*kitvapb.Record{txn(4, put("c", value, 0))},
+	)
+	_, err := PersistedRequests(log)
+	require.NoError(t, err)
+
+	changed := slices.Clone(log[1])
+	changed[len(changed)/2] ^= 0x10
+	_, err = PersistedRequests([][]byte{log[0], changed, log[2]})
+	require.ErrorContains(t, err, "entry 2: the entry does not match its sum")
+
+	_, err = PersistedRequests([][]byte{log[0], log[2]})
+	require.ErrorContains(t, err, "entry 2: the entry's segment ")
 }
