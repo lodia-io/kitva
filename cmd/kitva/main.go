@@ -210,7 +210,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	ttl := fs.Duration("lock-ttl", 6*time.Second, "how long a challenge in the lock stands unanswered before the node that waits takes it")
 	renew := fs.Duration("lock-renew", 2*time.Second, "how often the writer reads its lock, and a node that waits and cannot ask the writer at its -advertise reads it")
 	quota := fs.Int64("quota-bytes", 0, "refuse what grows the state once the versions and leases that live weigh this much, a version its key, its value and 256 bytes and a lease 256 bytes; a third of the container's memory and 2 GiB at most by default, 0 for none")
-	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments and one more for each 4 KiB that the last one stored, 20,000 at most or this if it is higher, or 64 MiB and no fewer than the last one held before compression")
+	ckptSegments := fs.Int("checkpoint-segments", 4096, "write a checkpoint once the log after the last one has this many segments and one more for each 4 KiB that the last one stored, 20,000 at most or this if it is higher, or holds 64 MiB and no fewer bytes than the last one held, both counted before compression")
 	certFile := fs.String("cert-file", "", "serve the etcd API over TLS with this certificate, read again at every handshake; needs -key-file")
 	keyFile := fs.String("key-file", "", "the key of -cert-file, read again at every handshake")
 	caFile := fs.String("trusted-ca-file", "", "the CAs a client's certificate must be signed by, read once at the start; a client without one is refused")
