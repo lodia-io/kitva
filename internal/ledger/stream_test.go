@@ -337,7 +337,11 @@ func TestABeginPastDamageThatANewerCheckpointCovers(t *testing.T) {
 				h.must(a.Append(h.ctx, txn(6)))
 				a.Release(h.ctx)
 				h.must(b.Acquire(h.ctx, func() {}))
+				began := time.Now()
 				h.must(b.Begin(h.ctx, state))
+				if took := time.Since(began); took >= b.patience() {
+					t.Errorf("the term started after %v, with a patience of %v", took, b.patience())
+				}
 				if !state.has(6) || state.restored != 5 {
 					t.Errorf("the writer begins with %s", state)
 				}
@@ -553,7 +557,7 @@ func TestABufferOfTheStreamIsKeptWhileSegmentsNeedItAndALargeOneGoesWithTheNextS
 		defer h.close()
 		a, _ := writer(h)
 		b, _ := h.open()
-		small, middle, large := &mvccpb.KeyValue{Key: []byte("k")}, randomKVs(1, 800<<10, 1)[0], randomKVs(1, 1<<20, 1)[0]
+		small, quarter, middle, large := &mvccpb.KeyValue{Key: []byte("k")}, randomKVs(1, 250<<10, 1)[0], randomKVs(1, 800<<10, 1)[0], randomKVs(1, 1<<20, 1)[0]
 		at := map[string]*byte{}
 		for rev, c := range []struct {
 			name string
@@ -562,6 +566,8 @@ func TestABufferOfTheStreamIsKeptWhileSegmentsNeedItAndALargeOneGoesWithTheNextS
 		}{
 			{"a segment of a little over 1 MiB", large, false},
 			{"another", large, true},
+			{"one of 250 KiB after it", quarter, false},
+			{"a third of a little over 1 MiB", large, false},
 			{"a small one after it", small, false},
 			{"another small one", small, true},
 			{"one of 800 KiB", middle, false},
