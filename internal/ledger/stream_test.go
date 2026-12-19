@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/journal"
 )
 
 func renewal(writer string, i int) *kitvapb.Segment {
@@ -52,6 +53,24 @@ func pack(t *testing.T, segments ...*kitvapb.Segment) [][]byte {
 		out = append(out, data)
 	}
 	return out
+}
+
+func summed(entry []byte) []byte {
+	return append(binary.BigEndian.AppendUint32(nil, crc32.Checksum(entry, castagnoli)), entry...)
+}
+
+type replaced struct {
+	journal.Journal
+	index uint64
+	data  []byte
+}
+
+func (r replaced) Read(ctx context.Context, log string, index uint64) ([]byte, error) {
+	data, err := r.Journal.Read(ctx, log, index)
+	if err == nil && index == r.index {
+		return r.data, nil
+	}
+	return data, err
 }
 
 func allocated(f func()) uint64 {
@@ -96,8 +115,11 @@ func TestAnEntryChangedInAnyByteEmptyOutOfOrderOrOfAnotherStreamIsRefusedWithNoL
 	}
 	read("entry 3", &u, a[2])
 
+	u = unpacker{}
+	read("entry 1", &u, a[0])
 	for _, empty := range [][]byte{nil, {}, {0, 0, 0, 0}} {
-		refused(fmt.Sprintf("the entry %v", empty), &unpacker{}, empty)
+		refused(fmt.Sprintf("the entry %v read first", empty), &unpacker{}, empty)
+		refused(fmt.Sprintf("the entry %v after entry 1", empty), &u, empty)
 	}
 
 	resum := func(data []byte, change func(*kitvapb.Entry)) []byte {
@@ -110,7 +132,7 @@ func TestAnEntryChangedInAnyByteEmptyOutOfOrderOrOfAnotherStreamIsRefusedWithNoL
 		if err != nil {
 			t.Fatal(err)
 		}
-		return append(binary.BigEndian.AppendUint32(nil, crc32.Checksum(out, castagnoli)), out...)
+		return summed(out)
 	}
 	refused("an entry that begins a stream of the next format", &unpacker{}, resum(a[0], func(e *kitvapb.Entry) { e.Begins = streamFormat + 1 }))
 	u = unpacker{}
@@ -123,6 +145,36 @@ func TestAnEntryChangedInAnyByteEmptyOutOfOrderOrOfAnotherStreamIsRefusedWithNoL
 	read("entry 1", &u, a[0])
 	refused("another stream's entry 2 after entry 1", &u, b[1])
 	refused("entry 3 after a refused entry 2", &u, a[2])
+}
+
+func TestAnEntryThatHoldsNoBytesIsRefusedAndIsNotTheEndOfTheLog(t *testing.T) {
+	for _, empty := range [][]byte{nil, {}} {
+		for _, by := range []string{"Load", "Begin"} {
+			t.Run(fmt.Sprintf("by %s of a journal that answers %#v", by, empty), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					a, _ := writer(h)
+					h.must(a.Append(h.ctx, txn(2)))
+					h.must(a.Append(h.ctx, txn(3)))
+					a.Release(h.ctx)
+					b, bw := h.open()
+					bw.Journal = replaced{h.mem, 3, empty}
+					ctx, cancel := context.WithTimeout(h.ctx, 4*b.patience())
+					defer cancel()
+					state := &recorded{}
+					pass := b.Load
+					if by == "Begin" {
+						h.must(b.Acquire(ctx, func() {}))
+						pass = b.Begin
+					}
+					if err := pass(ctx, state); !errors.Is(err, errEntry) || !state.has(2) || b.Loaded() != 2 {
+						t.Errorf("the node holds %s up to %d: %v", state, b.Loaded(), err)
+					}
+				})
+			})
+		}
+	}
 }
 
 func TestAnEntryAnsweredWrongOnceIsReadAgain(t *testing.T) {

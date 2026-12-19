@@ -55,6 +55,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 			log, count = l.root.Parent, min(n, l.root.Through-next+1)
 		}
 		entries := make([][]byte, count)
+		absent := make([]bool, count)
 		done := make([]chan struct{}, count)
 		g, gctx := errgroup.WithContext(ctx)
 		for i := range entries {
@@ -62,7 +63,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 			g.Go(func() error {
 				defer close(done[i])
 				data, err := l.read(gctx, log, next+uint64(i), done[:i])
-				if errors.Is(err, journal.ErrNotFound) {
+				if absent[i] = errors.Is(err, journal.ErrNotFound); absent[i] {
 					return nil
 				}
 				if err != nil {
@@ -80,7 +81,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 			largest = max(largest, len(data))
 		}
 		for i, data := range entries {
-			if data == nil {
+			if absent[i] {
 				if log != l.Prefix {
 					return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
 				}
