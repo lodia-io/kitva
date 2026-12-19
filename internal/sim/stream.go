@@ -28,7 +28,7 @@ var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 // Read returns the segment that the entry data holds, or why it does not read on from the entry read before it.
 func (s *Stream) Read(data []byte) (*kitvapb.Segment, error) {
-	if len(data) < 4 || binary.BigEndian.Uint32(data) != crc32.Checksum(data[4:], castagnoli) {
+	if len(data) <= 4 || binary.BigEndian.Uint32(data) != crc32.Checksum(data[4:], castagnoli) {
 		return nil, errors.New("the entry does not match its sum")
 	}
 	e := &kitvapb.Entry{}
@@ -70,7 +70,8 @@ func (s *Stream) Read(data []byte) (*kitvapb.Segment, error) {
 	return segment, nil
 }
 
-// Packer packs segments into entries as a writer of the log does, for a test that writes entries of its own.
+// Packer packs segments into entries as a writer of the log does, at its encoder's level and window, for a test that writes
+// entries of its own.
 type Packer struct {
 	enc *zstd.Encoder
 	out bytes.Buffer
@@ -87,7 +88,7 @@ func (p *Packer) Pack(segment *kitvapb.Segment, begins bool) []byte {
 	p.out.Reset()
 	if begins {
 		if p.enc == nil {
-			if p.enc, err = zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1)); err != nil {
+			if p.enc, err = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20), zstd.WithEncoderConcurrency(1)); err != nil {
 				panic(err)
 			}
 		}

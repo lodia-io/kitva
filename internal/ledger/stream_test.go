@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"go.kitva.io/kitva/internal/kitvapb"
+	"go.kitva.io/kitva/internal/sim"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -145,6 +146,19 @@ func TestAnEntryChangedInAnyByteEmptyOutOfOrderOrOfAnotherStreamIsRefusedWithNoL
 	read("entry 1", &u, a[0])
 	refused("another stream's entry 2 after entry 1", &u, b[1])
 	refused("entry 3 after a refused entry 2", &u, a[2])
+}
+
+func TestTheSimulationsPackerPacksAsTheLogs(t *testing.T) {
+	segments := make([]*kitvapb.Segment, 10)
+	for i := range segments {
+		segments[i] = &kitvapb.Segment{Term: 1, Writer: "a", Records: heartbeat(i)}
+	}
+	var p sim.Packer
+	for i, want := range pack(t, segments...) {
+		if got := p.Pack(segments[i], i == 0); !slices.Equal(got, want) {
+			t.Fatalf("entry %d has %d bytes as the simulation packs it and %d as the log does, or others", i+1, len(got), len(want))
+		}
+	}
 }
 
 func TestAnEntryThatHoldsNoBytesIsRefusedAndIsNotTheEndOfTheLog(t *testing.T) {

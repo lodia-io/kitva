@@ -1,6 +1,8 @@
 package robustness
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -184,4 +186,23 @@ func TestARecordWithoutAKindFailsTheMapping(t *testing.T) {
 	log := segments(t, []*kitvapb.Record{{}})
 	_, err := PersistedRequests(log)
 	require.ErrorContains(t, err, "a record of no kind")
+}
+
+func TestAnEntryThatDoesNotReadOnFailsTheMappingAndIsNamed(t *testing.T) {
+	value := strings.Repeat("0123456789abcdef", 4)
+	log := segments(t,
+		[]*kitvapb.Record{txn(2, put("a", "1", 0))},
+		[]*kitvapb.Record{txn(3, put("b", value, 0))},
+		[]*kitvapb.Record{txn(4, put("c", value, 0))},
+	)
+	_, err := PersistedRequests(log)
+	require.NoError(t, err)
+
+	changed := slices.Clone(log[1])
+	changed[len(changed)/2] ^= 0x10
+	_, err = PersistedRequests([][]byte{log[0], changed, log[2]})
+	require.ErrorContains(t, err, "entry 2: the entry does not match its sum")
+
+	_, err = PersistedRequests([][]byte{log[0], log[2]})
+	require.ErrorContains(t, err, "entry 2: the entry's segment ")
 }
