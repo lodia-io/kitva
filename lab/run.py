@@ -365,11 +365,12 @@ def start_prober(label, at=DOOR):
     return subprocess.Popen([sys.executable, str(LAB / "prober.py"), str(log), str(at)]), log
 
 
-def prober_report(log, t0, held, moved=float("inf"), since="reached"):
+def prober_report(log, t0, held, moved=float("inf"), how=None):
     """held is the counter in the store before the door moved, or at the end where it did not; a counter read after the
     client has written again hides a lost write under the next one. A write on a connection that reached a site before moved was
     answered by the first, however late: one that wakes answers what it was sent before it hung. A frozen site takes a
-    connection and shakes hands when it wakes, so there since is "opened"."""
+    connection and shakes hands when it wakes, so there the moment it was opened counts."""
+    since = "opened" if how == "frozen" else "reached"
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     acked = [r for r in rows if r["status"] == 200]
     before = [r for r in acked if r["t"] + r["d"] <= t0]
@@ -483,7 +484,7 @@ def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, pro
         "containers that run": len(run),
     }
     prober.terminate()
-    result["client"] = prober_report(log, t0, result[HELD], moved, "opened" if result["scenario"] == "frozen" else "reached")
+    result["client"] = prober_report(log, t0, result[HELD], moved, result["scenario"])
     result["kubelet log"] = kubelet_log(t0)[:40]
 
 

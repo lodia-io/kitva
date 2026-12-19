@@ -1,8 +1,10 @@
 import copy
 import json
 import pathlib
+import runpy
 import tempfile
 import unittest
+from unittest import mock
 
 from faults import faults
 from run import prober_report
@@ -108,22 +110,51 @@ class Faults(unittest.TestCase):
                 self.assertEqual(len(faults(scenario, broken)), 1)
 
     def test_a_node_lost_to_a_frozen_sites_api_server_is_none(self):
-        self.assertEqual(faults("frozen", {**TAKEOVER, "scenario": "frozen", "node not Ready or tainted, samples": [[1.5, {"ready": "Unknown"}]]}), [])
+        for how, n in (("frozen", 0), ("silent", 1), ("planned", 1)):
+            self.assertEqual(len(faults(how, {**TAKEOVER, "scenario": how, "node not Ready or tainted, samples": [[1.5, {"ready": "Unknown"}]]})), n, how)
+
+    def test_a_frozen_site_excuses_neither_a_new_one_that_does_not_answer_nor_a_node_that_stays_lost(self):
+        for wrong in ({"nobody answered for the node, samples": [[1.5, "ConnectionRefusedError"]]}, {"the node is Ready in the end": False}):
+            self.assertEqual(len(faults("frozen", {**TAKEOVER, "scenario": "frozen", **wrong})), 1, wrong)
 
     def test_a_write_is_the_first_sites_when_its_connection_is_and_lost_unless_the_store_held_it(self):
-        def report(i, opened, reached, since="reached"):
+        def report(i, opened, reached, how="kill"):
             rows = [{"i": 7, "t": 10, "d": 0.1, "status": 200, "rv": 70, "opened": 5, "reached": 5, "err": ""},
                     {"i": i, "t": 11, "d": 30, "status": 200, "rv": 80, "opened": opened, "reached": reached, "err": ""}]
             with tempfile.TemporaryDirectory() as work:
                 log = pathlib.Path(work) / "prober.jsonl"
                 log.write_text("".join(json.dumps(row) + "\n" for row in rows))
-                told = prober_report(log, 12, 8, 20, since)
+                told = prober_report(log, 12, 8, 20, how)
                 return told["acknowledged writes lost"], told["acknowledged by the new site"]
 
         self.assertEqual(report(9, opened=5, reached=5), (1, 0))
         self.assertEqual(report(8, opened=5, reached=5), (0, 0))
         self.assertEqual(report(9, opened=11, reached=21), (0, 1))
-        self.assertEqual(report(9, opened=11, reached=21, since="opened"), (1, 0))
+        self.assertEqual(report(9, opened=11, reached=21, how="frozen"), (1, 0))
+
+    def test_the_prober_sees_the_connection_after_one_that_the_server_closed(self):
+        class Connection:
+            def __init__(self, *_, **__):
+                self.sock = None
+
+            def connect(self):
+                self.sock = object()
+
+            def request(self, *_, **__):
+                self.sock = self.sock or object()
+
+            def getresponse(self):
+                self.sock = None
+                return mock.Mock(status=200, read=lambda: b'{"metadata": {"resourceVersion": "1"}}')
+
+        with tempfile.TemporaryDirectory() as work:
+            log = pathlib.Path(work) / "prober.jsonl"
+            with mock.patch("http.client.HTTPSConnection", Connection), mock.patch("ssl.create_default_context"), \
+                    mock.patch("sys.argv", ["prober.py", str(log)]), mock.patch("time.sleep", side_effect=[None, SystemExit]), \
+                    self.assertRaises(SystemExit):
+                runpy.run_path(str(pathlib.Path(__file__).with_name("prober.py")))
+            first, second = (json.loads(line) for line in log.read_text().splitlines())
+        self.assertLess(first["reached"], second["opened"])
 
 
 if __name__ == "__main__":
