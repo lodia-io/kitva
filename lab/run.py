@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The ledger lab's scenarios; each starts from nothing and writes results/<scenario>-<label>.json.
 
+A run fails when a wait runs out or when its result holds a fault, as faults.py names them.
+
 usage: run.py lost <label>       the serving site dies, with everything it held; another starts from the journal alone
        run.py alive <label>      a second site is started while the first serves: who may write
        run.py silent <label>     the first site loses the journal and its clients, and lives on; the second takes over
@@ -34,6 +36,8 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from faults import faults
+
 LAB = pathlib.Path(__file__).resolve().parent
 WORK = LAB / ".work"
 PKI = WORK / "pki"
@@ -43,6 +47,8 @@ MERGE = "application/merge-patch+json"
 PODS = "/api/v1/namespaces/app/pods"
 LEASE = "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/sl-node"
 DOOR = 27910
+HELD = "the counter in site B's ledger before any API server"
+SAME_WRITER = "the ledger is the writer it was, in the term it was"
 N = {"a": 2, "b": 3, "c": 4}
 
 _ctx = None
@@ -358,7 +364,9 @@ def start_prober(label, at=DOOR):
     return subprocess.Popen([sys.executable, str(LAB / "prober.py"), str(log), str(at)]), log
 
 
-def prober_report(log, t0, restored_n, restored_rv=None):
+def prober_report(log, t0, held, until=float("inf")):
+    """held is the counter in the store once every write acknowledged before until was answered; a counter read after
+    the client has written again hides a lost write under the next one."""
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     acked = [r for r in rows if r["status"] == 200]
     before = [r for r in acked if r["t"] + r["d"] <= t0]
@@ -378,9 +386,8 @@ def prober_report(log, t0, restored_n, restored_rv=None):
         "failed": [{"i": r["i"], "at": round(r["t"] - t0, 2), "took": round(r["d"], 2), "status": r["status"], "err": r["err"]} for r in failed],
         "last acknowledged before the loss": last_before["i"] if last_before else None,
         "its resourceVersion": last_before["rv"] if last_before else None,
-        "the value the new site had when it first served": restored_n,
-        "that object's resourceVersion on the new site": restored_rv,
-        "acknowledged writes lost": (last_before["i"] - restored_n) if last_before and restored_n is not None and last_before["i"] > restored_n else 0,
+        "the counter the store held": held,
+        "acknowledged writes lost": sum(r["t"] + r["d"] <= until and r["i"] > (held or 0) for r in acked),
         "resourceVersions seen by the client, in order": all(a["rv"] < b["rv"] for a, b in zip(acked, acked[1:])),
         "longest time without an acknowledged write, s": round(stall, 2),
         "first acknowledged after, s": round(after[0]["t"] + after[0]["d"] - t0, 2) if after else None,
@@ -391,13 +398,18 @@ def prober_report(log, t0, restored_n, restored_rv=None):
 def late_writes():
     """What the tenant did in the last seconds before the loss; each call returns only once the API server has
     acknowledged it. Nothing waits for the kubelet."""
-    api("POST", PODS, pod("late"))
-    api("DELETE", f"{PODS}/gone")
-    api("PATCH", "/apis/apps/v1/namespaces/app/deployments/web/scale", {"spec": {"replicas": 5}}, MERGE)
-    api("PATCH", "/apis/apps/v1/namespaces/app/deployments/roll", {"spec": {"template": {"metadata": {"annotations": {"rev": "2"}}}}}, MERGE)
-    api("PATCH", "/api/v1/namespaces/app/secrets/s1", {"stringData": {"v": "after"}}, MERGE)
-    api("PATCH", "/api/v1/namespaces/app/configmaps/c1", {"data": {"v": "after"}}, MERGE)
-    api("POST", "/api/v1/namespaces/app/configmaps", {"metadata": {"name": "c2"}, "data": {"v": "after"}})
+    for call in (
+        ("POST", PODS, pod("late")),
+        ("DELETE", f"{PODS}/gone"),
+        ("PATCH", "/apis/apps/v1/namespaces/app/deployments/web/scale", {"spec": {"replicas": 5}}, MERGE),
+        ("PATCH", "/apis/apps/v1/namespaces/app/deployments/roll", {"spec": {"template": {"metadata": {"annotations": {"rev": "2"}}}}}, MERGE),
+        ("PATCH", "/api/v1/namespaces/app/secrets/s1", {"stringData": {"v": "after"}}, MERGE),
+        ("PATCH", "/api/v1/namespaces/app/configmaps/c1", {"data": {"v": "after"}}, MERGE),
+        ("POST", "/api/v1/namespaces/app/configmaps", {"metadata": {"name": "c2"}, "data": {"v": "after"}}),
+    ):
+        status, body = api(*call)
+        if status not in (200, 201):
+            raise RuntimeError(f"{call[0]} {call[1]}: {status} {str(body)[:200]}")
 
 
 def settled():
@@ -432,9 +444,7 @@ def observe(seconds, lease_before):
     return bad, renewed
 
 
-def takeover_report(tl, t0, before, result, lease_before, pid_before, prober, log, watch=60):
-    restored_n = int(value("configmaps", "probe"))
-    restored_rv = int(api("GET", "/api/v1/namespaces/app/configmaps/probe")[1]["metadata"]["resourceVersion"])
+def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, prober, log, watch=60):
     first_pods = pods()
     result["pods when the new site first served"] = {
         "the pod created seconds before the loss exists": "late" in first_pods,
@@ -444,13 +454,15 @@ def takeover_report(tl, t0, before, result, lease_before, pid_before, prober, lo
     bad, renewed = observe(watch, lease_before)
     tl.mark("the kubelet renewed its Lease on the new site", renewed) if renewed else None
     result["node not Ready or tainted, samples"] = bad[:10]
-    must(settled, 120, "the last writes settled on the new site")
-    tl.mark("everything the tenant asked for before the loss runs")
+    result["what the tenant asked for before the loss runs"] = wait(settled, 120, 0.2) is not None
+    tl.mark("what the tenant asked for before the loss was waited for")
     after, run = pods(), containers()
+    kept = sorted(n for n, p in after.items() if n in before and before[n]["uid"] == p["uid"] and before[n]["container"] == p["container"])
     result["after"] = {
         "node": node(),
         "kubelet restarted": kubelet_pid() != pid_before,
-        "pods that kept their UID and their container": sorted(n for n, p in after.items() if n in before and before[n]["uid"] == p["uid"] and before[n]["container"] == p["container"]),
+        "pods that kept their UID and their container": kept,
+        "pods made anew that nobody asked for": sorted(n for n in before if n != "gone" and not n.startswith("roll-") and n not in kept),
         "pods restarted": sorted(n for n, p in after.items() if (p["restarts"] or 0) > 0),
         "secret s1": value("secrets", "s1"),
         "configmap c1": value("configmaps", "c1"),
@@ -459,16 +471,19 @@ def takeover_report(tl, t0, before, result, lease_before, pid_before, prober, lo
         "containers that run": len(run),
     }
     prober.terminate()
-    result["client"] = prober_report(log, t0, restored_n, restored_rv)
+    result["client"] = prober_report(log, t0, result[HELD], until=moved)
     result["kubelet log"] = kubelet_log(t0)[:40]
 
 
 def save(name, label, tl, result):
     result["timeline"] = tl.marks
+    result["faults"] = faults(name, result)
     out = LAB / "results" / f"{name}-{label}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(result, indent=1, default=str) + "\n")
     print(f"wrote {out.relative_to(LAB)}")
+    if result["faults"]:
+        raise RuntimeError("; ".join(result["faults"]))
 
 
 def lost(label, how="kill"):
@@ -498,14 +513,15 @@ def lost(label, how="kill"):
     must(lambda: leads("b"), 180, "ledger B leads", step=0.05)
     tl.mark("site B's ledger leads, from the bucket alone")
     result["site B's ledger revision when it led"] = rev("b")
-    result["the counter in site B's ledger before any API server"] = probe_in_ledger("b")
+    result[HELD] = probe_in_ledger("b")
     ll("site-up", "b")
+    moved = time.time()
     ll("door", "b")
     must(ready, 120, "site B ready through the door", step=0.05)
     tl.mark("site B's API server ready; the door leads there")
     if how in ("silent", "frozen"):
         result["the first site afterwards"] = zombie(tl, how)
-    takeover_report(tl, t0, before, result, lease_before, pid_before, prober, log)
+    takeover_report(tl, t0, moved, before, result, lease_before, pid_before, prober, log)
     result["ledger B log"] = ledger_log("b")[:30]
     result["bucket after"] = bucket_summary("t1")
     save(how if how != "kill" else "lost", label, tl, result)
@@ -589,7 +605,7 @@ def alive(label):
     result["site A still leads"] = leads("a")
     prober.terminate()
     report = prober_report(log, time.time(), int(value("configmaps", "probe")))
-    result["client"] = {k: report[k] for k in ("attempts", "acknowledged", "failed", "longest time without an acknowledged write, s")}
+    result["client"] = {k: report[k] for k in ("attempts", "acknowledged", "failed", "acknowledged writes lost", "longest time without an acknowledged write, s")}
     save("alive", label, tl, result)
 
 
@@ -614,11 +630,13 @@ def planned(label):
     tl.mark("site A stopped: its API server in order, then its ledger")
     must(lambda: leads("b"), 180, "ledger B leads", step=0.05)
     tl.mark("site B's ledger leads")
+    result[HELD] = probe_in_ledger("b")
     ll("site-up", "b")
+    moved = time.time()
     ll("door", "b")
     must(ready, 120, "site B ready through the door", step=0.05)
     tl.mark("site B's API server ready; the door leads there")
-    takeover_report(tl, t0, before, result, lease_before, pid_before, prober, log, watch=30)
+    takeover_report(tl, t0, moved, before, result, lease_before, pid_before, prober, log, watch=30)
     result["ledger A log"] = ledger_log("a")[-10:]
     result["ledger B log"] = ledger_log("b")[:20]
     save("planned", label, tl, result)
@@ -671,7 +689,7 @@ def budget(label):
     for split, lwi in ((1, 2), (0, 2), (1, 20))[: int(os.environ.get("ROWS", "3"))]:
         prepare(SPLIT=split, LWI=lwi)
         time.sleep(90)
-        ops0, rev0, t0 = bucket_ops("a"), rev("a"), time.time()
+        ops0, rev0, t0, term0 = bucket_ops("a"), rev("a"), time.time(), metrics("a")["kitva_term"]
         scratch0 = rev("a", 2) if split else None
         etcd0, mix0 = requests_by_resource(), request_mix()
         time.sleep(window)
@@ -687,6 +705,7 @@ def budget(label):
             "writes to storage per minute, by resource": {k: round((etcd1[k] - etcd0.get(k, 0)) / minutes, 1) for k in sorted(etcd1) if etcd1[k] != etcd0.get(k, 0)},
             "requests to the API server per minute, by verb and resource": {k: round((mix1[k] - mix0.get(k, 0)) / minutes, 1) for k in sorted(mix1) if mix1[k] != mix0.get(k, 0)},
             "memory": stats.split("\n"),
+            SAME_WRITER: leads("a") and metrics("a")["kitva_term"] == term0,
             "bucket": bucket_summary("t1"),
         })
         print(json.dumps(rows[-1]), flush=True)
@@ -722,8 +741,8 @@ def soak(label):
     by = lambda name: {k[len(name):]: v for k, v in last.items() if k.startswith(name)}  # noqa: E731
     save("soak", label, Timeline(), {
         "scenario": "soak", "hours": round((time.time() - t0) / 3600, 2),
-        "the ledger is the writer it was, in the term it was": last.get("kitva_writer") == 1 and last.get("kitva_term") == term0,
-        "client": prober_report(log, t0 + window + 1, None),
+        SAME_WRITER: last.get("kitva_writer") == 1 and last.get("kitva_term") == term0,
+        "client": prober_report(log, t0 + window + 1, int(value("configmaps", "probe"))),
         "a write's latency, ms": {q: round(took[min(len(took) - 1, int(len(took) * f))] * 1000, 1) for q, f in
                                   (("p50", .5), ("p99", .99), ("p99.9", .999), ("p99.99", .9999), ("max", 1))} if took else None,
         "bucket requests by kind": by("kitva_journal_requests_total"),
@@ -812,7 +831,8 @@ def latency(label):
         prober, log = start_prober(f"latency-{store}-{label}")
         time.sleep(60)
         prober.terminate()
-        took = sorted(json.loads(line)["d"] for line in log.read_text().splitlines() if json.loads(line)["status"] == 200)
+        wrote = [json.loads(line) for line in log.read_text().splitlines()]
+        took = sorted(r["d"] for r in wrote if r["status"] == 200)
 
         def create(i):
             start = time.time()
@@ -828,7 +848,7 @@ def latency(label):
         name = "sl-a-etcd" if store == "etcd" else "sl-a-ledger"
         rows.append({
             "store": store,
-            "one write at a time through the API server, ms": {"n": len(took), "p50": round(took[len(took) // 2] * 1000, 1), "p99": round(took[len(took) * 99 // 100] * 1000, 1)},
+            "one write at a time through the API server, ms": {"n": len(took), "failed": len(wrote) - len(took), "p50": round(took[len(took) // 2] * 1000, 1), "p99": round(took[len(took) * 99 // 100] * 1000, 1)},
             "1000 creates from 16 clients through the API server": {"created": len(each), "seconds": round(seconds, 2), "per second": round(len(each) / seconds), "p50 ms": round(each[len(each) // 2] * 1000, 1), "p99 ms": round(each[len(each) * 99 // 100] * 1000, 1)},
             "5000 puts of 1 KiB from 16 clients, past the API server": direct,
             "memory": sh("docker", "stats", "--no-stream", "--format", "{{.Name}} {{.MemUsage}}", name).strip(),
@@ -870,7 +890,8 @@ def branch(label):
     time.sleep(3)
     result["the source has the branch's ConfigMap"] = api("GET", "/api/v1/namespaces/app/configmaps/only-on-branch")[0]
     result["the source still has the Deployment"] = api("GET", "/apis/apps/v1/namespaces/app/deployments/web")[0]
-    result["the source's pods still run"] = sum(p["phase"] == "Running" for p in pods().values())
+    now = pods()
+    result["the source's pods all still run"] = all(now.get(n, {}).get("uid") == p["uid"] and now[n]["phase"] == "Running" for n, p in source_pods.items())
     result["the bucket, source prefix"] = bucket_summary("t1")
     result["the bucket, branch prefix"] = bucket_summary("t1-x1")
     result["ledger C log"] = ledger_log("c")[:20]

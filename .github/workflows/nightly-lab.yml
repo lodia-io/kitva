@@ -2,12 +2,14 @@ name: nightly-lab
 
 on:
   schedule:
-    - cron: "10 6 * * *"
+    - cron: "20 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/nightly-lab.yml
       - lab/*
+      - lab/door/**
+      - lab/tool/**
 
 permissions:
   contents: read
@@ -19,7 +21,7 @@ concurrency:
 jobs:
   lab:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -36,6 +38,13 @@ jobs:
         env:
           SCENARIO: ${{ matrix.scenario }}
           WINDOW: 240
+      - if: failure()
+        run: |
+          mkdir -p lab/results/logs
+          docker ps -a --format '{{.Names}}' | grep '^sl-' | while read -r name; do
+            docker logs "$name" > "lab/results/logs/$name.log" 2>&1 || true
+          done
+          docker exec sl-node journalctl -u kubelet --no-pager > lab/results/logs/kubelet.log || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
