@@ -92,7 +92,7 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 				k := key(log, "log", next+uint64(i))
 				if l.refused != next+uint64(i) {
 					l.refused, l.again = next+uint64(i), true
-					l.Log.WarnContext(ctx, "an entry of the log is refused; the next pass restores", "key", k, "err", err)
+					l.Log.WarnContext(ctx, "an entry of the log is refused", "key", k, "err", err)
 				}
 				return fmt.Errorf("%w: %s: %w", errEntry, k, err)
 			}
@@ -225,8 +225,8 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
 // segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written the
 // lock, which proves that no later writer has taken it. The term's first segment begins a stream, since no entry of this
-// ledger landed before it. An entry refused has it restore once more, whatever the passes before did: a checkpoint
-// written since may stand past it.
+// ledger landed before it. An entry refused has it restore once more and read for patience anew, whatever the
+// passes before did: a checkpoint written since may stand past it, and the journal may answer right again.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
 	more := true
 	for {
@@ -247,7 +247,7 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 			if !more || !errors.Is(err, errEntry) {
 				return err
 			}
-			more, l.again = false, true
+			more, l.again, l.refused = false, true, 0
 			l.Log.WarnContext(ctx, "the log cannot be read on; this writer restores before its term starts", "err", err)
 			continue
 		}

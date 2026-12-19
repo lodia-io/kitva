@@ -17,8 +17,8 @@ import (
 const (
 	// streamFormat numbers how the log's stream is written, which the entry that begins one carries.
 	streamFormat = 1
-	// zstdWindow is how far back the encoders of the log and of a checkpoint look, and the most that a buffer of the log's
-	// stream holds once a segment needs no more.
+	// zstdWindow is how far back the encoders of the log and of a checkpoint look, and what a buffer of the log's stream may
+	// hold whatever the segments need.
 	zstdWindow = 1 << 20
 )
 
@@ -35,10 +35,10 @@ func whole(data []byte) bool {
 	return len(data) > 4 && binary.BigEndian.Uint32(data) == crc32.Checksum(data[4:], castagnoli)
 }
 
-// fit empties b for a segment of size bytes, and lets go of what a larger one grew it to, but only once a segment fits in
-// zstdWindow: large ones in a row would otherwise leave a buffer each for Go to collect.
+// fit empties b for a segment of size bytes, and lets go of more than zstdWindow that a larger one grew it to, once a
+// segment needs no more than a quarter of it: large ones in a row would otherwise leave a buffer each for Go to collect.
 func fit(b *bytes.Buffer, size int) {
-	if b.Cap() > zstdWindow && size <= zstdWindow {
+	if b.Cap() > zstdWindow && size <= b.Cap()/4 {
 		*b = bytes.Buffer{}
 	}
 	b.Reset()

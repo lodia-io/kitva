@@ -624,7 +624,7 @@ func TestAFailureThatAStopMeetsEndsTheNodeWithTheFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, nil},
-		{"an entry that is refused", "read", "t/log/", plantRefused, []string{"an entry of the log is refused; the next pass restores", "the log cannot be followed", "the log cannot be read on; this writer restores before its term starts"}},
+		{"an entry that is refused", "read", "t/log/", plantRefused, []string{"an entry of the log is refused", "the log cannot be followed", "the log cannot be read on; this writer restores before its term starts", "an entry of the log is refused"}},
 	} {
 		t.Run(c.in, func(t *testing.T) {
 			mem := testBucket(t)

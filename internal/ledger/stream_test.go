@@ -248,6 +248,9 @@ func TestAnEntryRefusedAfterPatienceHasTheNextPassRestoreOnceAndIsThenRefusedAtO
 		bw.on("read", key("t/", "log", 4), wrong, every)
 		state := &recorded{}
 		for pass, want := range []int{1, 3, 3, 3} {
+			if pass == 1 {
+				bw.on("read", key("t/", "log", 3), wrong)
+			}
 			began := time.Now()
 			ctx, cancel := context.WithTimeout(h.ctx, 2*b.patience())
 			err := b.Load(ctx, state)
@@ -261,6 +264,35 @@ func TestAnEntryRefusedAfterPatienceHasTheNextPassRestoreOnceAndIsThenRefusedAtO
 			if state.restores != want || !state.has(3) || state.has(4) {
 				t.Errorf("after pass %d the reader holds %s, want %d restores", pass+1, state, want)
 			}
+		}
+		bw.heal()
+		bw.on("read", key("t/", "log", 5), wrong)
+		h.must(b.Load(h.ctx, state))
+		if !state.has(5) || state.restores != 3 {
+			t.Errorf("once the entry reads right the reader holds %s", state)
+		}
+	})
+}
+
+func TestABeginAfterARefusalWaitsForTheEntryToReadRight(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		h.must(a.Append(h.ctx, txn(2)))
+		h.must(a.Append(h.ctx, txn(3)))
+		a.Release(h.ctx)
+		b, bw := h.open()
+		bw.on("read", key("t/", "log", 3), wrong, every)
+		time.AfterFunc(b.patience()*3/2, bw.heal)
+		state := &recorded{}
+		if err := b.Load(h.ctx, state); !errors.Is(err, errEntry) {
+			t.Fatalf("a pass over the entry ended with %v", err)
+		}
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, state))
+		if !state.has(3) {
+			t.Errorf("the writer begins with %s", state)
 		}
 	})
 }
@@ -515,34 +547,36 @@ func TestAWriterThatFollowedTheLogKeepsNoDecoderOfItsReader(t *testing.T) {
 	})
 }
 
-func TestABufferThatLargeSegmentsGrewIsKeptForThemAndLetGoWithTheNextSmallOne(t *testing.T) {
+func TestABufferOfTheStreamIsKeptWhileSegmentsNeedItAndALargeOneGoesWithTheNextSmallSegment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		a, _ := writer(h)
 		b, _ := h.open()
-		large := randomKVs(1, 1<<20, 1)[0]
+		small, middle, large := &mvccpb.KeyValue{Key: []byte("k")}, randomKVs(1, 800<<10, 1)[0], randomKVs(1, 1<<20, 1)[0]
 		at := map[string]*byte{}
 		for rev, c := range []struct {
-			name  string
-			kv    *mvccpb.KeyValue
-			large bool
+			name string
+			kv   *mvccpb.KeyValue
+			kept bool
 		}{
-			{"a segment of a little over 1 MiB", large, true},
+			{"a segment of a little over 1 MiB", large, false},
 			{"another", large, true},
-			{"a small one after it", &mvccpb.KeyValue{Key: []byte("k")}, false},
+			{"a small one after it", small, false},
+			{"another small one", small, true},
+			{"one of 800 KiB", middle, false},
+			{"another of 800 KiB", middle, true},
 		} {
 			h.must(a.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: int64(rev + 2), Events: []*mvccpb.Event{{Kv: c.kv}}}}}}))
 			h.must(b.Load(h.ctx, &recorded{}))
 			for what, buf := range map[string]*bytes.Buffer{"what the writer's encoder gave": &a.out.out, "the segment the writer unpacked": &a.own.raw, "the segment the reader unpacked": &b.in.raw} {
-				if buf.Cap() > 1<<20 != c.large {
+				now := &buf.Bytes()[0]
+				if at[what] != nil && (at[what] == now) != c.kept {
+					t.Errorf("after %s the buffer of %s is the one before it: %v", c.name, what, !c.kept)
+				}
+				if at[what] = now; c.kv == small && buf.Cap() > 1<<20 {
 					t.Errorf("after %s the buffer of %s holds %d bytes", c.name, what, buf.Cap())
 				}
-				now := &buf.Bytes()[0]
-				if at[what] != nil && (at[what] == now) != c.large {
-					t.Errorf("after %s the buffer of %s is the one before it: %v", c.name, what, at[what] == now)
-				}
-				at[what] = now
 			}
 			if held := a.own.in.Size() + b.in.in.Size(); held > 0 {
 				t.Errorf("after %s the unpackers hold %d bytes of its entry", c.name, held)
