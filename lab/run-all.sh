@@ -1,15 +1,19 @@
 #!/bin/bash
-# Every scenario, one after another; each builds its lab from zero. usage: run-all.sh <label>...
+# Every scenario, one after another; each builds its lab from zero, and one that fails makes the script fail at its end.
+# usage: run-all.sh <label>...
 cd "$(dirname "$0")" || exit 1
 mkdir -p .work results
+failed=0
+scenario() {
+  local name=$1 label=$2
+  echo "== $name $label $(date +%H:%M:%S)"
+  python3 run.py "$name" "$label" > ".work/$name-$label.log" 2>&1 || { echo "   FAILED: see .work/$name-$label.log"; failed=1; }
+  pkill -f 'lab/prober.py' 2>/dev/null
+}
 for label in "$@"; do
-  for scenario in lost alive frozen silent planned branch latency cold; do
-    echo "== $scenario $label $(date +%H:%M:%S)"
-    python3 run.py "$scenario" "$label" > ".work/$scenario-$label.log" 2>&1 || echo "   FAILED: see .work/$scenario-$label.log"
-    pkill -f 'lab/prober.py' 2>/dev/null
-  done
+  for name in lost alive frozen silent planned branch latency cold; do scenario "$name" "$label"; done
 done
-echo "== budget $(date +%H:%M:%S)"
-WINDOW=240 python3 run.py budget r1 > .work/budget-r1.log 2>&1 || echo "   FAILED: budget"
-WINDOW=240 ROWS=1 PEERINFO=1 python3 run.py budget p1 > .work/budget-p1.log 2>&1 || echo "   FAILED: budget p1"
+WINDOW=240 scenario budget r1
+WINDOW=240 ROWS=1 PEERINFO=1 scenario budget p1
 echo "== done $(date +%H:%M:%S)"
+exit $failed
