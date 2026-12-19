@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A tenant's client: it writes a counter into ConfigMap app/probe ten times a second, on one connection it reopens
-when it breaks, and logs every attempt with the resourceVersion the API server answered and when its connection was
-opened, which says whose answer it is: the door chooses a site once for each connection.
+when it breaks, and logs every attempt with the resourceVersion the API server answered and when its connection
+reached a site, which says whose answer it is: the door leads each connection to one site, and holds it until one takes it.
 usage: prober.py <log> [port]   the port is the door's, 27910, unless another is given"""
 import http.client
 import json
@@ -16,7 +16,7 @@ ctx = ssl.create_default_context(cafile=str(PKI / "ca.crt"))
 ctx.load_cert_chain(str(PKI / "admin.crt"), str(PKI / "admin.key"))
 ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
-conn, opened = None, None
+conn, reached = None, None
 i = 0
 with open(sys.argv[1], "a", buffering=1) as log:
     while True:
@@ -25,8 +25,9 @@ with open(sys.argv[1], "a", buffering=1) as log:
         status, err, rv = None, "", None
         try:
             if conn is None:
-                opened = time.time()
                 conn = http.client.HTTPSConnection("127.0.0.1", PORT, context=ctx, timeout=40)
+                conn.connect()
+                reached = time.time()
             conn.request(
                 "PATCH",
                 "/api/v1/namespaces/app/configmaps/probe",
@@ -45,5 +46,5 @@ with open(sys.argv[1], "a", buffering=1) as log:
             except Exception:  # noqa: BLE001
                 pass
             conn = None
-        log.write(json.dumps({"i": i, "t": start, "d": time.time() - start, "status": status, "rv": rv, "opened": opened, "err": err}) + "\n")
+        log.write(json.dumps({"i": i, "t": start, "d": time.time() - start, "status": status, "rv": rv, "reached": reached, "err": err}) + "\n")
         time.sleep(0.1)

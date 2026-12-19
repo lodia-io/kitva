@@ -100,17 +100,17 @@ class Faults(unittest.TestCase):
         self.assertEqual(faults("frozen", {**TAKEOVER, "scenario": "frozen", "node not Ready or tainted, samples": [[1.5, {"ready": "Unknown"}]]}), [])
 
     def test_a_write_the_first_site_acknowledges_after_the_door_moved_is_lost_unless_the_store_held_it(self):
-        def lost(opened, i):
-            rows = [{"i": 7, "t": 10, "d": 0.1, "status": 200, "rv": 70, "opened": 5, "err": ""},
-                    {"i": i, "t": 11, "d": 30, "status": 200, "rv": 80, "opened": opened, "err": ""}]
+        def lost(reached, i):
+            rows = [{"i": 7, "t": 10, "d": 0.1, "status": 200, "rv": 70, "reached": 5, "err": ""},
+                    {"i": i, "t": 11, "d": 30, "status": 200, "rv": 80, "reached": reached, "err": ""}]
             with tempfile.TemporaryDirectory() as work:
                 log = pathlib.Path(work) / "prober.jsonl"
                 log.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 return prober_report(log, 12, 8, 20)["acknowledged writes lost"]
 
-        self.assertEqual(lost(opened=5, i=9), 1)
-        self.assertEqual(lost(opened=5, i=8), 0)
-        self.assertEqual(lost(opened=21, i=9), 0)
+        self.assertEqual(lost(reached=5, i=9), 1)
+        self.assertEqual(lost(reached=5, i=8), 0)
+        self.assertEqual(lost(reached=21, i=9), 0)
 
 
 if __name__ == "__main__":

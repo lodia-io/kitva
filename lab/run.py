@@ -367,8 +367,8 @@ def start_prober(label, at=DOOR):
 
 def prober_report(log, t0, held, moved=float("inf")):
     """held is the counter in the store before the door moved, or at the end where it did not; a counter read after the
-    client has written again hides a lost write under the next one. A write on a connection opened before moved was
-    answered by the first site, however late: one that wakes answers what it was sent before it hung."""
+    client has written again hides a lost write under the next one. A write on a connection that reached a site before moved was
+    answered by the first, however late: one that wakes answers what it was sent before it hung."""
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     acked = [r for r in rows if r["status"] == 200]
     before = [r for r in acked if r["t"] + r["d"] <= t0]
@@ -389,7 +389,7 @@ def prober_report(log, t0, held, moved=float("inf")):
         "last acknowledged before the loss": last_before["i"] if last_before else None,
         "its resourceVersion": last_before["rv"] if last_before else None,
         "the counter the store held": held,
-        "acknowledged writes lost": sum(r["opened"] < moved and r["i"] > (held or 0) for r in acked),
+        "acknowledged writes lost": sum(r["reached"] < moved and r["i"] > (held or 0) for r in acked),
         "resourceVersions seen by the client, in order": all(a["rv"] < b["rv"] for a, b in zip(acked, acked[1:])),
         "longest time without an acknowledged write, s": round(stall, 2),
         "first acknowledged after, s": round(after[0]["t"] + after[0]["d"] - t0, 2) if after else None,
