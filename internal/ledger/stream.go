@@ -18,7 +18,7 @@ const (
 	// streamFormat numbers how the log's stream is written, which the entry that begins one carries.
 	streamFormat = 1
 	// zstdWindow is how far back the encoders of the log and of a checkpoint look, and the most that a buffer of the log's
-	// stream keeps from one entry to the next.
+	// stream holds once a segment needs no more.
 	zstdWindow = 1 << 20
 )
 
@@ -35,6 +35,15 @@ func whole(data []byte) bool {
 	return len(data) > 4 && binary.BigEndian.Uint32(data) == crc32.Checksum(data[4:], castagnoli)
 }
 
+// fit empties b for a segment of size bytes, and lets go of what a larger one grew it to, but only once a segment fits in
+// zstdWindow: large ones in a row would otherwise leave a buffer each for Go to collect.
+func fit(b *bytes.Buffer, size int) {
+	if b.Cap() > zstdWindow && size <= zstdWindow {
+		*b = bytes.Buffer{}
+	}
+	b.Reset()
+}
+
 // packer packs segments into the log's stream, flushed after each.
 type packer struct {
 	enc *zstd.Encoder
@@ -45,7 +54,7 @@ type packer struct {
 // of the entry packed before it if not.
 func (p *packer) pack(raw []byte, begins bool) ([]byte, error) {
 	e := &kitvapb.Entry{Sum: crc32.Checksum(raw, castagnoli), Size: uint32(len(raw))}
-	p.out.Reset()
+	fit(&p.out, len(raw))
 	if begins {
 		if p.enc == nil {
 			enc, err := newEncoder()
@@ -67,9 +76,6 @@ func (p *packer) pack(raw []byte, begins bool) ([]byte, error) {
 	data, err := proto.MarshalOptions{}.MarshalAppend(make([]byte, 4, 4+proto.Size(e)), e)
 	if err != nil {
 		return nil, err
-	}
-	if p.out.Cap() > zstdWindow {
-		p.out = bytes.Buffer{}
 	}
 	binary.BigEndian.PutUint32(data, crc32.Checksum(data[4:], castagnoli))
 	return data, nil
@@ -115,16 +121,12 @@ func (u *unpacker) unpack(data []byte) ([]byte, error) {
 		return nil, errors.New("it goes on from an entry this node did not read")
 	}
 	u.in.Reset(e.Data)
-	u.raw.Reset()
+	fit(&u.raw, int(e.Size))
 	_, err := io.CopyN(&u.raw, u.dec, int64(e.Size))
 	u.in.Reset(nil)
 	if err != nil || crc32.Checksum(u.raw.Bytes(), castagnoli) != e.Sum {
 		return nil, errors.New("its segment does not come out as its size and sum say")
 	}
 	u.going = true
-	out := u.raw.Bytes()
-	if u.raw.Cap() > zstdWindow {
-		u.raw = bytes.Buffer{}
-	}
-	return out, nil
+	return u.raw.Bytes(), nil
 }

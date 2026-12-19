@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -514,27 +515,37 @@ func TestAWriterThatFollowedTheLogKeepsNoDecoderOfItsReader(t *testing.T) {
 	})
 }
 
-func TestABufferThatALargeSegmentGrewIsLetGoAfterItsUse(t *testing.T) {
+func TestABufferThatLargeSegmentsGrewIsKeptForThemAndLetGoWithTheNextSmallOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		a, _ := writer(h)
-		kvs := randomKVs(1, 1<<20, 1)
-		h.must(a.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: kvs[0]}}}}}}))
 		b, _ := h.open()
-		h.must(b.Load(h.ctx, &recorded{}))
-		for _, c := range []struct {
-			name string
-			held int
+		large := randomKVs(1, 1<<20, 1)[0]
+		at := map[string]*byte{}
+		for rev, c := range []struct {
+			name  string
+			kv    *mvccpb.KeyValue
+			large bool
 		}{
-			{"what the writer's encoder gave", a.out.out.Cap()},
-			{"the entry the writer unpacked", int(a.own.in.Size())},
-			{"the segment it gave", a.own.raw.Cap()},
-			{"the entry the reader unpacked", int(b.in.in.Size())},
-			{"the segment it gave", b.in.raw.Cap()},
+			{"a segment of a little over 1 MiB", large, true},
+			{"another", large, true},
+			{"a small one after it", &mvccpb.KeyValue{Key: []byte("k")}, false},
 		} {
-			if c.held > 1<<20 {
-				t.Errorf("after a segment of a little over 1 MiB %s is held in %d bytes", c.name, c.held)
+			h.must(a.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: int64(rev + 2), Events: []*mvccpb.Event{{Kv: c.kv}}}}}}))
+			h.must(b.Load(h.ctx, &recorded{}))
+			for what, buf := range map[string]*bytes.Buffer{"what the writer's encoder gave": &a.out.out, "the segment the writer unpacked": &a.own.raw, "the segment the reader unpacked": &b.in.raw} {
+				if buf.Cap() > 1<<20 != c.large {
+					t.Errorf("after %s the buffer of %s holds %d bytes", c.name, what, buf.Cap())
+				}
+				now := &buf.Bytes()[0]
+				if at[what] != nil && (at[what] == now) != c.large {
+					t.Errorf("after %s the buffer of %s is the one before it: %v", c.name, what, at[what] == now)
+				}
+				at[what] = now
+			}
+			if held := a.own.in.Size() + b.in.in.Size(); held > 0 {
+				t.Errorf("after %s the unpackers hold %d bytes of its entry", c.name, held)
 			}
 		}
 	})
