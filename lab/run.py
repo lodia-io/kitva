@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The ledger lab's scenarios; each starts from nothing and writes results/<scenario>-<label>.json.
 
-A run fails when a wait runs out or when its result holds a fault, as faults.py names them.
+A run fails when a wait runs out or when its result holds a fault, as faults.py names them; scratch, idle and stream
+measure, and have none.
 
 usage: run.py lost <label>       the serving site dies, with everything it held; another starts from the journal alone
        run.py alive <label>      a second site is started while the first serves: who may write
@@ -364,9 +365,10 @@ def start_prober(label, at=DOOR):
     return subprocess.Popen([sys.executable, str(LAB / "prober.py"), str(log), str(at)]), log
 
 
-def prober_report(log, t0, held, until=float("inf")):
-    """held is the counter in the store once every write acknowledged before until was answered; a counter read after
-    the client has written again hides a lost write under the next one."""
+def prober_report(log, t0, held, moved=float("inf")):
+    """held is the counter in the store before the door moved, or at the end where it did not; a counter read after the
+    client has written again hides a lost write under the next one. A write on a connection opened before moved was
+    answered by the first site, however late: one that wakes answers what it was sent before it hung."""
     rows = [json.loads(line) for line in log.read_text().splitlines()]
     acked = [r for r in rows if r["status"] == 200]
     before = [r for r in acked if r["t"] + r["d"] <= t0]
@@ -387,7 +389,7 @@ def prober_report(log, t0, held, until=float("inf")):
         "last acknowledged before the loss": last_before["i"] if last_before else None,
         "its resourceVersion": last_before["rv"] if last_before else None,
         "the counter the store held": held,
-        "acknowledged writes lost": sum(r["t"] + r["d"] <= until and r["i"] > (held or 0) for r in acked),
+        "acknowledged writes lost": sum(r["opened"] < moved and r["i"] > (held or 0) for r in acked),
         "resourceVersions seen by the client, in order": all(a["rv"] < b["rv"] for a, b in zip(acked, acked[1:])),
         "longest time without an acknowledged write, s": round(stall, 2),
         "first acknowledged after, s": round(after[0]["t"] + after[0]["d"] - t0, 2) if after else None,
@@ -471,7 +473,7 @@ def takeover_report(tl, t0, moved, before, result, lease_before, pid_before, pro
         "containers that run": len(run),
     }
     prober.terminate()
-    result["client"] = prober_report(log, t0, result[HELD], until=moved)
+    result["client"] = prober_report(log, t0, result[HELD], moved)
     result["kubelet log"] = kubelet_log(t0)[:40]
 
 

@@ -1,9 +1,14 @@
 import copy
+import json
+import pathlib
+import tempfile
 import unittest
 
 from faults import faults
+from run import prober_report
 
 TAKEOVER = {
+    "scenario": "kill",
     "pods when the new site first served": {
         "the pod created seconds before the loss exists": True,
         "the pod deleted seconds before the loss is gone or going": True,
@@ -56,6 +61,7 @@ class Faults(unittest.TestCase):
             ("lost", TAKEOVER, "pods when the new site first served", "the pod created seconds before the loss exists", False),
             ("lost", TAKEOVER, "pods when the new site first served", "the pod deleted seconds before the loss is gone or going", False),
             ("lost", TAKEOVER, "after", "secret s1", "before"),
+            ("lost", TAKEOVER, "after", "configmap c1", "before"),
             ("lost", TAKEOVER, "after", "configmap c2", "absent (404)"),
             ("lost", TAKEOVER, "after", "pods made anew that nobody asked for", ["keep"]),
             ("lost", TAKEOVER, "after", "pods restarted", ["keep"]),
@@ -68,7 +74,11 @@ class Faults(unittest.TestCase):
             ("alive", ALIVE, "client", "acknowledged writes lost", 1),
             ("alive", ALIVE, "client", "failed", [{"i": 7}]),
             ("branch", BRANCH, "the branch's revision", 417),
+            ("branch", BRANCH, "ConfigMaps of the namespace: the same names and UIDs", False),
             ("branch", BRANCH, "pods: the same names and UIDs", False),
+            ("branch", BRANCH, "a write on the branch", 500),
+            ("branch", BRANCH, "a delete on the branch", 500),
+            ("branch", BRANCH, "the source still has the Deployment", 404),
             ("branch", BRANCH, "the source has the branch's ConfigMap", 200),
             ("branch", BRANCH, "the source's pods all still run", False),
             ("latency", LATENCY, "rows", 0, "one write at a time through the API server, ms", "failed", 1),
@@ -76,6 +86,7 @@ class Faults(unittest.TestCase):
             ("cold", COLD, "rows", 0, "starts", 0, "revision", 2000),
             ("budget", BUDGET, "rows", 0, "the ledger is the writer it was, in the term it was", False),
             ("soak", SOAK, "client", "acknowledged writes lost", 1),
+            ("soak", SOAK, "the ledger is the writer it was, in the term it was", False),
         ):
             with self.subTest(scenario, at=at):
                 broken = copy.deepcopy(result)
@@ -84,6 +95,22 @@ class Faults(unittest.TestCase):
                     inner = inner[key]
                 inner[at[-1]] = wrong
                 self.assertEqual(len(faults(scenario, broken)), 1)
+
+    def test_a_node_lost_to_a_frozen_sites_api_server_is_none(self):
+        self.assertEqual(faults("frozen", {**TAKEOVER, "scenario": "frozen", "node not Ready or tainted, samples": [[1.5, {"ready": "Unknown"}]]}), [])
+
+    def test_a_write_the_first_site_acknowledges_after_the_door_moved_is_lost_unless_the_store_held_it(self):
+        def lost(opened, i):
+            rows = [{"i": 7, "t": 10, "d": 0.1, "status": 200, "rv": 70, "opened": 5, "err": ""},
+                    {"i": i, "t": 11, "d": 30, "status": 200, "rv": 80, "opened": opened, "err": ""}]
+            with tempfile.TemporaryDirectory() as work:
+                log = pathlib.Path(work) / "prober.jsonl"
+                log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                return prober_report(log, 12, 8, 20)["acknowledged writes lost"]
+
+        self.assertEqual(lost(opened=5, i=9), 1)
+        self.assertEqual(lost(opened=5, i=8), 0)
+        self.assertEqual(lost(opened=21, i=9), 0)
 
 
 if __name__ == "__main__":

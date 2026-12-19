@@ -5,14 +5,16 @@ def takeover(r):
     first, after, zombie = r["pods when the new site first served"], r["after"], r.get("the first site afterwards", {})
     stale = {what: after[what] for what in ("secret s1", "configmap c1", "configmap c2") if after[what] != "after"}
     return lost(r) + [fault for found, fault in (
-        (not r["what the tenant asked for before the loss runs"], "what the tenant asked for before the loss does not run 2 minutes after the takeover"),
+        (not r["what the tenant asked for before the loss runs"], "what the tenant asked for before the loss does not run"),
         (not first["the pod created seconds before the loss exists"], "the pod created before the loss is gone"),
         (not first["the pod deleted seconds before the loss is gone or going"], "the pod deleted before the loss is back"),
         (stale, f"not as acknowledged before the loss: {stale}"),
         (after["pods made anew that nobody asked for"], f"pods made anew: {after['pods made anew that nobody asked for']}"),
         (after["pods restarted"], f"pods restarted: {after['pods restarted']}"),
         (after["kubelet restarted"], "the kubelet restarted"),
-        (r["node not Ready or tainted, samples"], f"the node was not Ready, tainted or not answered for: {r['node not Ready or tainted, samples'][:2]}"),
+        # The kubelet stays with a frozen site's API server, which wakes with a scratch that works, until the lab removes it,
+        # near the 50 s after which the new site's controller manager gives a node up.
+        (r["scenario"] != "frozen" and r["node not Ready or tainted, samples"], f"the node was not Ready, tainted or not answered for: {r['node not Ready or tainted, samples'][:2]}"),
         (not r["client"]["resourceVersions seen by the client, in order"], "the client saw a resourceVersion go back"),
         (zombie.get("acknowledged by site A"), f"the replaced site acknowledged {zombie.get('acknowledged by site A')} writes"),
         (zombie.get("zombie field on site B") is not None, "a write of the replaced site is in the new one"),
