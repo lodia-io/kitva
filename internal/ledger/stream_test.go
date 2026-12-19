@@ -478,3 +478,50 @@ func TestAWriterEndsWhenWhatItPackedDoesNotUnpackAsTheSegment(t *testing.T) {
 		}
 	})
 }
+
+func TestAWriterThatFollowedTheLogKeepsNoDecoderOfItsReader(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		h.must(a.Append(h.ctx, txn(2)))
+		a.Release(h.ctx)
+		b, _ := h.open()
+		state := &recorded{}
+		h.must(b.Load(h.ctx, state))
+		if b.in.dec == nil || !state.has(2) {
+			t.Fatalf("the standby follows with no decoder and holds %s", state)
+		}
+		h.must(b.Acquire(h.ctx, func() {}))
+		h.must(b.Begin(h.ctx, state))
+		if b.in.dec != nil {
+			t.Error("the writer keeps the decoder it followed the log with")
+		}
+	})
+}
+
+func TestABufferThatALargeSegmentGrewIsLetGoAfterItsUse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		kvs := randomKVs(1, 4<<20, 1)
+		h.must(a.Append(h.ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_Txn{Txn: &kitvapb.Txn{Revision: 2, Events: []*mvccpb.Event{{Kv: kvs[0]}}}}}}))
+		b, _ := h.open()
+		h.must(b.Load(h.ctx, &recorded{}))
+		for _, c := range []struct {
+			name string
+			held int
+		}{
+			{"what the writer's encoder gave", a.out.out.Cap()},
+			{"the entry the writer unpacked", int(a.own.in.Size())},
+			{"the segment it gave", a.own.raw.Cap()},
+			{"the entry the reader unpacked", int(b.in.in.Size())},
+			{"the segment it gave", b.in.raw.Cap()},
+		} {
+			if c.held > 1<<20 {
+				t.Errorf("after a segment of 4 MiB %s is held in %d bytes", c.name, c.held)
+			}
+		}
+	})
+}

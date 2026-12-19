@@ -260,6 +260,7 @@ func (l *Ledger) Begin(ctx context.Context, state State) error {
 			l.mu.Lock()
 			l.starts[l.loaded.Load()] = true
 			l.mu.Unlock()
+			l.in = unpacker{}
 			break
 		}
 		if !errors.Is(err, errTaken) {

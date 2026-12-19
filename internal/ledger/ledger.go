@@ -92,7 +92,8 @@ type Ledger struct {
 	// succeeded, MaxUint64 for none; again makes the next call restore the newest checkpoint.
 	from  uint64
 	again bool
-	// in unpacks what this ledger reads, and refused is the last index whose refusal made a pass restore.
+	// in unpacks what this ledger reads, until its term start landed, after which it reads no entry of another's; refused
+	// is the last index whose refusal made a pass restore.
 	in      unpacker
 	refused uint64
 	// out packs what this ledger appends, and own unpacks it before it is sent, as a reader will.

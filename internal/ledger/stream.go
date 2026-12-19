@@ -14,8 +14,13 @@ import (
 	"go.kitva.io/kitva/internal/kitvapb"
 )
 
-// streamFormat numbers how the log's stream is written, which the entry that begins one carries.
-const streamFormat = 1
+const (
+	// streamFormat numbers how the log's stream is written, which the entry that begins one carries.
+	streamFormat = 1
+	// zstdWindow is how far back the encoders of the log and of a checkpoint look, and the most that a buffer of the log's
+	// stream keeps from one entry to the next.
+	zstdWindow = 1 << 20
+)
 
 var (
 	// errEntry is an entry of the log that a reader refuses: one that does not match its sum, one of a stream it cannot go
@@ -63,6 +68,9 @@ func (p *packer) pack(raw []byte, begins bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.out.Cap() > zstdWindow {
+		p.out = bytes.Buffer{}
+	}
 	binary.BigEndian.PutUint32(data, crc32.Checksum(data[4:], castagnoli))
 	return data, nil
 }
@@ -108,9 +116,15 @@ func (u *unpacker) unpack(data []byte) ([]byte, error) {
 	}
 	u.in.Reset(e.Data)
 	u.raw.Reset()
-	if _, err := io.CopyN(&u.raw, u.dec, int64(e.Size)); err != nil || crc32.Checksum(u.raw.Bytes(), castagnoli) != e.Sum {
+	_, err := io.CopyN(&u.raw, u.dec, int64(e.Size))
+	u.in.Reset(nil)
+	if err != nil || crc32.Checksum(u.raw.Bytes(), castagnoli) != e.Sum {
 		return nil, errors.New("its segment does not come out as its size and sum say")
 	}
 	u.going = true
-	return u.raw.Bytes(), nil
+	out := u.raw.Bytes()
+	if u.raw.Cap() > zstdWindow {
+		u.raw = bytes.Buffer{}
+	}
+	return out, nil
 }
