@@ -218,9 +218,15 @@ func (n *testNode) serve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	n.serveOn(t, lis)
+}
+
+func (n *testNode) serveOn(t *testing.T, lis net.Listener) {
+	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	n.stop = stop
 	go func() { n.done <- n.Serve(ctx, lis) }()
+	var err error
 	n.client, err = clientv3.New(clientv3.Config{Endpoints: []string{lis.Addr().String()}, DialTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)

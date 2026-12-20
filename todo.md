@@ -33,7 +33,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A node of `TestANodeWhoseFirstLoadLosesItsCheckpointServes` still releases its lock after the suite's last test has returned: a test leaves a node running past its end.
 - `LeaseTimeToLive`, `LeaseLeases` and `LeaseKeepAlive` answer from the state as evaluated and not as durable: while a revoke's or a grant's append is in flight they show its outcome, and if the writer dies and the append never lands, the next writer holds the lease they said was gone, or not the one they showed.
 - A checkpoint on its way holds the versions it has not encoded yet, beside the history's bound: a state rewritten whole while its checkpoint is sent is held twice for that time.
-- Large requests that arrive together are in no count: in a container of 512 MiB, 48 clients that each wrote 1.4 MiB at once had Kitva killed twice, and it served again after 7 s.
 - A limit on the container's memory changed while Kitva runs, as Kubernetes' in-place resize does, is read at the next start.
 - etcd's check of keys written twice bounds how deep transactions nest and not how wide: a request under 1.5 MiB holding 131,072 deletes in a tree of nested transactions passes it and takes one core some 10 s and 1.3 GiB, in etcd v3.7.5's code as in the port.
 - A `Txn` that puts a key and then deletes it by a delete to the end of the keys, which etcd's check of keys written twice lets through, gives a watch with `prev_kv` the DELETE's previous value as the transaction put it, where etcd gives the value before the transaction.

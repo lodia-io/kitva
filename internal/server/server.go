@@ -16,6 +16,7 @@ import (
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
+	"golang.org/x/sync/semaphore"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -102,6 +103,8 @@ type Server struct {
 	// dropped is the bytes of keys and values compactions dropped since memory was last given back.
 	dropped int64
 
+	// inFlight is the bytes of the writes that are being read or wait for their answers.
+	inFlight      *semaphore.Weighted
 	proposals     chan *proposal
 	stopped       chan struct{}
 	checkpointNow chan chan<- error
@@ -121,7 +124,7 @@ type proposal struct {
 
 func New(cfg Config) *Server {
 	kv := mvcc.New()
-	return &Server{
+	s := &Server{
 		Config:        cfg,
 		kv:            kv,
 		visible:       kv.Rev(),
@@ -131,10 +134,13 @@ func New(cfg Config) *Server {
 		stopped:       make(chan struct{}),
 		checkpointNow: make(chan chan<- error),
 	}
+	// Two at least, since one write that waits for its answer would hold up every other.
+	s.inFlight = semaphore.NewWeighted(max(s.least(), 2*largestRequest))
+	return s
 }
 
 func (s *Server) Register(g *grpc.Server) {
-	pb.RegisterKVServer(g, &kvServer{Server: s})
+	g.RegisterService(s.kvService(), &kvServer{Server: s})
 	pb.RegisterWatchServer(g, &watchServer{Server: s})
 	pb.RegisterLeaseServer(g, &leaseServer{Server: s})
 	pb.RegisterMaintenanceServer(g, s)
@@ -444,7 +450,8 @@ func (s *Server) holdsPastTheQuota(ctx context.Context) {
 	}
 }
 
-// least is the history's least size: an eighth of the container's memory, leastHistory at most.
+// least is the history's least size, and what the writes in flight may take: an eighth of the container's memory,
+// leastHistory at most.
 func (s *Server) least() int64 {
 	if s.Memory > 0 {
 		return min(leastHistory, s.Memory/8)

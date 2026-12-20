@@ -94,13 +94,18 @@ func start(t *testing.T, bin, memory string) *pod {
 			t.Fatal("Kitva was not ready in a minute")
 		}
 	}
-	c, err := clientv3.New(clientv3.Config{Endpoints: []string{port("2379")}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
+	p.client = connect(t, port("2379"))
+	return p
+}
+
+func connect(t *testing.T, endpoint string) *clientv3.Client {
+	t.Helper()
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{endpoint}, DialTimeout: 5 * time.Second, Logger: zap.NewNop()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	p.client = c
-	return p
+	return c
 }
 
 func (p *pod) metric(name string) int64 {
@@ -158,6 +163,7 @@ type load struct {
 	workers, size, n int
 	key              func(i int) string
 	untilRefused     bool
+	connectionEach   bool
 }
 
 func (l load) run(t *testing.T, c *clientv3.Client) (landed, refused int64) {
@@ -166,6 +172,10 @@ func (l load) run(t *testing.T, c *clientv3.Client) (landed, refused int64) {
 	var failed atomic.Pointer[error]
 	var wg sync.WaitGroup
 	for range l.workers {
+		c := c
+		if l.connectionEach {
+			c = connect(t, c.Endpoints()[0])
+		}
 		wg.Go(func() {
 			v := make([]byte, l.size)
 			for failed.Load() == nil && (!l.untilRefused || full.Load() == 0) {
@@ -231,6 +241,20 @@ func TestPod(t *testing.T) {
 		}
 		if peak >= 128<<20 {
 			t.Errorf("the history weighed up to %d MiB, want less than 128, twice its least size of an eighth of 512 MiB", peak>>20)
+		}
+		p.end(t, began)
+	})
+
+	t.Run("large writes from 128 connections in 512 MiB", func(t *testing.T) {
+		began := time.Now()
+		p := start(t, bin, "512m")
+		for _, l := range []load{
+			{workers: 16, size: 5900, n: (100 << 20) / 5900, key: configmap},
+			{workers: 128, size: 1400 << 10, n: 2000, key: func(i int) string { return fmt.Sprintf("/registry/secrets/ns/%08d", i%48) }, connectionEach: true},
+		} {
+			if landed, refused := l.run(t, p.client); landed != int64(l.n) || refused != 0 {
+				t.Fatalf("%d of %d puts of %d B landed and %d were refused for space", landed, l.n, l.size, refused)
+			}
 		}
 		p.end(t, began)
 	})
