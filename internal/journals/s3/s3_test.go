@@ -76,7 +76,7 @@ func (f *fake) at(srv *httptest.Server, bucket string) *Journal {
 	f.t.Setenv("AWS_PROFILE", "")
 	f.t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	f.t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-	j, err := New(f.t.Context(), srv.URL, "", bucket)
+	j, err := New(f.t.Context(), srv.URL, "", "", bucket)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -588,14 +588,14 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-	j, err := New(t.Context(), "http://127.0.0.1:1", "eu-north-1", "bucket")
+	j, err := New(t.Context(), "http://127.0.0.1:1", "eu-north-1", "", "bucket")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if o := j.client.Options(); o.Region != "eu-north-1" || o.BaseEndpoint == nil || *o.BaseEndpoint != "http://127.0.0.1:1" || !o.UsePathStyle {
 		t.Errorf("region %q, endpoint %v, path style %v", o.Region, o.BaseEndpoint, o.UsePathStyle)
 	}
-	j, err = New(t.Context(), "", "", "bucket")
+	j, err = New(t.Context(), "", "", "", "bucket")
 	if err != nil {
 		t.Fatal(err)
 	}

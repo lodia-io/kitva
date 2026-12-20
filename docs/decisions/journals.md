@@ -1,6 +1,6 @@
 # A journal is objects and logs behind eight calls and twelve rules, named by a URL, and checked by a kit and a probe
 
-Decided 2026-12-08, changed 2026-12-14 and 2026-12-18.
+Decided 2026-12-08, changed 2026-12-14, 2026-12-18 and 2026-12-20.
 Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, the journals built in and the request counts, `journal/remote` with `proto/kitva/journal/v1/journal.proto` the provider's wire, `journal/journaltest` the kit, and `internal/ledger/probe.go` the probe.
 
 ## Decision
@@ -14,7 +14,7 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
   A prefix is empty or ends in a slash.
   A key is segments joined by slashes, each one or more of the ASCII letters, the digits, `.`, `_` and `-`, none starting with a dot: Kitva sends no other name, each is a name of its own, in the case of a letter too, and no byte of one is a pattern.
   A segment is at most 100 bytes and a name at most 300, `journal.MaxSegment` and `journal.MaxName`.
-  The directory journal writes an upper-case letter in two bytes and a filesystem holds a segment of 255, S3 holds a key of 1,024, and Kitva's longest name is a checkpoint's part, 96 bytes past a prefix of 100; a length that is stated and tested is what CSI does for a volume's name, 128 bytes in [its specification](https://github.com/container-storage-interface/spec/blob/master/spec.md#size-limits) and a volume of that length in csi-sanity.
+  The directory journal writes an upper-case letter in two bytes and a filesystem holds a segment of 255, S3 holds a key of 1,024, and Kitva's longest name is a checkpoint's part, 96 bytes past a prefix of 128 at most; a length that is stated and tested is what CSI does for a volume's name, 128 bytes in [its specification](https://github.com/container-storage-interface/spec/blob/master/spec.md#size-limits) and a volume of that length in csi-sanity.
 - **The log is apart from the objects**, so that a journal lays entries out for its store: S3 keeps an entry as the object `<log>log/<20 digits>`, DynamoDB as an item of its own, and the directory as a record in a file of many.
   Kitva names no object under `<log>log/` for any log it writes.
 - **A call has three outcomes.**
@@ -47,17 +47,19 @@ Built; `journal/journal.go` holds the contract, `internal/journals` the URLs, th
 
 | Journal | URL | Parameters besides `prefix` |
 | --- | --- | --- |
-| S3, or an S3-compatible store with conditional writes | `s3://tenants?prefix=t1/` | `endpoint`, `region` |
+| S3, or an S3-compatible store with conditional writes | `s3://tenants?prefix=t1/` | `endpoint`, `profile`, `region` |
 | S3 Express One Zone | `s3://<name>--<zone>--x-s3?prefix=t1/` | the same |
-| DynamoDB | `dynamodb://<table>?bucket=<bucket>&prefix=t1/` | `bucket`, required, for what an item cannot hold; `endpoint` for the table; `bucket_endpoint` for the bucket; `region` for both |
+| DynamoDB | `dynamodb://<table>?bucket=<bucket>&prefix=t1/` | `bucket`, required, for what an item cannot hold; `endpoint` for the table; `bucket_endpoint` for the bucket; `profile` and `region` for both |
 | a directory on this machine | `file:///var/lib/kitva?prefix=t1/` | |
 | memory, for tests | `mem://?prefix=t1/` | |
 | a provider of its own | `unix:///run/kitva/journal.sock?prefix=t1/` | |
 
   The prefix is empty or ends in a slash, and a prefix that does not is refused; so is one with a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-`, a name no journal is asked to hold.
-  A prefix longer than 100 bytes is refused too, since it may be one segment, which holds no more; without a bound `kitva run` waits for ever on a prefix its journal cannot hold.
+  A prefix longer than 128 bytes, which `<namespace>/<name>/` of two DNS labels has, or with a segment longer than 100 is refused too; without a bound `kitva run` waits for ever on a prefix its journal cannot hold.
   A URL is refused when it would reach the wrong journal: an unknown scheme; a path on `s3://`, `dynamodb://` or `mem://`, which would name a prefix that a reader may drop, so that `s3://tenants/t1/` and `s3://tenants/t2/` share one; a host or an empty path on `file://` and `unix://`, whose path is the directory or the socket; a parameter the scheme does not take; a repeated parameter; a query that cannot be read; a fragment, which can swallow the query; user information; an opaque URL; and `dynamodb://` without `bucket`.
   An `endpoint` names a store that is not AWS and is reached by path style.
+  A `profile` is one of the AWS SDK's shared files and reaches every client the URL opens, a table's bucket too, so a fork between two accounts has two sets of credentials in one process.
+  The SDK takes it before the credentials in the environment, and the environment's region before the profile's, so a URL that needs a region of its own names it.
   S3 Express needs no scheme of its own: the SDK routes a directory bucket by the `--x-s3` suffix of its name.
   Two URLs name one journal when only their prefixes, or the order of their parameters, differ; `URL.Journal` gives that name.
 - **A provider is dialed and never started.**

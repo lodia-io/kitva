@@ -102,7 +102,7 @@ var kinds = []kind{
 }
 
 func TestNewRefusesATableWithoutABucket(t *testing.T) {
-	if j, err := New(t.Context(), "kitva", "", "", nil); err == nil {
+	if j, err := New(t.Context(), "kitva", "", "", "", nil); err == nil {
 		t.Fatalf("New built %v", j)
 	}
 }
@@ -769,7 +769,7 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "")
 	t.Setenv("AWS_CONFIG_FILE", "/nonexistent")
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
-	j, err := New(t.Context(), "kitva", "http://127.0.0.1:1", "eu-north-1", mem.New())
+	j, err := New(t.Context(), "kitva", "http://127.0.0.1:1", "eu-north-1", "", mem.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +778,7 @@ func TestNewTakesTheRegionAndTheEndpointItIsGiven(t *testing.T) {
 			t.Errorf("%s: region %q, endpoint %v", name, o.Region, o.BaseEndpoint)
 		}
 	}
-	j, err = New(t.Context(), "kitva", "", "", mem.New())
+	j, err = New(t.Context(), "kitva", "", "", "", mem.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +814,7 @@ func TestATableThatOffersHTTP2IsSpokenToInHTTP1UnderTheEnvironmentsCABundle(t *t
 		t.Fatal(err)
 	}
 	t.Setenv("AWS_CA_BUNDLE", ca)
-	j, err := New(t.Context(), "kitva", srv.URL, "", bucket)
+	j, err := New(t.Context(), "kitva", srv.URL, "", "", bucket)
 	if err != nil {
 		t.Fatal(err)
 	}

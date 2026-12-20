@@ -21,8 +21,8 @@ import (
 
 // takes lists the parameters each scheme takes besides prefix, which every scheme takes.
 var takes = map[string][]string{
-	"s3":       {"endpoint", "region"},
-	"dynamodb": {"bucket", "endpoint", "bucket_endpoint", "region"},
+	"s3":       {"endpoint", "profile", "region"},
+	"dynamodb": {"bucket", "endpoint", "bucket_endpoint", "profile", "region"},
 	"file":     nil,
 	"mem":      nil,
 	"unix":     nil,
@@ -39,12 +39,15 @@ type URL struct {
 	Params map[string]string
 }
 
+// maxPrefix holds <namespace>/<name>/ of two DNS labels, and leaves journal.MaxName room for the names behind it.
+const maxPrefix = 128
+
 var validPrefix = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$`)
 
 // Parse checks raw, a URL as `kitva run --journal` takes it:
 //
-//	s3://<bucket>                endpoint, region
-//	dynamodb://<table>           bucket (required), endpoint, bucket_endpoint, region
+//	s3://<bucket>                endpoint, profile, region
+//	dynamodb://<table>           bucket (required), endpoint, bucket_endpoint, profile, region
 //	file:///<directory>
 //	mem://                       each open is a store of its own
 //	unix:///<socket>
@@ -94,8 +97,13 @@ func Parse(raw string) (*URL, error) {
 	if j.Prefix != "" && !validPrefix.MatchString(j.Prefix) {
 		return refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
 	}
-	if len(j.Prefix) > journal.MaxSegment {
-		return refuse("a prefix of %d bytes, more than %d", len(j.Prefix), journal.MaxSegment)
+	if len(j.Prefix) > maxPrefix {
+		return refuse("a prefix of %d bytes, more than %d", len(j.Prefix), maxPrefix)
+	}
+	for segment := range strings.SplitSeq(j.Prefix, "/") {
+		if len(segment) > journal.MaxSegment {
+			return refuse("a prefix with a segment of %d bytes, more than %d", len(segment), journal.MaxSegment)
+		}
 	}
 	switch u.Scheme {
 	case "s3", "dynamodb":
@@ -173,17 +181,17 @@ func Open(ctx context.Context, u *URL) (*Opened, error) {
 		}
 		return &Opened{Journal: j, closer: j}, nil
 	case "s3":
-		j, err := s3.New(ctx, u.Params["endpoint"], u.Params["region"], u.Name)
+		j, err := s3.New(ctx, u.Params["endpoint"], u.Params["region"], u.Params["profile"], u.Name)
 		if err != nil {
 			return nil, err
 		}
 		return &Opened{Journal: j}, nil
 	case "dynamodb":
-		bucket, err := s3.New(ctx, u.Params["bucket_endpoint"], u.Params["region"], u.Params["bucket"])
+		bucket, err := s3.New(ctx, u.Params["bucket_endpoint"], u.Params["region"], u.Params["profile"], u.Params["bucket"])
 		if err != nil {
 			return nil, err
 		}
-		j, err := dynamodb.New(ctx, u.Name, u.Params["endpoint"], u.Params["region"], bucket)
+		j, err := dynamodb.New(ctx, u.Name, u.Params["endpoint"], u.Params["region"], u.Params["profile"], bucket)
 		if err != nil {
 			return nil, err
 		}

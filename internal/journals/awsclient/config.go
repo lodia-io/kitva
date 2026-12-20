@@ -20,8 +20,9 @@ const credentialsTimeout = 5 * time.Second
 const idleConns = 64
 
 // Load reads the config as the AWS SDK does, with a client that speaks HTTP/1.1 alone, since the tries after one that
-// ran out of time would stay on its connection over HTTP/2, and keeps idleConns idle connections to a host.
-func Load(ctx context.Context, region string) (aws.Config, error) {
+// ran out of time would stay on its connection over HTTP/2, and keeps idleConns idle connections to a host. A profile,
+// when set, goes before the credentials in the environment, and the environment's region before the profile's.
+func Load(ctx context.Context, region, profile string) (aws.Config, error) {
 	client := awshttp.NewBuildableClient().WithTimeout(credentialsTimeout).WithTransportOptions(func(tr *http.Transport) {
 		tr.Protocols = new(http.Protocols)
 		tr.Protocols.SetHTTP1(true)
@@ -29,7 +30,7 @@ func Load(ctx context.Context, region string) (aws.Config, error) {
 		// The options get a clone, and cloning a transport that may speak HTTP/2 has put h2 in its TLS offer.
 		tr.TLSClientConfig.NextProtos = nil
 	})
-	return config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithHTTPClient(client),
+	return config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithSharedConfigProfile(profile), config.WithHTTPClient(client),
 		// The sources of ECS and EKS Pod Identity take no client from the config.
 		config.WithEndpointCredentialOptions(func(o *endpointcreds.Options) { o.HTTPClient = client }))
 }

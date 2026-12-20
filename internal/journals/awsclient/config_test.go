@@ -103,7 +103,7 @@ func TestARequestForCredentialsThatIsNeverAnsweredIsSentAgain(t *testing.T) {
 			t.Setenv(k, v)
 		}
 		var err error
-		if sources[i].cfg, err = Load(t.Context(), "eu-north-1"); err != nil {
+		if sources[i].cfg, err = Load(t.Context(), "eu-north-1", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,7 +141,7 @@ func TestASourceOfCredentialsThatOffersHTTP2IsSpokenToInHTTP1(t *testing.T) {
 	t.Setenv("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/kitva")
 	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", filepath.Join(dir, "token"))
 	t.Setenv("AWS_ENDPOINT_URL_STS", srv.URL)
-	cfg, err := Load(t.Context(), "eu-north-1")
+	cfg, err := Load(t.Context(), "eu-north-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestAWindowOfReadsGoesOutAgainOnTheConnectionsOfTheLast(t *testing.T) {
 	}
 	srv.Start()
 	defer srv.Close()
-	cfg, err := Load(t.Context(), "eu-north-1")
+	cfg, err := Load(t.Context(), "eu-north-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

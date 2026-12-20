@@ -210,7 +210,7 @@ func (f *fake) journal(t *testing.T, bucket *mem.Journal) *Journal {
 	t.Setenv("AWS_ACCESS_KEY_ID", "kitva")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "kitva")
 	t.Setenv("AWS_REGION", "eu-north-1")
-	j, err := New(t.Context(), "kitva", "", "", bucket)
+	j, err := New(t.Context(), "kitva", "", "", "", bucket)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,8 +9,6 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - A prefix that is another prefix's `log/` breaks that tenant: `t/log/` names objects where a journal may keep the entries of `t/`.
   On the directory journal a prefix `t/lock/` beside the prefix `t/` does it too: one's key is the other's directory, and whichever starts second never serves.
   Whether `journals.Parse` refuses a prefix with such a segment is open.
-- A prefix is at most 100 bytes, the bound of one segment, and is not checked segment by segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.
-  A check of each segment would lift it to what a name's 300 bytes leave beside the 96 of a part's name.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
