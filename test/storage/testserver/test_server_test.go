@@ -155,14 +155,14 @@ func runEtcdWithin(t testing.TB, within time.Duration, mode string, change func(
 	t.Setenv("FAKE_KITVA", mode)
 	rec := &recorder{TB: t}
 	t.Cleanup(func() { rec.finish() })
-	cfg := NewTestConfig(t)
+	var tweaks []func(*embed.Config)
 	if change != nil {
-		change(cfg)
+		tweaks = append(tweaks, change)
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunEtcd(rec, cfg)
+		RunEtcd(rec, tweaks...)
 	}()
 	select {
 	case <-done:
@@ -350,9 +350,9 @@ func TestDifferences(t *testing.T) {
 		}, want: []string{"ServerFeatureGate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := NewTestConfig(t)
+			cfg := newTestConfig(t)
 			tc.change(cfg)
-			if got := differences(cfg, NewTestConfig(t)); !reflect.DeepEqual(got, tc.want) {
+			if got := differences(cfg, newTestConfig(t)); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
