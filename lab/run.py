@@ -877,9 +877,11 @@ def second_bucket():
         raise RuntimeError("copy does not run on DynamoDB, whose second table the lab does not make")
     if os.environ.get("S3_BUCKET") and not os.environ.get("S3_BUCKET2"):
         raise RuntimeError("copy needs S3_BUCKET2, a second bucket of the lab's own")
-    if os.environ.get("S3_BUCKET2") == os.environ.get("S3_BUCKET", "tenants"):
-        raise RuntimeError("copy needs S3_BUCKET2 to be another bucket than the first")
-    return os.environ.get("S3_BUCKET2") or "tenants2"
+    first = os.environ.get("FROM_BUCKET") or os.environ.get("S3_BUCKET") or "tenants"
+    second = os.environ.get("S3_BUCKET2") or "tenants2"
+    if first == second:
+        raise RuntimeError(f"copy needs a second bucket, and {second} is the first")
+    return second
 
 
 def apart(began, ended):
@@ -915,9 +917,10 @@ def fork(label, copy=False):
     writer = subprocess.Popen([TOOL, "fill", ledger_a, "1000000", "1024", "2", "/fill", "102400", "distinct"]) if copy else None
     try:
         made = ll("fork", "x1", TO_BUCKET=other)
+        if copy:
+            result["the source's revision once the fork had ended"] = rev("a")
     finally:
         if writer:
-            result["the client wrote until the fork ended"] = writer.poll() is None
             writer.terminate()
             writer.wait()
     wrote = re.search(r"^revision ([0-9]+) .*$", made, re.M)

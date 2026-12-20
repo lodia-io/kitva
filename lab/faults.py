@@ -1,6 +1,8 @@
 """What in a scenario's result is a fault: something Kitva promises that the run did not see."""
 
 COPY_SECONDS = 5
+# WRITES is more than a tenant at rest writes of its own while it is forked.
+WRITES = 10
 
 
 def takeover(r):
@@ -60,7 +62,8 @@ def copy(r):
     return fork(r) + [fault for found, fault in (
         (source != copied, f"the copy at the fork's revision holds {copied} and not {source}"),
         ("checkpoint" not in r["the bucket, fork prefix"], "the second bucket holds no checkpoint of the copy"),
-        (not r["the client wrote until the fork ended"], "the client that writes to the source ended before the fork"),
+        (r["the fork's revision"] < r["the source's revision"] + WRITES, "no client wrote to the source while the fork read it"),
+        (r["the source's revision once the fork had ended"] < r["the fork's revision"] + WRITES, "no client wrote to the source while the fork wrote the copy"),
         (took > COPY_SECONDS, f"the fork and its node took {took} s, more than {COPY_SECONDS}"),
     ) if found]
 
