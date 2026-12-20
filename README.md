@@ -52,6 +52,9 @@ A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDU
 `KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: three give 34.2 million schedules, about 1.5 KB of memory each, which Go's runtime never frees, and 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)), so three run in parts with `KITVA_SIM_PART`, as the nightly does, a part by a command such as `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_PART=1/32 KITVA_SIM_TIMEOUT=150m`.
 `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
+`make fork-simulation` does the same with a process that writes, a fork of its prefix and a process that starts on the fork, 453,034 schedules within two departures.
+It takes the same variables, and is three searches, one for each moment that process starts at; `KITVA_SIM_SCHEDULE` replays a schedule of one with `go test -v -run '^TestAForkBesideItsSource$/^a_node_starts_with_it$' ./internal/server`, under the name that the failure gives.
+
 `make log-simulation` runs the directory journal's log alone, three processes on a disk in memory that are stopped and killed and lose their power, in 2,000 histories drawn from a random start that it prints, in about two seconds ([proving it](docs/decisions/proving-it.md)).
 `KITVA_LOG_SIM_HISTORIES` sets their number and `KITVA_LOG_SIM_FOR`, such as `20m`, a time in its place; a failed seed is printed with its steps, and `make log-simulation KITVA_LOG_SIM_START=<seed> KITVA_LOG_SIM_HISTORIES=1` runs it again alone.
 
@@ -68,14 +71,14 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
 `make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about 100 seconds at 16 cores of a Mac.
-`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make size`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make storage`, `make robustness`, `make simulation`, `make fork-simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make size`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
 CI runs the search of two writers, in two parts side by side, the log's simulation, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
 The robustness, conformance, mutants and bench workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in thirty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
+The workflow `nightly-simulation.yml` runs three departures in thirty-two parts, two of the search with a fork in four, and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
