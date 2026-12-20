@@ -10,6 +10,7 @@ on:
       - test/mutants/**
       - internal/sim/**
       - internal/server/twowriters_test.go
+      - internal/server/forksearch_test.go
       - Makefile
 
 permissions:

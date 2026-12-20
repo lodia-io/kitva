@@ -1,14 +1,14 @@
-`Begin` comparing the `loaded` its load reached
+`Begin` comparing the `loaded` its load reached: `loadAbove` takes where its pass ended for where it began
 Fails: ./internal/ledger TestATakeRightAfterARefusedOneRestoresInBegin
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -167,8 +167,8 @@
- 		if err := l.start(ctx, state); err != nil {
- 			return err
- 		}
--		from := l.loaded.Load()
- 		err := l.follow(ctx, state)
-+		from := l.loaded.Load()
- 		l.mu.Lock()
- 		floor := l.lock.Floor
+@@ -215,8 +215,8 @@
  		l.mu.Unlock()
+ 		err := l.start(ctx, state)
+ 		if err == nil {
++			err = l.follow(ctx, state)
+ 			from = l.loaded.Load()
+-			err = l.follow(ctx, state)
+ 		}
+ 		floor, unknown := floor()
+ 		switch {

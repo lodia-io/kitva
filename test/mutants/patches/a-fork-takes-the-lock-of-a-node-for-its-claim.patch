@@ -1,0 +1,14 @@
+A fork that takes a node's lock for its claim: where a node took the child's prefix while the source was read, the fork writes its checkpoint under that node and replaces the node's lock
+Fails: ./internal/ledger TestANodeStartedAtEachCallOfAForkNeverServesItsPrefixEmptyOnceItIsForked
+diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
+--- a/internal/ledger/fork.go
++++ b/internal/ledger/fork.go
+@@ -69,7 +69,7 @@ func Fork(ctx context.Context, from, to Config, state ForkState) (*Forked, error
+ 	f := &Forked{Index: source.loaded.Load()}
+ 
+ 	tag, err := child.settle(ctx, &kitvapb.Lock{Holder: child.id, Term: term, Unfinished: true}, "", func(held *kitvapb.Lock, tag string) (bool, error) {
+-		if tag != "" && held.Holder != child.id {
++		if false && tag != "" && held.Holder != child.id {
+ 			return false, fmt.Errorf("%w: %s took its lock while the source was read", errInUse, held.Holder)
+ 		}
+ 		return tag != "", nil

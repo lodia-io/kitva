@@ -6,12 +6,11 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## `kitva run` and `kitva fork`
 
-- A prefix that is another prefix's `pins/` or `log/` breaks that tenant: `t/pins/` puts its lock among the pins of `t/`, whose collections then fail on it, and `t/log/` names objects where a journal may keep the entries of `t/`.
-  On the directory journal a prefix `t/lock/` or `t/root/` beside the prefix `t/` does it too: one's key is the other's directory, and whichever starts second never serves.
+- A prefix that is another prefix's `log/` breaks that tenant: `t/log/` names objects where a journal may keep the entries of `t/`.
+  On the directory journal a prefix `t/lock/` beside the prefix `t/` does it too: one's key is the other's directory, and whichever starts second never serves.
   Whether `journals.Parse` refuses a prefix with such a segment is open.
-- A prefix is at most 100 bytes, since `kitva fork` names a branch's prefix, less its last slash, in one segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.
-  A pin named otherwise would lift it to what a name's 300 bytes leave.
-- `Fork` refuses a branch's prefix that holds a lock, but not a node that starts on that prefix while the fork runs: one that read `root` as absent serves the prefix's own log, and the next node there reads the source's log through `through` in place of it.
+- A prefix is at most 100 bytes, the bound of one segment, and is not checked segment by segment: `<namespace>/<name>/` of two DNS labels of 63 bytes is 128.
+  A check of each segment would lift it to what a name's 300 bytes leave beside the 96 of a part's name.
 - The provider's name and version are logged once, when the journal is open.
   Its store's identity is not logged, and none of the three is in `/metrics`.
 
@@ -91,13 +90,11 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 - An entry whose bytes are made to be a header right for its place, or happen to be one, stops the log when its writer is killed in the middle of that write.
 - In a user namespace that maps the overflow user, `nobody`, and not a log's owner, as Docker's `userns-remap` does, root gives its file of the log to `nobody`, and a process of `nobody` passes for the owner and keeps its own.
   On a tree that is open to all, either shuts the owner's server out of the log until someone gives the file back with `chown`.
-- What a process of root makes other than a log's files, an object or a directory, stays root's: after a `kitva fork` by root the server of another user fails every collection of the source's log until someone runs `chown` on the source's `pins/`.
+- What a process of root makes other than a log's files, an object or a directory, stays root's: after a `kitva run` by root the server of the directory's owner does not read the lock or the checkpoints it wrote until someone runs `chown` on them.
 - A server that starts, `kitva fork` and a standby's poll begin a file of the log when they read its last entry, and a writer beside them then another.
   Beside a writer that writes little that is two files an entry, and a collection removes each of them with a sync of the directory.
 - On a full disk a trim needs room for a new file after any write that failed there, and so does a read of the last entry by a process that did not write it, such as a start.
 - No test names a filesystem, and none loses the power of a real one: the log's losses of power are simulated, and were tried by hand on ext4 and XFS alone; an object's are not tested.
-- `kitva fork` on this journal can make its pin and the branch's `root` durable over a checkpoint of the source that a power loss then loses, on a filesystem that does not order directory syncs.
-  The branch then never starts and its pin holds the source's log; suspected, not shown, and btrfs and APFS are the ones not shown to order them.
 - A failed directory sync fails only the later calls of the same journal value: a call in flight beside it, and other processes on the directory, do not learn of it.
   For an object the test of it makes the directory unopenable by its mode and does not make `fsync` fail.
 

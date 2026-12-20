@@ -267,7 +267,7 @@ func TestALogWithoutATransactionStartedFromWhereItBeginsAnswersRevision1(t *test
 	a.waitServing(t)
 	checkpointNow(t, a)
 	a.stopInOrder(t)
-	k := checkpoints(mem)[0]
+	k := checkpoints(mem, "t/")[0]
 	data, tag, err := mem.Get(short(t), k)
 	if err != nil {
 		t.Fatal(err)

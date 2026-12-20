@@ -36,14 +36,14 @@ TAKEOVER = {
     "the first site afterwards": {"acknowledged by site A": 0, "zombie field on site B": None},
 }
 ALIVE = {"site B's ledger led": False, "site A still leads": True, "client": {"acknowledged writes lost": 0, "failed": []}}
-BRANCH = {
+FORK = {
     "the source's revision": 418,
-    "the branch's revision": 418,
+    "the fork's revision": 418,
     "ConfigMaps of the namespace: the same names and UIDs": True,
     "pods: the same names and UIDs": True,
-    "a write on the branch": 201,
-    "a delete on the branch": 200,
-    "the source has the branch's ConfigMap": 404,
+    "a write on the fork": 201,
+    "a delete on the fork": 200,
+    "the source has the fork's ConfigMap": 404,
     "the source still has the Deployment": 200,
     "the source's pods all still run": True,
 }
@@ -59,7 +59,7 @@ SOAK = {"client": {"acknowledged writes lost": 0}, "the ledger is the writer it 
 
 class Faults(unittest.TestCase):
     def test_a_result_with_nothing_wrong_has_none(self):
-        for scenario, result in (("lost", TAKEOVER), ("alive", ALIVE), ("branch", BRANCH), ("latency", LATENCY), ("cold", COLD), ("budget", BUDGET), ("soak", SOAK)):
+        for scenario, result in (("lost", TAKEOVER), ("alive", ALIVE), ("fork", FORK), ("latency", LATENCY), ("cold", COLD), ("budget", BUDGET), ("soak", SOAK)):
             self.assertEqual(faults(scenario, result), [], scenario)
 
     def test_each_wrong_answer_is_one(self):
@@ -86,14 +86,14 @@ class Faults(unittest.TestCase):
             ("alive", ALIVE, "site A still leads", False),
             ("alive", ALIVE, "client", "acknowledged writes lost", 1),
             ("alive", ALIVE, "client", "failed", [{"i": 7}]),
-            ("branch", BRANCH, "the branch's revision", 417),
-            ("branch", BRANCH, "ConfigMaps of the namespace: the same names and UIDs", False),
-            ("branch", BRANCH, "pods: the same names and UIDs", False),
-            ("branch", BRANCH, "a write on the branch", 500),
-            ("branch", BRANCH, "a delete on the branch", 500),
-            ("branch", BRANCH, "the source still has the Deployment", 404),
-            ("branch", BRANCH, "the source has the branch's ConfigMap", 200),
-            ("branch", BRANCH, "the source's pods all still run", False),
+            ("fork", FORK, "the fork's revision", 417),
+            ("fork", FORK, "ConfigMaps of the namespace: the same names and UIDs", False),
+            ("fork", FORK, "pods: the same names and UIDs", False),
+            ("fork", FORK, "a write on the fork", 500),
+            ("fork", FORK, "a delete on the fork", 500),
+            ("fork", FORK, "the source still has the Deployment", 404),
+            ("fork", FORK, "the source has the fork's ConfigMap", 200),
+            ("fork", FORK, "the source's pods all still run", False),
             ("latency", LATENCY, "rows", 0, "one write at a time through the API server, ms", "failed", 1),
             ("latency", LATENCY, "rows", 0, "1000 creates from 16 clients through the API server", "created", 999),
             ("cold", COLD, "rows", 0, "starts", 0, "revision", 2000),

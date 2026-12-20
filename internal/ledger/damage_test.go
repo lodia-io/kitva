@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -110,27 +111,23 @@ func TestAStartWhoseFirstCheckpointIsDamagedStartsFromWhereItsLogBegins(t *testi
 			}
 		})
 	})
-	t.Run("a branch", func(t *testing.T) {
+	t.Run("a fork", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := newHarness(t)
 			defer h.close()
-			w, _ := h.sourceWithAPin()
-			h.must(w.Collect(h.ctx))
-			x, _ := h.openAt("x/")
-			h.must(x.Load(h.ctx, &recorded{}))
-			h.must(x.Acquire(h.ctx, func() {}))
-			h.must(x.Begin(h.ctx, &recorded{}))
+			h.writerToCollect()
+			f, _ := h.fork("t/", "x/")
+			x, _ := h.serveAt("x/")
 			h.must(x.Append(h.ctx, txn(10)))
-			h.must(x.Checkpoint(h.ctx, x.Cut(), &kitvapb.CheckpointHeader{Revision: 10}, nil, randomKVs(8, 40, 10)))
-			h.must(x.Collect(h.ctx))
+			h.checkpoint(x, 10)
 			h.must(x.Append(h.ctx, txn(11)))
 			header, _ := objectsOf(h, "x/", x.Loaded()-1)
 			damage(h, header, flip(func(n int) int { return n / 2 }))
 			y, _ := h.openAt("x/")
 			state := &recorded{}
 			h.must(y.Load(h.ctx, state))
-			if state.restored != 2 || !slices.Equal(state.replayed, []int64{10, 11}) {
-				t.Errorf("the start holds %v, want its source's checkpoint 2, then 10 and 11 replayed", state)
+			if state.restored != f.Revision || !slices.Equal(state.replayed, []int64{10, 11}) {
+				t.Errorf("the start holds %v, want the fork's checkpoint of revision %d, then 10 and 11 replayed", state, f.Revision)
 			}
 		})
 	})
@@ -277,49 +274,37 @@ func TestAStartOfManyObjectsAtAJournalThatRefusesMostReadsEnds(t *testing.T) {
 	})
 }
 
-func TestABranchUnderItsSourcesCheckpointsIsSeenByNoneOfTheSourcesStartCollectionAndFork(t *testing.T) {
+func TestAForkUnderItsSourcesCheckpointsIsSeenByNoneOfTheSourcesStartCollectionAndFork(t *testing.T) {
 	for _, nested := range []string{"t/checkpoint/x/", "t/checkpoint/"} {
 		t.Run(nested, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h := newHarness(t)
 				defer h.close()
-				seen := func(w *wire) []string {
-					var keys []string
-					for _, k := range []string{nested + "lock", nested + "root", nested + "checkpoint/*"} {
-						for _, s := range w.sent("get", k) {
-							keys = append(keys, s.key)
-						}
-					}
-					return keys
+				seen := func(w *wire) []sent {
+					return append(w.sent("get", nested+"lock"), w.sent("get", nested+"checkpoint/*")...)
 				}
 				a := writerWith(h, Config{})
 				h.must(a.Append(h.ctx, txn(2)))
 				h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
 				h.must(a.Append(h.ctx, txn(3)))
-				_, err := Fork(h.ctx, h.mem, "t/", nested)
-				h.must(err)
-				x, _ := h.openAt(nested)
-				h.must(x.Load(h.ctx, &recorded{}))
-				h.must(x.Acquire(h.ctx, func() {}))
-				h.must(x.Begin(h.ctx, &recorded{}))
+				h.fork("t/", nested)
+				x, _ := h.serveAt(nested)
 				h.must(x.Append(h.ctx, txn(99)))
 				h.must(x.Checkpoint(h.ctx, x.Cut(), &kitvapb.CheckpointHeader{Revision: 99}, nil, nil))
-				branch := h.list(nested + "checkpoint/")
+				its := h.list(nested + "checkpoint/")
 				for rev := int64(4); rev <= 9; rev++ {
 					h.must(a.Append(h.ctx, txn(rev)))
-					h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
-					h.must(a.Collect(h.ctx))
+					h.checkpoint(a, rev)
 				}
 				_, _, lockErr := h.mem.Get(h.ctx, nested+"lock")
-				_, _, rootErr := h.mem.Get(h.ctx, nested+"root")
-				if got := h.list(nested + "checkpoint/"); len(branch) == 0 || !slices.Equal(got, branch) || lockErr != nil || rootErr != nil {
-					t.Errorf("the source's collections at floor %d left the branch's checkpoints %v of %v, its lock (%v) and its root (%v)", h.mem.LockOf("t/").Floor, got, branch, lockErr, rootErr)
+				if got := h.list(nested + "checkpoint/"); len(its) != 2 || !slices.Equal(got, its) || lockErr != nil {
+					t.Errorf("the source's collections at floor %d left the fork's checkpoints %v of %v and its lock (%v)", h.mem.LockOf("t/").Floor, got, its, lockErr)
 				}
 				fw := &wire{Journal: h.mem, t: t}
-				root, err := Fork(h.ctx, fw, "t/", "y/")
+				f, state, err := h.forkOn(fw, fw, "t/", "y/")
 				h.must(err)
-				if root.Checkpoint != a.Loaded() || len(seen(fw)) > 0 {
-					t.Errorf("a fork of the source took checkpoint %d, want its own newest, %d, and read the branch's %v", root.Checkpoint, a.Loaded(), seen(fw))
+				if f.Index != a.Loaded() || state.restored != 9 || len(seen(fw)) > 0 {
+					t.Errorf("a fork of the source stands at %d with %s, want %d from its own newest checkpoint, and read %v", f.Index, state, a.Loaded(), seen(fw))
 				}
 				for _, c := range []struct {
 					prefix string
@@ -339,27 +324,24 @@ func TestABranchUnderItsSourcesCheckpointsIsSeenByNoneOfTheSourcesStartCollectio
 	}
 }
 
-func TestABranchWhoseSourceIsUnderItsCheckpointsTakesNoneOfTheSourcesAsItsOwn(t *testing.T) {
+func TestAForkWhoseSourceIsUnderItsCheckpointsLeavesItAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
 		const source = "x/checkpoint/p/"
-		p, _ := h.openAt(source)
-		h.must(p.Acquire(h.ctx, func() {}))
-		h.must(p.Begin(h.ctx, &recorded{}))
+		p, _ := h.serveAt(source)
 		h.must(p.Append(h.ctx, txn(2)))
 		h.must(p.Checkpoint(h.ctx, p.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
 		h.must(p.Append(h.ctx, txn(3)))
-		_, err := Fork(h.ctx, h.mem, source, "x/")
-		h.must(err)
-		x, _ := h.openAt("x/")
-		h.must(x.Load(h.ctx, &recorded{}))
-		h.must(x.Acquire(h.ctx, func() {}))
-		h.must(x.Begin(h.ctx, &recorded{}))
-		h.must(x.Append(h.ctx, txn(10)))
-		h.checkpoint(x, 10)
-		if pins, floor := h.list(source+"pins/"), h.mem.LockOf("x/").Floor; len(pins) != 1 || floor != 0 {
-			t.Errorf("after the branch's first checkpoint its source holds the pins %v and the branch's lock the floor %d, want the branch's pin and no floor", pins, floor)
+		before := holds(h, source)
+		f, _ := h.fork(source, "x/")
+		x, state := h.serveAt("x/")
+		for rev := int64(10); rev <= 11; rev++ {
+			h.must(x.Append(h.ctx, txn(rev)))
+			h.checkpoint(x, rev)
+		}
+		if after := holds(h, source); state.restored != f.Revision || !maps.Equal(after, before) {
+			t.Errorf("the fork's first writer holds %s of revision %d, and its collections left %v of its source's %v", state, f.Revision, slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 		}
 	})
 }

@@ -4,8 +4,8 @@ Fails without -race: ./internal/server TestTwoWriters
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
 @@ -250,7 +250,7 @@
- 			l.Log.WarnContext(ctx, "the log cannot be read on; this writer restores before its term starts", "err", err)
- 			continue
+ 		}); err != nil {
+ 			return err
  		}
 -		if l.seen > l.term.Load() {
 +		if false {

@@ -535,25 +535,18 @@ var ends = []struct {
 func TestACollectionStopsWithItsWriter(t *testing.T) {
 	for _, c := range []struct {
 		call, op, key string
-		branch        bool
 	}{
-		{"the list of checkpoints", "list", "t/checkpoint/", false},
-		{"the list of pins", "list", "t/pins/", false},
-		{"the read of a pin", "get", "t/pins/x", false},
-		{"the delete of old checkpoints", "delete", "t/checkpoint/*", false},
-		{"a trim", "trim", "*", false},
-		{"the delete of a branch's pin", "delete", "t/pins/x", true},
-		{"the write of the lock that raises a branch's floor", "replace", "x/lock", true},
+		{"the list of checkpoints", "list", "t/checkpoint/"},
+		{"the write of the lock that raises the floor", "replace", "t/lock"},
+		{"the delete of old checkpoints", "delete", "t/checkpoint/*"},
+		{"a trim", "trim", "*"},
 	} {
 		for _, e := range ends {
 			t.Run(e.how+" in "+c.call, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					h := newHarness(t)
 					defer h.close()
-					l, lw := h.sourceWithAPin()
-					if c.branch {
-						l, lw = h.branchWithTwoCheckpoints()
-					}
+					l, lw := h.writerToCollect()
 					held := lw.on(c.op, c.key, hold)
 					collected := make(chan error, 1)
 					go func() { collected <- l.Collect(h.ctx) }()
@@ -630,7 +623,7 @@ func TestACollectionEndedByItsWritersStopWarnsOfNothingAndOneEndedByAFenceWarns(
 						defer h.close()
 						logged := &logLines{}
 						h.log = slog.New(slog.NewTextHandler(logged, nil))
-						l, lw := h.sourceWithAPin()
+						l, lw := h.writerToCollect()
 						held := lw.on(c.op, c.key, hold, answering(a.err))
 						collected := make(chan error, 1)
 						go func() { collected <- l.Collect(h.ctx) }()
@@ -670,7 +663,7 @@ func TestACallThatFailsOtherwiseThanByItsWritersStopWarns(t *testing.T) {
 					defer h.close()
 					logged := &logLines{}
 					h.log = slog.New(slog.NewTextHandler(logged, nil))
-					l, lw := h.sourceWithAPin()
+					l, lw := h.writerToCollect()
 					held := lw.on(c.op, c.key, hold, answering(errCut))
 					collected := make(chan error, 1)
 					go func() { collected <- l.Collect(h.ctx) }()
@@ -695,7 +688,7 @@ func TestACollectionEndedByAFailedTrimWhileItsWriterLivesWarns(t *testing.T) {
 		defer h.close()
 		logged := &logLines{}
 		h.log = slog.New(slog.NewTextHandler(logged, nil))
-		l, lw := h.sourceWithAPin()
+		l, lw := h.writerToCollect()
 		lw.on("trim", "*", fail)
 		if err := l.Collect(h.ctx); !errors.Is(err, errCut) {
 			t.Errorf("the collection whose trim failed answered %v, want %v", err, errCut)
@@ -713,18 +706,17 @@ func TestACollectionWritesNothingOnceItsWriterIsStoppedOrFenced(t *testing.T) {
 		setup   func(*harness) *Ledger
 		matches func(mem.Call) bool
 	}{
-		{"the list of a branch's checkpoints", func(h *harness) *Ledger {
-			h.sourceWithAPin()
-			x, _ := h.branchWithTwoCheckpoints()
-			h.must(x.Collect(h.ctx))
-			h.must(x.Append(h.ctx, txn(12)))
-			h.must(x.Checkpoint(h.ctx, x.Cut(), &kitvapb.CheckpointHeader{Revision: 12}, nil, nil))
-			return x
-		}, func(c mem.Call) bool { return c.Op == "list" && c.Keys[0] == "x/checkpoint/" }},
-		{"the read of a pin", func(h *harness) *Ledger {
-			w, _ := h.sourceWithAPin()
+		{"the list of the checkpoints", func(h *harness) *Ledger {
+			w, _ := h.writerToCollect()
+			h.must(w.Collect(h.ctx))
+			h.must(w.Append(h.ctx, txn(6)))
+			h.must(w.Checkpoint(h.ctx, w.Cut(), &kitvapb.CheckpointHeader{Revision: 6}, nil, nil))
 			return w
-		}, func(c mem.Call) bool { return c.Op == "get" && c.Keys[0] == "t/pins/x" }},
+		}, func(c mem.Call) bool { return c.Op == "list" && c.Keys[0] == "t/checkpoint/" }},
+		{"the delete of old checkpoints", func(h *harness) *Ledger {
+			w, _ := h.writerToCollect()
+			return w
+		}, func(c mem.Call) bool { return c.Op == "delete" }},
 		{"a trim", func(h *harness) *Ledger {
 			w, _ := h.open()
 			h.must(w.Acquire(h.ctx, func() {}))
@@ -785,10 +777,10 @@ func TestACollectionSeesItsWritersEndWithoutWaitingForItsContext(t *testing.T) {
 		setup   func(*harness) *Ledger
 		matches func(mem.Call) bool
 	}{
-		{"the read of a pin", func(h *harness) *Ledger {
-			w, _ := h.sourceWithAPin()
+		{"the delete of old checkpoints", func(h *harness) *Ledger {
+			w, _ := h.writerToCollect()
 			return w
-		}, func(c mem.Call) bool { return c.Op == "get" && c.Keys[0] == "t/pins/x" }},
+		}, func(c mem.Call) bool { return c.Op == "delete" }},
 		{"a trim", func(h *harness) *Ledger {
 			w, _ := h.open()
 			h.must(w.Acquire(h.ctx, func() {}))
@@ -849,7 +841,7 @@ func TestACollectionAskedAfterItsWriterEndedWritesNothing(t *testing.T) {
 		whose string
 		setup func(*harness) *Ledger
 	}{
-		{"a source whose lock carries the floor", func(h *harness) *Ledger {
+		{"a log whose lock carries the floor", func(h *harness) *Ledger {
 			w, ww := h.open()
 			h.must(w.Acquire(h.ctx, func() {}))
 			h.must(w.Begin(h.ctx, &recorded{}))
@@ -865,11 +857,10 @@ func TestACollectionAskedAfterItsWriterEndedWritesNothing(t *testing.T) {
 			}
 			return w
 		}},
-		{"a branch that deleted its pin", func(h *harness) *Ledger {
-			h.sourceWithAPin()
-			x, _ := h.branchWithTwoCheckpoints()
-			h.must(x.Collect(h.ctx))
-			return x
+		{"a log with nothing left to collect", func(h *harness) *Ledger {
+			w, _ := h.writerToCollect()
+			h.must(w.Collect(h.ctx))
+			return w
 		}},
 	} {
 		for _, e := range ends {

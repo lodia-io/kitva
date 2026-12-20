@@ -1,28 +1,29 @@
 # A lock replaced under its tag decides who tries to write, is kept by reading it, and carries the floor that bounds every trim
 
-Decided 2026-12-07, changed 2026-12-13, 2026-12-17 and 2026-12-18.
+Decided 2026-12-07, changed 2026-12-13, 2026-12-17, 2026-12-18 and 2026-12-20.
 Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the check of a reader's passes in `Acquire`; `internal/ledger/log.go` holds `Load`, which notes where each pass starts, and `Begin`'s check and confirmation.
 
 ## Decision
 
-- **`lock` is one JSON object**: `holder`, a random id made at each start, `term`, `ttlMs`, `released`, `seq`, `floor`, `collected`, `challenger`, the id of an instance that asks whether the holder lives, `address`, where the holder's admin port is reached, as its `-advertise` says, and `awaited`, set once the holder has answered a challenge in this term.
+- **`lock` is one JSON object**: `holder`, a random id made at each start, `term`, `ttlMs`, `released`, `seq`, `floor`, `collected`, `challenger`, the id of an instance that asks whether the holder lives, `address`, where the holder's admin port is reached, as its `-advertise` says, `awaited`, set once the holder has answered a challenge in this term, and `unfinished`, which a fork sets while it writes under the prefix ([forks](forks.md)).
   A write of its holder counts `seq` up and carries no challenger; a challenge changes the challenger alone.
   On an object store a tag is a digest of the content: without `seq` an answer could bring back the tag of before the challenge, and a write sent before it could land after the answer.
 - **The floor is at or above every index of the log that a collection has trimmed.**
-  A collection raises it before it trims ([checkpoints and branches](checkpoints-and-branches.md)), and it never falls: every write of the lock is conditional on the version it replaces and carries that version's floor, a take, a challenge, its answer and a release alike.
-  A lock created afresh starts at floor 0, which is right only at a prefix's or a branch's first start.
+  A collection raises it before it trims ([checkpoints](checkpoints.md)), and it never falls: every write of the lock is conditional on the version it replaces and carries that version's floor, a take, a challenge, its answer and a release alike.
+  A lock created afresh starts at floor 0, which is right only at a prefix's first start.
 - **`collected` says how far collections finished**: every index of the log at or below it has been trimmed, the terms' first segments excepted.
   It is what lets a collection start where the last one stopped and list no log; the floor cannot do that, since it is raised before the trims and bounds them from above.
-  A take copies it with the floor from the lock it replaces, and on a branch the higher of it and `through`; a collection moves the ledger's own value, and the next write of the lock carries it, whatever that write is for, a release among them.
+  A take copies it with the floor from the lock it replaces; a collection moves the ledger's own value, and the next write of the lock carries it, whatever that write is for, a release among them.
   Nothing waits for that write, and a value that is too low only costs trims, since a trim of an index already gone succeeds.
 - **Taking it.**
   An absent lock is created, and a released one is replaced under the tag read.
   A held one is challenged, and replaced once the challenge has stood unanswered for the whole `ttlMs`.
+  One that says `unfinished` is neither taken nor challenged: the instance goes on reading it until the fork that wrote it has replaced it, for ever if that fork failed.
   One that is the instance's own already is a take whose answer did not come: the read that finds it settles it, and the lock is valid from that read's send.
   First the instance answers a challenge that stands on it, and then the lock is valid from the answer's send, and it restores if the floor it carries asks for that.
   A take that failed otherwise than by its deadline or by a refusal waits one read of the watch before the next.
   An instance that waits follows the log, so that it is at the log's end when it takes the lock.
-  The taker's term is above the lock's and the highest it has seen in the log, so a branch's first writer starts above its source's terms.
+  The taker's term is above the lock's and the highest it has seen in the log, so that an instance whose lock somebody deleted is not fenced by its own log.
 - **A challenge** is the lock as it stands with the instance's id in `challenger`, written under its tag.
   An instance challenges a holder or a term new to it at once, again after one validity, then after two and after four, and then every five, 30 s at the defaults (`ledger.Config.Challenge`, and no flag).
   In between it reads the lock and the log's next index every `-lock-renew`.
@@ -55,7 +56,7 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   No answer takes a lock or keeps it: every take waits out a challenge in the journal.
 - **A reader starts over once the floor passes it.**
   The ledger keeps the lowest index any pass over the log started from since the last read of the lock that succeeded, a node's first pass before it waits for the lock included.
-  At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at or above that floor that reads whole at its next pass ([checkpoints and branches](checkpoints-and-branches.md)), and takes the lock only at a later read.
+  At every read of the lock that succeeds, an absent lock being a read with floor 0 and the read that would take it included, a floor above that index means the pass may have read a segment that a late append put back at a collected index, or stopped at a gap: the instance drops its state, restores from the newest checkpoint at or above that floor that reads whole at its next pass ([checkpoints](checkpoints.md)), and takes the lock only at a later read.
   A read that fails clears nothing.
 - **`Begin` checks, appends, then confirms.**
   Before it appends the term's first segment, it compares the index its own pass started from with the floor of the lock it holds, and restores and reads again under that lock if the floor is above.
@@ -111,13 +112,14 @@ Built; `internal/ledger/lock.go` holds it (`Acquire`, `keep`, `Release`) and the
   Each call the ledger makes has a deadline, 2 s and a second for each MiB it sends.
   One that it cuts is not known, as above, and is sent again with twice as long, since the link may be too slow for the first; a call that fails otherwise keeps its deadline.
   Whether the deadline cut a call is read from the call's own context, never from the error, which every journal words its own way.
-  An append, the read that settles one, a standby's read of the lock and a take stop growing at four times the first, so that a small one lands soon after the journal answers again; every other call stops at a minute, but for those of [a checkpoint and a collection](checkpoints-and-branches.md).
+  An append, the read that settles one, a standby's read of the lock and a take stop growing at four times the first, so that a small one lands soon after the journal answers again; every other call stops at a minute, but for those of [a checkpoint and a collection](checkpoints.md).
   A start reads the log in windows that double up to 64 entries, every read of a window at once, and a window holds no more than 64 MiB at the size of the last window's largest entry: the window after one of large entries is bounded, and a window of large entries after one of small ones may hold 512 MiB, 64 entries of 8 MiB.
   A read that was cut is sent again only once every earlier one of its window is in: together they would all be cut again by the slow link they share, while alone 24 MiB pass in a minute at 3.4 Mbit/s.
   A start never ends over a link that cannot bring one segment in a minute.
   The holder's read of its lock has twice as long as the last one answered or cut took, 2 s at least and 8 s at most, since the next is sent before it ends.
   Its write of the lock has five sixths of the validity, as long as it could make the lock valid, and a release 5 s in all.
-  A call of `kitva fork` has half a minute and is sent once, and one of the probe is sent four times at most.
+  A read of `kitva fork` goes on like a node's and ends at a minute of errors or five without an answer, and its writes of the child's lock have half a minute and are sent four times at most ([forks](forks.md)).
+  A call of the probe is sent four times at most.
   The directory journal looks at a context only until a call has its turn on the log, so a disk that hangs still holds the call it has, and a stop waits for an append that it holds before it ends its clients' streams.
 - **The probe** runs at every start, before Kitva trusts the journal, on objects and a log of its own under `<prefix>probe/<id>/` ([journals](journals.md) lists its requests).
   It proves the conditions the lock and the log lean on: a create and an append are refused when their key or index exists, a replace is refused under an old tag, under `"0"` and for a missing key, a tag changes with the bytes and is never empty, and what was written is read back.

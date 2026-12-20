@@ -39,8 +39,8 @@ def summary(label):
     if r := load("alive", label):
         c = r["client"]
         out["alive"] = {"B led": r["site B's ledger led"], "acked": f'{c["acknowledged"]} of {c["attempts"]}'}
-    if r := load("branch", label):
-        out["branch"] = [at for at, _ in r["timeline"]]
+    if r := load("fork", label):
+        out["fork"] = [at for at, _ in r["timeline"]]
     if r := load("latency", label):
         for row in r["rows"]:
             one, burst, puts = (row["one write at a time through the API server, ms"], row["1000 creates from 16 clients through the API server"],

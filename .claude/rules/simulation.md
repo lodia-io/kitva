@@ -2,6 +2,7 @@
 paths:
   - "internal/sim/**"
   - "internal/server/twowriters_test.go"
+  - "internal/server/forksearch_test.go"
   - ".github/workflows/nightly-simulation.yml"
   - "internal/journals/file/**"
 ---
@@ -29,7 +30,9 @@ What the simulation runs, its bound and its checks are in [docs/decisions/provin
 - The search keeps runs and never their children, so its memory does not grow with the schedules of the last depth.
 - `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of a search, and what a part leaves out is decided in one place, where `explorer.take` makes the children of the default schedule: a change there keeps `TestThePartsOfASearchRunEachOfItsSchedulesOnce`, which compares the parts with the whole by their schedules' names.
 - The scenario runs on the memory journal whatever `KITVA_TEST_JOURNAL` says, and its checks run after the heal on every schedule; none is skipped to fit the time.
-- A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` before it goes in, and move the floors of `TestTwoWriters` with it, round figures below what the search counts, whose shares the smallest part of `nightly-simulation.yml` reaches too.
+- A change that makes the default schedule longer grows two departures as its square: time `GOMAXPROCS=2 make simulation` and `GOMAXPROCS=2 make fork-simulation` before it goes in, and move the floors of `TestTwoWriters` and `TestAForkBesideItsSource` with it, round figures below what the search counts, whose shares the smallest part of `nightly-simulation.yml` reaches too.
+- `TestAForkBesideItsSource` runs on the same harness and the same `world` of a prefix as `TestTwoWriters`, with the fork as a process of its own, and all of the above holds for it.
+  The source's first writes and checkpoint are made around the gate, so they are no steps; a fork that fails is no failure of the run, and what its message says of the child's prefix is what the run must find there.
 
 # The simulation of the directory's log
 

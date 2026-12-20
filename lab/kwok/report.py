@@ -30,10 +30,10 @@ STORED_PER_SEGMENT = 4096
 MOST_SEGMENTS = 20_000
 PART_BYTES = 6 * 2**20
 # What a checkpoint and the collection after it send (internal/ledger/checkpoint.go), each a write: the create of its
-# header object; the lists of the checkpoints and of the pins; the replace of the lock that raises its floor; and the
-# delete of the objects it lets go. A trim, which is a DeleteObjects too, for each 100 of the segments it lets go, and
-# a create of a part for each PART_BYTES of its upload come on top.
-CHECKPOINT_REQUESTS = {"create": 1, "list": 2, "replace": 1, "delete": 1}
+# header object; the list of the checkpoints; the replace of the lock that raises its floor; and the delete of the
+# objects it lets go. A trim, which is a DeleteObjects too, for each 100 of the segments it lets go, and a create of a
+# part for each PART_BYTES of its upload come on top.
+CHECKPOINT_REQUESTS = {"create": 1, "list": 1, "replace": 1, "delete": 1}
 OPS = ("append", "replace", "list", "trim", "create", "delete", "get", "read")
 
 BEFORE = (
