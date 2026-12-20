@@ -134,7 +134,8 @@ func New(cfg Config) *Server {
 		stopped:       make(chan struct{}),
 		checkpointNow: make(chan chan<- error),
 	}
-	s.inFlight = semaphore.NewWeighted(max(s.least(), largestRequest))
+	// Two at least, since one write that waits for its answer would hold up every other.
+	s.inFlight = semaphore.NewWeighted(max(s.least(), 2*largestRequest))
 	return s
 }
 

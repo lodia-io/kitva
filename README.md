@@ -120,7 +120,7 @@ The writer reads its lock every `-lock-renew`, 2 s by default, and writes it onl
 `kitva run` refuses a `-lock-renew` of zero or less, and one of which two do not fit in those five sixths.
 A writer is stuck once its append has not landed for `-lock-ttl` past the append's first deadline, 8 s after the send for a small one, and then refuses new writes too, until that append lands.
 `kitva run` reads the limit on its container's memory once as it starts, and compacts the history once it weighs more than an eighth of that limit, 256 MiB at most and where nothing limits it, and more than half of what lives ([watch and compaction](docs/decisions/watch-and-compaction.md)).
-Writes that are being read or wait for their answers take an eighth of that limit together, 256 MiB at most and where nothing limits it, and one there is no room for waits with its client.
+Writes that are being read or wait for their answers take an eighth of that limit together, 12 MiB at least, and 256 MiB at most and where nothing limits it, and one there is no room for waits with its client.
 `-quota-bytes` is what the versions that live may weigh, each its key, its value and 256 bytes, and the leases 256 bytes each, before a create is refused with etcd's "database space exceeded"; an update that grows, and a grant, are refused a sixteenth past it, and nothing that does not grow the state is.
 It is a third of the limit, 2 GiB at most and where nothing limits it; one given above a third, 0 for none among them, is taken with a warning at the start.
 Give every node of one log the same memory: only the writer bounds the history, from its own limit, and a standby holds what its writer allows.
