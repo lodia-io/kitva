@@ -47,6 +47,25 @@ FORK = {
     "the source still has the Deployment": 200,
     "the source's pods all still run": True,
 }
+FORK_WRONG = (
+    ("the fork's revision", 417),
+    ("ConfigMaps of the namespace: the same names and UIDs", False),
+    ("pods: the same names and UIDs", False),
+    ("a write on the fork", 500),
+    ("a delete on the fork", 500),
+    ("the source still has the Deployment", 404),
+    ("the source has the fork's ConfigMap", 200),
+    ("the source's pods all still run", False),
+)
+COPY = {
+    **FORK,
+    "the source at the fork's revision": {"count": 102520, "sha256": "9f2c"},
+    "the copy at the fork's revision": {"count": 102520, "sha256": "9f2c"},
+    "the fork's revision": 568,
+    "the source's revision once the fork had ended": 700,
+    "the bucket, fork prefix": {"checkpoint": {"objects": 18, "bytes": 106329542}, "lock": {"objects": 1, "bytes": 106}},
+    "the fork's command and the node's lead together, s": 0.9,
+}
 LATENCY = {"rows": [{
     "store": "ledger",
     "one write at a time through the API server, ms": {"failed": 0},
@@ -59,7 +78,7 @@ SOAK = {"client": {"acknowledged writes lost": 0}, "the ledger is the writer it 
 
 class Faults(unittest.TestCase):
     def test_a_result_with_nothing_wrong_has_none(self):
-        for scenario, result in (("lost", TAKEOVER), ("alive", ALIVE), ("fork", FORK), ("latency", LATENCY), ("cold", COLD), ("budget", BUDGET), ("soak", SOAK)):
+        for scenario, result in (("lost", TAKEOVER), ("alive", ALIVE), ("fork", FORK), ("copy", COPY), ("latency", LATENCY), ("cold", COLD), ("budget", BUDGET), ("soak", SOAK)):
             self.assertEqual(faults(scenario, result), [], scenario)
 
     def test_each_wrong_answer_is_one(self):
@@ -86,14 +105,14 @@ class Faults(unittest.TestCase):
             ("alive", ALIVE, "site A still leads", False),
             ("alive", ALIVE, "client", "acknowledged writes lost", 1),
             ("alive", ALIVE, "client", "failed", [{"i": 7}]),
-            ("fork", FORK, "the fork's revision", 417),
-            ("fork", FORK, "ConfigMaps of the namespace: the same names and UIDs", False),
-            ("fork", FORK, "pods: the same names and UIDs", False),
-            ("fork", FORK, "a write on the fork", 500),
-            ("fork", FORK, "a delete on the fork", 500),
-            ("fork", FORK, "the source still has the Deployment", 404),
-            ("fork", FORK, "the source has the fork's ConfigMap", 200),
-            ("fork", FORK, "the source's pods all still run", False),
+            *(("fork", FORK, *row) for row in FORK_WRONG),
+            *(("copy", COPY, *row) for row in FORK_WRONG[1:]),
+            ("copy", COPY, "the copy at the fork's revision", "count", 102519),
+            ("copy", COPY, "the copy at the fork's revision", "sha256", "9f2d"),
+            ("copy", COPY, "the fork's revision", 427),
+            ("copy", COPY, "the source's revision once the fork had ended", 577),
+            ("copy", COPY, "the bucket, fork prefix", {}),
+            ("copy", COPY, "the fork's command and the node's lead together, s", 5.001),
             ("latency", LATENCY, "rows", 0, "one write at a time through the API server, ms", "failed", 1),
             ("latency", LATENCY, "rows", 0, "1000 creates from 16 clients through the API server", "created", 999),
             ("cold", COLD, "rows", 0, "starts", 0, "revision", 2000),

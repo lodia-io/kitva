@@ -14,6 +14,7 @@ usage: run.py lost <label>       the serving site dies, with everything it held;
        run.py budget <label>     what an idle tenant asks of the bucket in ten minutes, and where its writes go
        run.py latency <label>    a write's latency and a burst's rate, on etcd with a volume and on the ledger
        run.py fork <label>       a fork of the tenant while it serves, with an API server of its own
+       run.py copy <label>       the same tenant grown to 100 MiB and forked into another bucket while a client writes to it: every key compared, and what the fork and its node took
        run.py scratch <label>    the scratch alone is restarted, empty, under a site that runs
        run.py idle <label>       what a tenant at rest asks of its API server with no controller manager and scheduler
        run.py stream <label>     5,000 ConfigMaps of 10 KiB listed by an API server with and without EtcdRangeStream: the list's time and the ledger's peak memory
@@ -68,7 +69,7 @@ def sh(*args, check=True, timeout=900, env=None):
 
 
 def ll(*args, **env):
-    return sh("bash", str(LAB / "lab.sh"), *args, env={k: str(v) for k, v in env.items()} or None)
+    return sh("bash", str(LAB / "lab.sh"), *args, env={k: str(v) for k, v in env.items() if v is not None} or None)
 
 
 def api(method, path, body=None, ctype="application/json", timeout=5, at=DOOR):
@@ -254,13 +255,13 @@ def ledger_log(site, pattern=r"lock|writer|supersed|standing|checkpoint|collect|
     return [line[:260] for line in (logs.stdout + logs.stderr).splitlines() if keep.search(line)]
 
 
-def bucket_list_s3(prefix, region):
-    raw = sh("aws", "s3api", "list-objects-v2", "--bucket", os.environ["S3_BUCKET"], "--prefix", prefix,
+def bucket_list_s3(prefix, region, bucket=None):
+    raw = sh("aws", "s3api", "list-objects-v2", "--bucket", bucket or os.environ["S3_BUCKET"], "--prefix", prefix,
              "--region", region, "--output", "json")
     return [(o["Key"], o["Size"]) for o in (json.loads(raw or "{}").get("Contents") or [])]
 
 
-def bucket_list_file(prefix):
+def bucket_list_file(prefix, bucket=None):
     """Names and sizes of the files under a prefix of the volume a file:// journal lives on, read through a container
     that is created and never started: docker cp reads a volume of a container that does not run. A log's files hold
     many entries each, and zeros laid out behind them."""
@@ -269,7 +270,7 @@ def bucket_list_file(prefix):
     sh("docker", "create", "--name", name, "-v", "sl-journal:/journal:ro", os.environ.get("KITVA_IMAGE", "kitva:dev"))
     try:
         base = prefix.rstrip("/")
-        copied = subprocess.run(["docker", "cp", f"{name}:/journal/{base}", "-"], capture_output=True, timeout=900)
+        copied = subprocess.run(["docker", "cp", f"{name}:/journal/{bucket + '/' if bucket else ''}{base}", "-"], capture_output=True, timeout=900)
     finally:
         sh("docker", "rm", "-f", name, check=False)
     if copied.returncode != 0:
@@ -281,11 +282,11 @@ def bucket_list_file(prefix):
         return [((parent + "/" if parent else "") + m.name, m.size) for m in tar.getmembers() if m.isfile()]
 
 
-def bucket_list(prefix):
-    """Keys and sizes under a prefix of the journal."""
+def bucket_list(prefix, bucket=None):
+    """Keys and sizes under a prefix of the journal, or of the second bucket where it is named."""
     region = os.environ.get("S3_REGION", "eu-central-1")
     if os.environ.get("JOURNAL") == "file":
-        return bucket_list_file(prefix)
+        return bucket_list_file(prefix, bucket)
     if os.environ.get("DYNAMODB_TABLE"):
         large = dict(bucket_list_s3("large/" + prefix, region))
         raw = sh("aws", "dynamodb", "scan", "--table-name", os.environ["DYNAMODB_TABLE"], "--region", region, "--output", "json",
@@ -294,10 +295,10 @@ def bucket_list(prefix):
         return [(i["d"]["S"][1:] + i["n"]["S"], len(base64.b64decode(i["v"]["B"])) if "v" in i else large.get(i["s3"]["S"], 0))
                 for i in json.loads(raw or "{}").get("Items", [])]
     if os.environ.get("S3_BUCKET"):
-        return bucket_list_s3(prefix, region)
+        return bucket_list_s3(prefix, region, bucket)
     out, token = [], None
     while True:
-        url = f"http://127.0.0.1:27911/tenants?list-type=2&prefix={prefix}" + (f"&continuation-token={token}" if token else "")
+        url = f"http://127.0.0.1:27911/{bucket or 'tenants'}?list-type=2&prefix={prefix}" + (f"&continuation-token={token}" if token else "")
         raw = ll("s3", url)
         out += list(zip(re.findall(r"<Key>([^<]+)</Key>", raw), [int(n) for n in re.findall(r"<Size>([0-9]+)</Size>", raw)]))
         more = re.search(r"<NextContinuationToken>([^<]+)</NextContinuationToken>", raw)
@@ -306,10 +307,10 @@ def bucket_list(prefix):
         token = urllib.request.quote(more.group(1), safe="")
 
 
-def bucket_summary(prefix):
+def bucket_summary(prefix, bucket=None):
     prefix = prefix.rstrip("/") + "/"
     by = {}
-    for key, size in bucket_list(prefix):
+    for key, size in bucket_list(prefix, bucket):
         kind = key[len(prefix):].split("/")[0]
         count, total = by.get(kind, (0, 0))
         by[kind] = (count + 1, total + size)
@@ -870,11 +871,41 @@ def latency(label):
     save("latency", label, Timeline(), {"scenario": "latency", "rows": rows})
 
 
-def fork(label):
-    """A fork of the tenant while its ledger serves: its state written anew under another prefix, an API server on it."""
+def second_bucket():
+    """The bucket a copy is written to: RustFS's second, a directory of the volume, or the lab's own on AWS."""
+    if os.environ.get("DYNAMODB_TABLE"):
+        raise RuntimeError("copy does not run on DynamoDB, whose second table the lab does not make")
+    if os.environ.get("S3_BUCKET") and not os.environ.get("S3_BUCKET2"):
+        raise RuntimeError("copy needs S3_BUCKET2, a second bucket of the lab's own")
+    first = os.environ.get("FROM_BUCKET") or os.environ.get("S3_BUCKET") or "tenants"
+    second = os.environ.get("S3_BUCKET2") or "tenants2"
+    if first == second:
+        raise RuntimeError(f"copy needs a second bucket, and {second} is the first")
+    return second
+
+
+def apart(began, ended):
+    """Seconds between two times as Docker and the logs print them."""
+    return round((datetime.datetime.fromisoformat(ended) - datetime.datetime.fromisoformat(began)).total_seconds(), 3)
+
+
+def seconds(duration):
+    """A duration as a log prints it, rounded to a millisecond: 1m2.09s or 34ms."""
+    units = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+    return round(sum(float(n) * units[unit] for n, unit in re.findall(r"([0-9.]+)(ms|h|m|s)", duration)), 3)
+
+
+def fork(label, copy=False):
+    """A fork of the tenant while its ledger serves: its state written anew under another prefix, an API server on it.
+    A copy grows the tenant to 100 MiB first, writes the fork into another bucket while a client writes to the source,
+    compares every key of the two at the fork's revision, and times the fork and its node."""
+    other = second_bucket() if copy else None
     prepare()
     tl = Timeline()
-    result = {"scenario": "fork"}
+    result = {"scenario": "copy" if copy else "fork"}
+    ledger_a = f"127.0.0.1:{port('a', 0)}"
+    if copy:
+        tool("fill", ledger_a, "102400", "1024", "16", "/fill", "102400", "distinct")
     late_writes()
     must(settled, 120, "the tenant settled")
     source_rev = rev("a")
@@ -883,12 +914,38 @@ def fork(label):
     source_pods = pods()
     t0 = time.time()
     tl.t0 = t0
-    wrote = ll("fork", "x1").strip().splitlines()[-1]
-    tl.mark(f"the fork is written: {wrote}")
-    ll("ledger-up", "c", PREFIX="t1-x1")
+    writer = subprocess.Popen([TOOL, "fill", ledger_a, "1000000", "1024", "2", "/fill", "102400", "distinct"]) if copy else None
+    try:
+        made = ll("fork", "x1", TO_BUCKET=other)
+        if copy:
+            result["the source's revision once the fork had ended"] = rev("a")
+    finally:
+        if writer:
+            writer.terminate()
+            writer.wait()
+    wrote = re.search(r"^revision ([0-9]+) .*$", made, re.M)
+    tl.mark(f"the fork is written: {wrote.group()}")
+    if copy:
+        result["the source at the fork's revision"] = json.loads(tool("sum", ledger_a, wrote.group(1)))
+    ll("ledger-up", "c", PREFIX="t1-x1", FROM_BUCKET=other)
     must(lambda: leads("c"), 120, "the fork's ledger leads", step=0.02)
     tl.mark("the fork's ledger leads")
     result["the fork's revision"] = rev("c")
+    if copy:
+        result["the copy at the fork's revision"] = json.loads(tool("sum", f"127.0.0.1:{port('c', 0)}", wrote.group(1)))
+        began, ended = re.search(r"^ran (\S+) (\S+)$", made, re.M).groups()
+        loaded, written = re.search(r'"loaded in"=(\S+) "written in"=(\S+)', made).groups()
+        must(lambda: ledger_log("c", "msg=writer "), 30, "the fork's ledger logs that it leads")
+        command = apart(began, ended)
+        started = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", "sl-c-ledger").strip()
+        led = apart(started, re.search(r"time=(\S+)", ledger_log("c", "msg=writer ")[0]).group(1))
+        result.update({
+            "the fork loaded its source in, s": seconds(loaded),
+            "the fork wrote the copy in, s": seconds(written),
+            "the fork's command, from its start to its end in its container, s": command,
+            "the copy's node led after its container's start, s": led,
+            "the fork's command and the node's lead together, s": round(command + led, 3),
+        })
     ll("site-up", "c", SPLIT=1, HELD=1)
     must(lambda: ready(port("c", 5)), 120, "the fork's API server ready", step=0.05)
     tl.mark("the fork's API server ready")
@@ -906,9 +963,9 @@ def fork(label):
     now = pods()
     result["the source's pods all still run"] = all(now.get(n, {}).get("uid") == p["uid"] and now[n]["phase"] == "Running" for n, p in source_pods.items())
     result["the bucket, source prefix"] = bucket_summary("t1")
-    result["the bucket, fork prefix"] = bucket_summary("t1-x1")
+    result["the bucket, fork prefix"] = bucket_summary("t1-x1", other)
     result["ledger C log"] = ledger_log("c")[:20]
-    save("fork", label, tl, result)
+    save(result["scenario"], label, tl, result)
 
 
 def state(container):
@@ -1115,6 +1172,7 @@ def run(scenario, label):
         "budget": lambda: budget(label),
         "latency": lambda: latency(label),
         "fork": lambda: fork(label),
+        "copy": lambda: fork(label, copy=True),
         "scratch": lambda: scratch(label),
         "idle": lambda: idle(label),
         "stream": lambda: stream(label),

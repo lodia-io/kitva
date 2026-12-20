@@ -37,7 +37,7 @@ make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
 make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about a quarter of an hour on a Mac
 make pod         # Kitva in a container with a memory limit, filled and rewritten, never killed; about two minutes, with Docker
-make size        # Kitva at 1 GiB, rewritten, checkpointed and started again in a container of 3.5 GiB, never killed; about a minute, with Docker
+make size        # Kitva at 1 GiB, rewritten, checkpointed, started again and forked in a container of 3.5 GiB, never killed; about a minute and a half, with Docker
 ```
 
 The tests run on a journal in memory.
@@ -47,12 +47,12 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 137,934 of them, in about five minutes at two cores of a Mac, which CI runs as two parts side by side: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, damages an object of a checkpoint as it is written or as it is read, fails every read of one until the heal, damages an entry of the log as it is read, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 137,934 of them, in about four minutes at two cores of a Mac, which CI runs as two parts side by side: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, damages an object of a checkpoint as it is written or as it is read, fails every read of one until the heal, damages an entry of the log as it is read, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
 `KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: three give 34.2 million schedules, about 1.5 KB of memory each, which Go's runtime never frees, and 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)), so three run in parts with `KITVA_SIM_PART`, as the nightly does, a part by a command such as `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_PART=1/32 KITVA_SIM_TIMEOUT=150m`.
 `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
-`make fork-simulation` does the same with a process that writes, a fork of its prefix and a process that starts on the fork, 453,034 schedules within two departures.
+`make fork-simulation` does the same with a process that writes, a fork of its prefix and a process that starts on the fork, 453,034 schedules within two departures, in about sixteen minutes.
 It takes the same variables but for its timeout, `KITVA_FORK_SIM_TIMEOUT`, and is three searches, one for each moment that process starts at; `KITVA_SIM_SCHEDULE` replays a schedule of one with `go test -v -run '^TestAForkBesideItsSource$/^a_node_starts_with_it$' ./internal/server`, under the name that the failure gives.
 
 `make log-simulation` runs the directory journal's log alone, three processes on a disk in memory that are stopped and killed and lose their power, in 2,000 histories drawn from a random start that it prints, in about two seconds ([proving it](docs/decisions/proving-it.md)).
@@ -170,7 +170,7 @@ make image && python3 lab/run.py lost r1
 builds the image and runs one scenario from zero: a real `kube-apiserver` and kubelet on Kitva, on a RustFS bucket in Docker; the serving site is removed with everything it held and another starts from the bucket alone.
 A run fails when a wait runs out or when its result, `lab/results/lost-r1.json`, holds a fault: a lost acknowledged write, a pod made anew, a write the replaced site acknowledged.
 `scratch`, `idle` and `stream` only measure.
-CI runs nine of the scenarios each night ([proving it](docs/decisions/proving-it.md)).
+CI runs ten of the scenarios each night ([proving it](docs/decisions/proving-it.md)).
 `JOURNAL=file python3 lab/run.py lost r1` keeps the journal on a Docker named volume that every site mounts, as a `file://` journal.
 It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27951), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig` or `lab/.work/k3s.kubeconfig`.
 `lab/run-all.sh <label>` runs every scenario and `lab/sequences.sh` the five takeover sequences.

@@ -75,7 +75,7 @@ func open(t *testing.T, bin string) *store {
 	s := &store{t: t, name: fmt.Sprintf("kitva-size-%d", os.Getpid()), bin: bin}
 	docker(t, "volume", "create", s.name)
 	t.Cleanup(func() {
-		names := []string{s.name + "-journal"}
+		names := []string{s.name + "-journal", s.name + "-fork"}
 		for n := 1; n <= s.starts; n++ {
 			names = append(names, fmt.Sprintf("%s-kitva-%d", s.name, n))
 		}
@@ -134,12 +134,12 @@ func (s *store) sample() {
 	}
 }
 
-func (s *store) start() {
+func (s *store) start(prefix string) {
 	t := s.t
 	t.Helper()
 	s.starts++
 	docker(t, "run", "-d", "--name", fmt.Sprintf("%s-kitva-%d", s.name, s.starts), "--network", "container:"+s.name+"-journal", "--cpus", "2",
-		"--memory", fmt.Sprint(memory), "--memory-swap", fmt.Sprint(memory), "-v", s.bin+":/m:ro", "-v", s.name+":/s", image, "/m/kitva", "run", "-journal", "unix:///s/j.sock?prefix=t/", "-listen", "0.0.0.0:2379", "-admin", "0.0.0.0:9090")
+		"--memory", fmt.Sprint(memory), "--memory-swap", fmt.Sprint(memory), "-v", s.bin+":/m:ro", "-v", s.name+":/s", image, "/m/kitva", "run", "-journal", "unix:///s/j.sock?prefix="+prefix, "-listen", "0.0.0.0:2379", "-admin", "0.0.0.0:9090")
 	for began := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		if r, err := http.Get(s.admin + "/readyz"); err == nil {
 			r.Body.Close()
@@ -159,6 +159,21 @@ func (s *store) start() {
 		t.Cleanup(func() { c.Close() })
 		s.client = c
 	}
+}
+
+func (s *store) fork(from, to string) {
+	t := s.t
+	t.Helper()
+	name := s.name + "-fork"
+	journal := func(prefix string) string { return "unix:///s/j.sock?prefix=" + prefix }
+	began := time.Now()
+	out, err := exec.Command("docker", "run", "--name", name, "--cpus", "2", "--memory", fmt.Sprint(memory), "--memory-swap", fmt.Sprint(memory),
+		"-v", s.bin+":/m:ro", "-v", s.name+":/s", image, "/m/kitva", "fork", "-from", journal(from), "-to", journal(to)).CombinedOutput()
+	took := time.Since(began).Round(time.Millisecond)
+	if state := docker(t, "inspect", "-f", "{{.State.OOMKilled}} {{.State.ExitCode}}", name); err != nil || state != "false 0" {
+		t.Fatalf("kitva fork %s to %s after %v: %v; killed for its memory and exit code are %s, want false 0\n%s", from, to, took, err, state, out)
+	}
+	t.Logf("a fork of %s to %s: %v\n%s", from, to, took, out)
 }
 
 func (s *store) stop() {
@@ -241,7 +256,7 @@ func (s *store) count(prefix string) int64 {
 
 func TestSize(t *testing.T) {
 	s := open(t, binaries(t))
-	s.start()
+	s.start("t/")
 	objects := (1 << 30) / 5900
 	configmap := func(i int) string { return fmt.Sprintf("/registry/configmaps/ns/%08d", i) }
 	lease := func(i int) string { return fmt.Sprintf("/registry/leases/ns/%08d", i%5000) }
@@ -269,9 +284,16 @@ func TestSize(t *testing.T) {
 		}
 	})
 	s.phase("384 puts of 1.4 MiB over 48 keys", func() { s.puts(48, 384, 1400<<10, secret) })
-	s.stop()
-	s.phase("a start from that log", s.start)
-	if got := []int64{s.count("/registry/configmaps/"), s.count("/registry/leases/"), s.count("/registry/secrets/")}; got[0] != int64(objects) || got[1] != 5000 || got[2] != 48 {
-		t.Errorf("after the start the store holds %v configmaps, leases and secrets, want %d, 5000 and 48", got, objects)
+	holds := func(after string) {
+		if got := []int64{s.count("/registry/configmaps/"), s.count("/registry/leases/"), s.count("/registry/secrets/")}; got[0] != int64(objects) || got[1] != 5000 || got[2] != 48 {
+			t.Errorf("after %s the store holds %v configmaps, leases and secrets, want %d, 5000 and 48", after, got, objects)
+		}
 	}
+	s.stop()
+	s.phase("a start from that log", func() { s.start("t/") })
+	holds("the start")
+	s.stop()
+	s.fork("t/", "u/")
+	s.phase("a start on the fork", func() { s.start("u/") })
+	holds("the start on the fork")
 }
