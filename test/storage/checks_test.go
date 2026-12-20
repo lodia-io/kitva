@@ -47,7 +47,7 @@ func TestCheck(t *testing.T) {
 	}{
 		{name: "a run as pinned", change: func(runs []Run) []Run { return runs }},
 		{name: "no package ran", change: func([]Run) []Run { return nil }, want: []string{
-			etcd3 + " did not run", cacher + " did not run",
+			etcd3 + " did not run", cacher + " did not run", cacher + "/delegator did not run",
 			"k8s.io/apiserver/pkg/storage/storagebackend/factory did not run", other + " did not run",
 		}},
 		{name: "a pinned package that did not run", change: func(runs []Run) []Run {
@@ -60,13 +60,13 @@ func TestCheck(t *testing.T) {
 			r := of(runs, etcd3)
 			r.Listed = r.Listed[1:]
 			return runs
-		}, want: []string{etcd3 + " lists 69 tests, expected 70"}},
+		}, want: []string{etcd3 + " lists 77 tests, expected 78"}},
 		{name: "a package that lists more tests than pinned", change: func(runs []Run) []Run {
 			r := of(runs, etcd3)
 			r.Listed = append(r.Listed, "TestExtra")
 			r.Events = append(r.Events, Event{Action: "pass", Test: "TestExtra"})
 			return runs
-		}, want: []string{etcd3 + " lists 71 tests, expected 70"}},
+		}, want: []string{etcd3 + " lists 79 tests, expected 78"}},
 		{name: "a listed test with no result", change: func(runs []Run) []Run {
 			r := of(runs, etcd3)
 			r.Events = slices.DeleteFunc(r.Events, func(e Event) bool { return e.Test == "Test0" })
@@ -114,10 +114,10 @@ func TestCheck(t *testing.T) {
 			return runs
 		}, want: []string{other + " " + Skips[0].Name + " skipped and is not expected to"}},
 		{name: "a pinned skip that does not skip", change: func(runs []Run) []Run {
-			r := of(runs, cacher)
+			r := of(runs, Skips[0].Package)
 			r.Events = slices.DeleteFunc(r.Events, func(e Event) bool { return e.Test == Skips[0].Name })
 			return runs
-		}, want: []string{cacher + " " + Skips[0].Name + " is expected to skip and did not"}},
+		}, want: []string{Skips[0].Package + " " + Skips[0].Name + " is expected to skip and did not"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Check(tc.change(passing())); !slices.Equal(got, tc.want) {

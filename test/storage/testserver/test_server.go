@@ -47,6 +47,26 @@ import (
 	storagetesting "k8s.io/apiserver/pkg/storage/testing"
 )
 
+// T is the subset of testing.T or ktesting.TContext needed by this package.
+type T interface {
+	Cleanup(func())
+	Error(args ...any)
+	Errorf(format string, args ...any)
+	Fail()
+	FailNow()
+	Failed() bool
+	Fatal(args ...any)
+	Helper()
+	Logf(format string, args ...any)
+	Name() string
+	TempDir() string
+}
+
+// This tells the vet printf checker that methods in the interface must be checked.
+//
+//nolint:forbidigo
+var _ T = &testing.T{}
+
 // picker draws ports below the ephemeral ranges of Linux (from 32768) and macOS (from 49152), probed on 127.0.0.1, where
 // kitva binds them, and never one it drew before: the wildcard's probe may return a port held on 127.0.0.1, an
 // ephemeral port may go to a connection, and one drawn before to a kitva that has not bound it yet, before the kitva it
@@ -81,14 +101,14 @@ func (p *picker) getAvailablePorts(count int) ([]int, error) {
 	return ports, nil
 }
 
-// NewTestConfig returns a configuration for an embedded etcd server.
+// newTestConfig returns a configuration for an embedded etcd server.
 // The configuration is based on embed.NewConfig(), with the following adjustments:
 //   - sets UnsafeNoFsync = true to improve test performance (only reasonable in a test-only
 //     single-member server we never intend to restart or keep data from)
 //   - uses free ports for client and peer listeners
 //   - cleans up the data directory on test termination
 //   - silences server logs other than errors
-func NewTestConfig(t testing.TB) *embed.Config {
+func newTestConfig(t T) *embed.Config {
 	cfg := embed.NewConfig()
 
 	cfg.UnsafeNoFsync = true
@@ -112,25 +132,30 @@ func NewTestConfig(t testing.TB) *embed.Config {
 	return cfg
 }
 
-// RunEtcd starts a kitva process for the provided config
-// (or NewTestConfig(t) if nil), and returns a client connected to it.
+// RunEtcd starts a kitva process with a test configuration run through
+// any provided configuration tweak functions, and returns a client connected to it.
 // The process is terminated when the test ends.
-func RunEtcd(t testing.TB, cfg *embed.Config) *kubernetes.Client {
+func RunEtcd(t T, tweakConfig ...func(cfg *embed.Config)) *kubernetes.Client {
 	t.Helper()
 
-	if cfg == nil {
-		cfg = NewTestConfig(t)
-	} else if diff := differences(cfg, NewTestConfig(t)); len(diff) > 0 {
-		t.Fatalf("the config differs from NewTestConfig's in what kitva does not follow: %s", strings.Join(diff, ", "))
+	cfg := newTestConfig(t)
+	for _, f := range tweakConfig {
+		f(cfg)
+	}
+	if len(tweakConfig) > 0 {
+		if diff := differences(cfg, newTestConfig(t)); len(diff) > 0 {
+			t.Fatal("the config differs from newTestConfig's in what kitva does not follow: " + strings.Join(diff, ", "))
+		}
 	}
 	binary := os.Getenv("KITVA_BINARY")
 	if binary == "" {
 		t.Fatal("KITVA_BINARY names no kitva binary")
 	}
 
-	// The port NewTestConfig drew for peers serves kitva's /readyz.
+	// The port newTestConfig drew for peers serves kitva's /readyz.
 	admin := cfg.ListenPeerUrls[0].Host
-	args := []string{"run", "-journal", "file://" + cfg.Dir + "?prefix=t/", "-listen", cfg.ListenClientUrls[0].Host, "-admin", admin}
+	journal := url.URL{Scheme: "file", Path: cfg.Dir, RawQuery: "prefix=t/"}
+	args := []string{"run", "-journal", journal.String(), "-listen", cfg.ListenClientUrls[0].Host, "-admin", admin}
 	if cfg.ListenClientUrls[0].Scheme == "https" {
 		args = append(args, "-cert-file", cfg.ClientTLSInfo.CertFile, "-key-file", cfg.ClientTLSInfo.KeyFile)
 		if cfg.ClientTLSInfo.TrustedCAFile != "" {
@@ -157,13 +182,16 @@ func RunEtcd(t testing.TB, cfg *embed.Config) *kubernetes.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = client.Close()
+	})
 	kubernetesRecorder := storagetesting.NewKubernetesRecorder(client.Kubernetes)
 	client.KV = storagetesting.NewKVRecorder(client.KV, kubernetesRecorder)
 	client.Kubernetes = kubernetesRecorder
 	return client
 }
 
-// differences lists the fields cfg sets to something other than what NewTestConfig builds, and kitva does not follow.
+// differences lists the fields cfg sets to something other than what newTestConfig builds, and kitva does not follow.
 // Left out are the data directory, the ports and the cluster derived from them, the logger, and what RunEtcd maps to flags:
 // the four fields of ClientTLSInfo that kitva takes, when the client URLs are https.
 // WatchProgressNotifyInterval has no flag: kitva sends its progress every 10 s, and the two tests that ask for 1 s pass.
@@ -235,7 +263,7 @@ var info = regexp.MustCompile(`^time=\S+ level=INFO `)
 // exits other than 0 after SIGTERM at the end, a race report included, or logs a line that is not an INFO record of slog's text format:
 // kitva reports a failed listener, checkpoint, collection, segment or release of its lock only there,
 // and a race report, a panic, gRPC's errors and net/http's "http: panic serving" are other lines in the same log.
-func startKitva(t testing.TB, binary string, args []string) (logPath string, exited <-chan struct{}) {
+func startKitva(t T, binary string, args []string) (logPath string, exited <-chan struct{}) {
 	t.Helper()
 	logPath = filepath.Join(t.TempDir(), "kitva.log")
 	logFile, err := os.Create(logPath)
@@ -299,7 +327,7 @@ func notInfo(log string) (lines []string) {
 	return lines
 }
 
-func waitReady(t testing.TB, admin, logPath string, exited <-chan struct{}) {
+func waitReady(t T, admin, logPath string, exited <-chan struct{}) {
 	t.Helper()
 	client := &http.Client{Timeout: 5 * time.Second}
 	deadline := time.After(60 * time.Second)
@@ -315,7 +343,7 @@ func waitReady(t testing.TB, admin, logPath string, exited <-chan struct{}) {
 		case <-exited:
 			t.FailNow()
 		case <-deadline:
-			t.Fatalf("kitva took too long to start: %s", readLog(logPath))
+			t.Fatal("kitva took too long to start: " + readLog(logPath))
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
