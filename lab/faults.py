@@ -1,5 +1,7 @@
 """What in a scenario's result is a fault: something Kitva promises that the run did not see."""
 
+COPY_SECONDS = 5
+
 
 def takeover(r):
     first, after, zombie = r["pods when the new site first served"], r["after"], r.get("the first site afterwards", {})
@@ -52,6 +54,15 @@ def fork(r):
     return behind * ["the fork's revision is below the source's"] + [f"{what}: {r[what]} and not {want}" for what, want in wanted.items() if r[what] != want]
 
 
+def copy(r):
+    source, copied = r["the source at the fork's revision"], r["the copy at the fork's revision"]
+    took = r["the fork's command and the node's lead together, s"]
+    return fork(r) + [fault for found, fault in (
+        (source != copied, f"the copy at the fork's revision holds {copied} and not {source}"),
+        (took > COPY_SECONDS, f"the fork and its node took {took} s, more than {COPY_SECONDS}"),
+    ) if found]
+
+
 def latency(r):
     return [f"{row['store']}: {what}" for row in r["rows"] for found, what in (
         (row["one write at a time through the API server, ms"]["failed"], "writes failed"),
@@ -71,7 +82,7 @@ def same_writer(row):
 def faults(scenario, result):
     return {
         "lost": takeover, "silent": takeover, "frozen": takeover, "planned": takeover,
-        "alive": alive, "fork": fork, "latency": latency, "cold": cold,
+        "alive": alive, "fork": fork, "copy": copy, "latency": latency, "cold": cold,
         "budget": lambda r: [fault for row in r["rows"] for fault in same_writer(row)],
         "soak": lambda r: lost(r) + same_writer(r),
     }.get(scenario, lambda _: [])(result)

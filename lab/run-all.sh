@@ -11,7 +11,7 @@ scenario() {
   pkill -f 'lab/prober.py' 2>/dev/null
 }
 for label in "$@"; do
-  for name in lost alive frozen silent planned fork latency cold; do scenario "$name" "$label"; done
+  for name in lost alive frozen silent planned fork copy latency cold; do scenario "$name" "$label"; done
 done
 WINDOW=240 scenario budget r1
 WINDOW=240 ROWS=1 PEERINFO=1 scenario budget p1

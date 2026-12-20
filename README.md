@@ -170,7 +170,7 @@ make image && python3 lab/run.py lost r1
 builds the image and runs one scenario from zero: a real `kube-apiserver` and kubelet on Kitva, on a RustFS bucket in Docker; the serving site is removed with everything it held and another starts from the bucket alone.
 A run fails when a wait runs out or when its result, `lab/results/lost-r1.json`, holds a fault: a lost acknowledged write, a pod made anew, a write the replaced site acknowledged.
 `scratch`, `idle` and `stream` only measure.
-CI runs nine of the scenarios each night ([proving it](docs/decisions/proving-it.md)).
+CI runs ten of the scenarios each night ([proving it](docs/decisions/proving-it.md)).
 `JOURNAL=file python3 lab/run.py lost r1` keeps the journal on a Docker named volume that every site mounts, as a `file://` journal.
 It needs Docker, Go, `kubectl`, `python3`, `curl` and `openssl`, listens on `127.0.0.1` only (ports 27910 to 27951), and never reads a kube context: every `kubectl` call names `lab/.work/admin.kubeconfig` or `lab/.work/k3s.kubeconfig`.
 `lab/run-all.sh <label>` runs every scenario and `lab/sequences.sh` the five takeover sequences.
