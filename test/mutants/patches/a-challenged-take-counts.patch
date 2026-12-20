@@ -3,10 +3,10 @@ Fails: ./internal/ledger TestAChallengeOnATakeWhoseAnswerDidNotComeIsAnsweredBef
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -131,8 +131,6 @@
- 				reading = min(2*reading, 4*l.Deadline)
+@@ -184,8 +184,6 @@
+ 				waitingFor = held.Holder
+ 				l.Log.WarnContext(ctx, "a fork is being written under this prefix, and this node waits until it has finished, for ever if the fork failed: "+abandoned, "prefix", l.Prefix, "fork", held.Holder)
  			}
- 			poll = step
 -		case own && held.Challenger != "":
 -			next = rewritten(held)
  		case behind:

@@ -1,0 +1,14 @@
+A node that takes the lock of an unfinished fork: `Acquire` does not look at the lock's `unfinished`
+Fails: ./internal/ledger TestANodeStartedAtEachCallOfAForkNeverServesItsPrefixEmptyOnceItIsForked TestANodeWaitsAtAFailedForksLockForEverAndSaysSoOnce TestANodeThatWaitsAtTheMarkServesTheForkOnceItHasFinished
+diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
+--- a/internal/ledger/lock.go
++++ b/internal/ledger/lock.go
+@@ -179,7 +179,7 @@
+ 				reading = min(2*reading, 4*l.Deadline)
+ 			}
+ 			poll = step
+-		case held.Unfinished:
++		case false:
+ 			if held.Holder != waitingFor {
+ 				waitingFor = held.Holder
+ 				l.Log.WarnContext(ctx, "a fork is being written under this prefix, and this node waits until it has finished, for ever if the fork failed: "+abandoned, "prefix", l.Prefix, "fork", held.Holder)

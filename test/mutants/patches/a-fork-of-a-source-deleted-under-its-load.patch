@@ -1,0 +1,14 @@
+A fork of a source deleted under its load: an absent lock read after the load is taken for a floor of 0
+Fails: ./internal/ledger TestAForkWhoseSourceIsDeletedOrClaimedDuringTheLoadFails
+diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
+--- a/internal/ledger/fork.go
++++ b/internal/ledger/fork.go
+@@ -113,7 +113,7 @@
+ 		switch {
+ 		case err != nil:
+ 			return 0, err
+-		case tag == "":
++		case tag == "" && l.loaded.Load() == 0:
+ 			return 0, fmt.Errorf("ledger: the source %q has no lock: no node has served it, or it was deleted", l.Prefix)
+ 		case lock.Unfinished:
+ 			return 0, fmt.Errorf("ledger: the source %q is a fork that has not finished", l.Prefix)
