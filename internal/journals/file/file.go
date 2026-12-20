@@ -87,8 +87,7 @@ func New(root string) (*Journal, error) {
 
 // CheckOwner answers the error that a file of the log of prefix would answer this process, where the log's directory,
 // or else the prefix's own, is there under root and this process is neither its owner nor root, so that such a process
-// is refused before New empties .tmp/ and before it takes a lock. A branch's server begins files of its source's log
-// before its own log is there.
+// is refused before New empties .tmp/ and before it takes a lock. A fork's prefix is there before its log.
 func CheckOwner(root, prefix string) error {
 	name, err := encode(prefix + "log")
 	if err != nil {
@@ -118,6 +117,36 @@ func CheckOwner(root, prefix string) error {
 		return notTheOwner(root+"/"+dir, owner, user)
 	}
 	return nil
+}
+
+// CheckNotRoots answers an error where this process is root and the directory of prefix under root, or the nearest above
+// it that is there, belongs to another user, who runs the server there and could not open the objects of root's.
+func CheckNotRoots(root, prefix string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	name, err := encode(prefix + "lock")
+	if err != nil {
+		return err
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	for dir := path.Dir(name); ; dir = path.Dir(dir) {
+		fi, err := r.Stat(dir)
+		if errors.Is(err, syscall.ENOENT) && dir != "." {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if owner := fi.Sys().(*syscall.Stat_t).Uid; owner != 0 {
+			return fmt.Errorf("file: %s belongs to the user %d, whose server could not open what root writes there: run as that user", path.Join(root, dir), owner)
+		}
+		return nil
+	}
 }
 
 func (j *Journal) inPlace() error {
@@ -260,7 +289,7 @@ func (j *Journal) prepare(dir string) error {
 }
 
 // stage writes data to a file of its own and syncs it. A log's file is for the owner of logDir, whose server must open
-// it, though root's fork may begin it. An object has no logDir.
+// it, though root's read of the log's end, a fork's too, may begin it. An object has no logDir.
 func (j *Journal) stage(data []byte, logDir handle) (string, error) {
 	name := staging + "/" + rand.Text()
 	f, err := j.disk.open(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL)

@@ -601,15 +601,13 @@ func TestTheStartAndAForkTakeHeadersAlone(t *testing.T) {
 		if state.restored != 2 || len(state.kvs) != 20 || b.Loaded() != 3 {
 			t.Errorf("the start restored revision %d with %d keys and loaded %d, want checkpoint 2 and the log to 3", state.restored, len(state.kvs), b.Loaded())
 		}
-		root, err := Fork(h.ctx, h.mem, "t/", "x/")
-		h.must(err)
-		if root.Checkpoint != 2 {
-			t.Errorf("the fork took checkpoint %d, want 2", root.Checkpoint)
+		if f, state := h.fork("t/", "x/"); f.Index != 3 || state.restored != 2 || !slices.Equal(state.replayed, []int64{3}) {
+			t.Errorf("the fork stands at %d and holds %s, want index 3 from checkpoint 2", f.Index, state)
 		}
 	})
 }
 
-func TestACollectionDeletesEveryObjectOfACheckpointBelowItsFloorUnlessAPinNamesItsIndex(t *testing.T) {
+func TestACollectionDeletesEveryObjectOfACheckpointBelowItsFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
@@ -625,22 +623,18 @@ func TestACollectionDeletesEveryObjectOfACheckpointBelowItsFloorUnlessAPinNamesI
 		for rev := int64(2); rev <= 5; rev++ {
 			h.must(a.Append(h.ctx, txn(rev)))
 			h.must(a.Checkpoint(h.ctx, a.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, randomKVs(10, 50, byte(rev))))
-			if rev == 2 {
-				_, err := Fork(h.ctx, h.mem, "t/", "x/")
-				h.must(err)
-			}
 		}
 		below, above := plant(3), plant(6)
 		before := h.list("t/checkpoint/")
 		h.must(a.Collect(h.ctx))
 		var want []string
 		for _, k := range before {
-			if n, _ := index(k); n != 3 {
+			if n, _ := index(k); n >= 4 {
 				want = append(want, k)
 			}
 		}
-		if got := h.list("t/checkpoint/"); !slices.Equal(got, want) || !slices.Contains(got, above) || slices.Contains(got, below) || len(partKeys(h)) == 0 {
-			t.Errorf("the collection at floor %d left %v of %v, want all but those of index 3", h.mem.LockOf("t/").Floor, got, before)
+		if got := h.list("t/checkpoint/"); !slices.Equal(got, want) || !slices.Contains(got, above) || slices.Contains(got, below) || len(got) < 5 {
+			t.Errorf("the collection at floor %d left %v of %v, want those of index 4 and above", h.mem.LockOf("t/").Floor, got, before)
 		}
 	})
 }

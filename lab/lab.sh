@@ -27,7 +27,7 @@
 #        lab.sh freeze <site>             the site hangs: its processes stop running, its connections stay open
 #        lab.sh door <site>               api.ll now leads to that site
 #        lab.sh node-up                   the node: a kubelet that knows api.ll, the CA and its own certificate
-#        lab.sh branch <id>               a branch of PREFIX as the journal holds it now, under PREFIX-<id>
+#        lab.sh fork <id>                 a fork of PREFIX as the journal holds it now, under PREFIX-<id>
 #        lab.sh s3 <curl arguments>       a signed request to the bucket
 #        lab.sh clean
 #        APISERVER_FLAGS adds flags to the API servers the lab starts, as --feature-gates=EtcdRangeStream=false;
@@ -473,7 +473,7 @@ case "${1:-}" in
     for c in apiserver ledger scratch kcm sched; do docker pause "sl-$2-$c" >/dev/null 2>&1 || true; done ;;
   door) printf 'sl-%s-apiserver:6443\n' "$2" > "$WORK/ctl/backend" ;;
   node-up) node_up ;;
-  branch)
+  fork)
     docker run --rm --network $NET $S3_ENV $J_MOUNT $KITVA_IMAGE fork --from "$(journal_url "$PREFIX")" --to "$(journal_url "$PREFIX-$2")" ;;
   s3) shift; s3 "$@" ;;
   clean)

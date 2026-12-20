@@ -182,6 +182,16 @@ func (s *Server) Replay(segment *kitvapb.Segment) {
 	s.visible = s.kv.Rev()
 }
 
+// Contents implements ledger.ForkState: it gives the state as of the last revision the journal holds.
+func (s *Server) Contents() (header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, l := range s.kv.Leases() {
+		leases = append(leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
+	}
+	return &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}, leases, s.kv.Snapshot(s.visible)
+}
+
 // compact applies a durable compaction to the state and to the watch history; one at or below the compacted
 // revision changes nothing. Once giveBackAfter bytes were dropped, memory is given back: after the history, which holds
 // what was dropped, is trimmed, and from a goroutine of its own, since collecting a large state would hold the committer.
@@ -573,14 +583,7 @@ func (s *Server) checkpoint(ctx context.Context, done chan<- error) {
 		}
 		return
 	}
-	s.mu.RLock()
-	header := &kitvapb.CheckpointHeader{Revision: s.visible, CompactRevision: s.kv.CompactRev()}
-	var leases []*kitvapb.LeaseGrant
-	for _, l := range s.kv.Leases() {
-		leases = append(leases, &kitvapb.LeaseGrant{Id: l.ID, Ttl: l.TTL})
-	}
-	kvs := s.kv.Snapshot(s.visible)
-	s.mu.RUnlock()
+	header, leases, kvs := s.Contents()
 	at := s.Ledger.Cut()
 	go func() {
 		err := s.Ledger.Checkpoint(ctx, at, header, leases, kvs)

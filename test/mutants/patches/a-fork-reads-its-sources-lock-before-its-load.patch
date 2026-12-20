@@ -1,0 +1,24 @@
+A fork that reads its source's lock before its load alone: what the source collected under the load goes unseen
+Fails: ./internal/ledger TestASourceThatCollectsDuringTheLoadIsForkedAllTheSame
+diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
+--- a/internal/ledger/fork.go
++++ b/internal/ledger/fork.go
+@@ -125,7 +125,8 @@
+ 		was = lock
+ 		return lock.Floor, nil
+ 	}
+-	if _, err := floor(); err != nil {
++	before, err := floor()
++	if err != nil {
+ 		return err
+ 	}
+ 	if err := child.unused(ctx); err != nil {
+@@ -135,7 +136,7 @@
+ 		return err
+ 	}
+ 	more := true
+-	if err := l.loadAbove(ctx, state, &more, floor); err != nil {
++	if err := l.loadAbove(ctx, state, &more, func() (uint64, error) { return before, nil }); err != nil {
+ 		return err
+ 	}
+ 	if l.loaded.Load() == 0 {

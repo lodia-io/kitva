@@ -16,15 +16,15 @@ import (
 )
 
 // Shared is a journal in memory that the ledgers of a test share, which checks on every call what no ledger may
-// send: a replace under an empty tag, a trim of a log above the floor of the log's lock, a delete of a branch's pin
-// while the branch's lock carries a floor below its through, and a checkpoint's header object created at or above the
-// floor of its lock that does not read whole. The probe's own logs, which have no lock, are not
+// send: a replace under an empty tag, a trim of a log above the floor of the log's lock, and a checkpoint's header object
+// created at or above the floor of its lock that does not read whole. The probe's own logs, which have no lock, are not
 // checked. Of a write of a lock that takes effect it checks what it made of the version before: that the term and the
 // floor do not go back, that a lock not released changes its holder only once it has carried a challenge for its whole
-// validity, and that a challenge is written on a lock that carries none and changes nothing but challenger.
+// validity, that a challenge is written on a lock that carries none and changes nothing but challenger, and that a lock
+// that says a fork is unfinished is replaced by the fork that wrote it alone, with a released one at whose floor a
+// checkpoint reads whole.
 type Shared struct {
 	*mem.Journal
-	pinKey func(parent, child string) string
 
 	mu     sync.Mutex
 	broken []string
@@ -35,10 +35,9 @@ type Shared struct {
 	written map[string]time.Time
 }
 
-// NewShared returns an empty journal. pinKey names a branch's pin in its source as the ledger does; with nil, no
-// delete of a pin is checked.
-func NewShared(pinKey func(parent, child string) string) *Shared {
-	s := &Shared{Journal: mem.New(), pinKey: pinKey, written: map[string]time.Time{}}
+// NewShared returns an empty journal.
+func NewShared() *Shared {
+	s := &Shared{Journal: mem.New(), written: map[string]time.Time{}}
 	s.Before, s.After = s.check, s.after
 	return s
 }
@@ -106,6 +105,10 @@ func (s *Shared) checkLock(key string, was, is *kitvapb.Lock) {
 	if is.Floor < was.Floor {
 		s.breaks("%s went back from floor %d to %d", key, was.Floor, is.Floor)
 	}
+	if was.Unfinished {
+		s.checkFinish(key, was, is)
+		return
+	}
 	if was.Holder != "" && is.Holder != was.Holder && !was.Released {
 		stood, validity := time.Since(s.written[key]), time.Duration(was.TtlMs)*time.Millisecond
 		if was.Challenger == "" {
@@ -123,6 +126,20 @@ func (s *Shared) checkLock(key string, was, is *kitvapb.Lock) {
 		if !proto.Equal(rest, was) {
 			s.breaks("%s was changed by its challenge from %v to %v", key, was, is)
 		}
+	}
+}
+
+func (s *Shared) checkFinish(key string, was, is *kitvapb.Lock) {
+	switch {
+	case is.Holder != was.Holder:
+		s.breaks("%s was taken by %s from a fork that had not finished", key, is.Holder)
+		return
+	case is.Unfinished || !is.Released:
+		s.breaks("%s was changed from %v to %v, which finishes no fork", key, was, is)
+		return
+	}
+	if _, err := ReadCheckpoint(context.Background(), s, fmt.Sprintf("%scheckpoint/%020d", strings.TrimSuffix(key, "lock"), is.Floor)); err != nil {
+		s.breaks("%s was finished at floor %d, where no checkpoint reads whole: %v", key, is.Floor, err)
 	}
 }
 
@@ -151,15 +168,6 @@ func (s *Shared) check(c mem.Call) error {
 		if c.Tag == "" {
 			s.breaks("%s replaced under an empty tag", c.Keys[0])
 		}
-	case "delete":
-		if s.pinKey == nil {
-			return nil
-		}
-		for _, k := range c.Keys {
-			if parent, _, ok := strings.CutLast(k, "pins/"); ok {
-				s.checkPin(parent, k)
-			}
-		}
 	case "trim":
 		if strings.Contains(c.Log, "probe/") {
 			return nil
@@ -172,20 +180,4 @@ func (s *Shared) check(c mem.Call) error {
 		}
 	}
 	return nil
-}
-
-func (s *Shared) checkPin(parent, pin string) {
-	keys, _ := s.List(context.Background(), "")
-	for _, k := range keys {
-		child, ok := strings.CutSuffix(k, "root")
-		if !ok || s.pinKey(parent, child) != pin {
-			continue
-		}
-		data, _, _ := s.Get(context.Background(), k)
-		root := &kitvapb.Root{}
-		_ = protojson.Unmarshal(data, root)
-		if floor := s.LockOf(child).Floor; floor < root.Through {
-			s.breaks("%s deleted while %slock carries floor %d, below through %d", pin, child, floor, root.Through)
-		}
-	}
 }

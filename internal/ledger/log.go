@@ -43,31 +43,26 @@ func (l *Ledger) start(ctx context.Context, state State) error {
 // each unpacked and applied in order up to its first absent index. A window holds no more than windowBytes at the size of
 // the last window's largest entry, so a window of large entries after one of small ones is the last that may hold more.
 // A read that was cut is sent again only once every earlier one of its window is in, so one at a time: those cut
-// together, since they share a slow link, would all be cut again. A branch reads its source's log up to through, in
-// windows that end there, since the source writes on past it. An entry that is refused ends the pass with an error, and
-// the first time at its index has the next pass restore.
+// together, since they share a slow link, would all be cut again. An entry that is refused ends the pass with an error,
+// and the first time at its index has the next pass restore.
 func (l *Ledger) follow(ctx context.Context, state State) error {
 	var largest int
 	for n := uint64(1); ; n = min(2*n, 64, uint64(max(1, windowBytes/largest))) {
 		next := l.loaded.Load() + 1
-		log, count := l.Prefix, n
-		if l.root != nil && next <= l.root.Through {
-			log, count = l.root.Parent, min(n, l.root.Through-next+1)
-		}
-		entries := make([][]byte, count)
-		absent := make([]bool, count)
-		done := make([]chan struct{}, count)
+		entries := make([][]byte, n)
+		absent := make([]bool, n)
+		done := make([]chan struct{}, n)
 		g, gctx := errgroup.WithContext(ctx)
 		for i := range entries {
 			done[i] = make(chan struct{})
 			g.Go(func() error {
 				defer close(done[i])
-				data, err := l.read(gctx, log, next+uint64(i), done[:i])
+				data, err := l.read(gctx, next+uint64(i), done[:i])
 				if absent[i] = errors.Is(err, journal.ErrNotFound); absent[i] {
 					return nil
 				}
 				if err != nil {
-					return fmt.Errorf("ledger: %s: %w", key(log, "log", next+uint64(i)), err)
+					return fmt.Errorf("ledger: %s: %w", key(l.Prefix, "log", next+uint64(i)), err)
 				}
 				entries[i] = data
 				return nil
@@ -82,14 +77,11 @@ func (l *Ledger) follow(ctx context.Context, state State) error {
 		}
 		for i, data := range entries {
 			if absent[i] {
-				if log != l.Prefix {
-					return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
-				}
 				return nil
 			}
 			segment, size, err := l.unpack(data)
 			if err != nil {
-				k := key(log, "log", next+uint64(i))
+				k := key(l.Prefix, "log", next+uint64(i))
 				if l.refused != next+uint64(i) {
 					l.refused, l.again = next+uint64(i), true
 					l.Log.WarnContext(ctx, "an entry of the log is refused", "key", k, "err", err)
@@ -125,10 +117,10 @@ func (l *Ledger) unpack(data []byte) (*kitvapb.Segment, int, error) {
 }
 
 // restore brings the state to the newest checkpoint that reads whole, from the newest down to the highest floor this
-// node has read, and below them, while that floor is 0, to where the log begins: the empty state at revision 1, or a
-// branch's checkpoint in its source. A damaged or gone checkpoint is not read again by this node; one it could not read
-// for patience is tried again in a pass that waits twice as long, so that an outage ends no start. A format it does not
-// know ends the start: an older Kitva must not go back past what a newer one wrote.
+// node has read, and below them, while that floor is 0, to where the log begins: the empty state at revision 1. A damaged
+// or gone checkpoint is not read again by this node; one it could not read for patience is tried again in a pass that
+// waits twice as long, so that an outage ends no start, but where the ledger's reads end there is one pass. A format it
+// does not know ends the start: an older Kitva must not go back past what a newer one wrote.
 func (l *Ledger) restore(ctx context.Context, state State) error {
 	if l.restored {
 		state.Restore(&kitvapb.CheckpointHeader{Revision: 1}, nil, nil)
@@ -148,30 +140,12 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 		l.mu.Lock()
 		floor := l.floor
 		l.mu.Unlock()
-		type candidate struct {
-			k   string
-			at  uint64
-			own bool
-		}
-		var candidates []candidate
-		for _, k := range slices.Backward(headers(keys)) {
-			if at, err := index(k); err == nil && at >= floor {
-				candidates = append(candidates, candidate{k, at, true})
-			}
-		}
-		if floor == 0 {
-			var beginning candidate
-			if l.root != nil && l.root.Checkpoint > 0 {
-				beginning = candidate{key(l.root.Parent, "checkpoint", l.root.Checkpoint), l.root.Checkpoint, false}
-			}
-			candidates = append(candidates, beginning)
-		}
 		var errs []error
 		unread := false
-		for _, next := range candidates {
-			k := next.k
-			if k == "" {
-				return nil
+		for _, k := range slices.Backward(headers(keys)) {
+			at, err := index(k)
+			if err != nil || at < floor {
+				continue
 			}
 			if err := l.damaged[k]; err != nil {
 				errs = append(errs, err)
@@ -179,15 +153,13 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 			}
 			c, err := l.readCheckpoint(ctx, k, patience)
 			if err == nil {
-				l.restoreFrom(ctx, state, k, next.at, c)
-				if next.own {
-					l.knowWhole(next.at)
-				}
+				l.restoreFrom(ctx, state, k, at, c)
+				l.knowWhole(at)
 				return nil
 			}
 			err = fmt.Errorf("ledger: %s: %w", k, err)
 			switch {
-			case Canceled(ctx, err), errors.Is(err, errFormat):
+			case Canceled(ctx, err), errors.Is(err, errFormat), errors.Is(err, errUnanswered):
 				return err
 			case errors.Is(err, errUnread):
 				l.Log.WarnContext(ctx, "a checkpoint cannot be read now; the one before it is tried", "key", k, "err", err)
@@ -201,7 +173,10 @@ func (l *Ledger) restore(ctx context.Context, state State) error {
 			}
 			errs = append(errs, err)
 		}
-		if !unread {
+		if floor == 0 {
+			return nil
+		}
+		if !unread || l.ends {
 			return errors.Join(append([]error{fmt.Errorf("ledger: no checkpoint of %s at or above %d reads whole", l.Prefix, floor)}, errs...)...)
 		}
 		l.Log.WarnContext(ctx, "no checkpoint could be read whole; the start begins again at the newest", "patience", 2*patience)
@@ -222,40 +197,64 @@ func (l *Ledger) restoreFrom(ctx context.Context, state State, k string, at uint
 	l.Log.InfoContext(ctx, "checkpoint restored", "key", k, "revision", c.header.Revision, "leases", len(c.leases), "keys", len(c.kvs), "parts", len(c.header.Parts), "bytes", c.stored)
 }
 
+var errOvertaken = errors.New("ledger: the log is collected faster than it can be read")
+
+// overtakings is how many times loadAbove begins again past a floor. Only a fork can need more than one: the floor of a
+// writer that has not begun stands still.
+const overtakings = 4
+
+// loadAbove loads the state up to the first absent index of the log in one pass that read nothing below the lock's floor,
+// which floor gives after each pass: below it an index may hold a later value than its first, or none. So a pass that read
+// from below the floor restores and begins again, whatever it ended with, since a collection takes a checkpoint away
+// under its reader too. An entry refused has it restore once more while more says so, and read for patience anew, whatever
+// the passes before did: a checkpoint written since may stand past it, and the journal may answer right again.
+func (l *Ledger) loadAbove(ctx context.Context, state State, more *bool, floor func() (uint64, error)) error {
+	for overtaken := 0; ; {
+		l.mu.Lock()
+		from := l.floor
+		l.mu.Unlock()
+		err := l.start(ctx, state)
+		if err == nil {
+			from = l.loaded.Load()
+			err = l.follow(ctx, state)
+		}
+		floor, unknown := floor()
+		switch {
+		case unknown != nil:
+			return errors.Join(err, unknown)
+		case from < floor:
+			if overtaken++; overtaken > overtakings {
+				return errors.Join(errOvertaken, err)
+			}
+			l.again = true
+			l.Log.InfoContext(ctx, "the lock's floor is past where this ledger read from; it restores and reads again", "floor", floor, "from", from)
+			continue
+		case err == nil || !*more || !errors.Is(err, errEntry):
+			return err
+		}
+		*more, l.again, l.refused = false, true, 0
+		l.Log.WarnContext(ctx, "the log cannot be read on; this ledger restores and reads again", "err", err)
+	}
+}
+
 // Begin makes this ledger the log's writer: it loads what is left of the log, creates the term's first
 // segment, which bars every earlier writer from the log, starts keeping the lock, and returns once it has written the
 // lock, which proves that no later writer has taken it. The term's first segment begins a stream, since no entry of this
-// ledger landed before it. An entry refused has it restore once more and read for patience anew, whatever the
-// passes before did: a checkpoint written since may stand past it, and the journal may answer right again.
+// ledger landed before it.
 func (l *Ledger) Begin(ctx context.Context, state State) error {
-	more := true
-	for {
-		if err := l.start(ctx, state); err != nil {
+	for more := true; ; {
+		if err := l.loadAbove(ctx, state, &more, func() (uint64, error) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			return l.lock.Floor, nil
+		}); err != nil {
 			return err
-		}
-		from := l.loaded.Load()
-		err := l.follow(ctx, state)
-		l.mu.Lock()
-		floor := l.lock.Floor
-		l.mu.Unlock()
-		if from < floor {
-			l.again = true
-			l.Log.InfoContext(ctx, "the lock's floor is past where this writer read from; it restores before its term starts", "floor", floor, "from", from)
-			continue
-		}
-		if err != nil {
-			if !more || !errors.Is(err, errEntry) {
-				return err
-			}
-			more, l.again, l.refused = false, true, 0
-			l.Log.WarnContext(ctx, "the log cannot be read on; this writer restores before its term starts", "err", err)
-			continue
 		}
 		if l.seen > l.term.Load() {
 			l.fenced("the log holds term " + strconv.FormatUint(l.seen, 10))
 			return ErrFenced
 		}
-		err = l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
+		err := l.Append(ctx, []*kitvapb.Record{{Kind: &kitvapb.Record_TermStart{TermStart: &kitvapb.TermStart{}}}})
 		if err == nil {
 			l.mu.Lock()
 			l.starts[l.loaded.Load()] = true

@@ -3,8 +3,8 @@ Fails: ./internal/ledger TestAStandbyBehindTheFloorOfAReleasedLockReadsItAgainAT
 diff --git a/internal/ledger/lock.go b/internal/ledger/lock.go
 --- a/internal/ledger/lock.go
 +++ b/internal/ledger/lock.go
-@@ -133,7 +133,7 @@
- 			poll = step
+@@ -186,7 +186,7 @@
+ 			}
  		case own && held.Challenger != "":
  			next = rewritten(held)
 -		case behind:

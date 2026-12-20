@@ -51,11 +51,11 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 140_000, 26_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 125_000, 22_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
-	w := newWorld(r)
+	w := newWorld(r, sim.NewShared(), "t/", "A", "B")
 	r.Observe(w.checkServing)
 	for _, s := range w.slots {
 		go w.supervise(s)
@@ -99,6 +99,8 @@ func twoWriters(r *sim.Run) {
 type world struct {
 	r       *sim.Run
 	store   *sim.Shared
+	prefix  string
+	base    func() *view
 	log     *record
 	slots   []*slot
 	clients sync.WaitGroup
@@ -121,13 +123,13 @@ type world struct {
 	recovered chan struct{}
 }
 
-func newWorld(r *sim.Run) *world {
-	store := sim.NewShared(nil)
-	return &world{
+func newWorld(r *sim.Run, store *sim.Shared, prefix string, slots ...string) *world {
+	w := &world{
 		r:        r,
 		store:    store,
-		log:      &record{Journal: store, store: store, r: r, first: map[uint64]*kitvapb.Segment{}, entries: map[string]*kitvapb.Segment{}, gone: map[uint64]bool{}, late: map[string]bool{}},
-		slots:    []*slot{{name: "A", done: make(chan struct{})}, {name: "B", done: make(chan struct{})}},
+		prefix:   prefix,
+		base:     emptyView,
+		log:      &record{Journal: store, prefix: prefix, store: store, r: r, first: map[uint64]*kitvapb.Segment{}, entries: map[string]*kitvapb.Segment{}, gone: map[uint64]bool{}, late: map[string]bool{}},
 		began:    time.Now(),
 		ackedAt:  map[int]int64{},
 		unknown:  map[int]bool{},
@@ -136,6 +138,10 @@ func newWorld(r *sim.Run) *world {
 		lacks:     "the heal a write in flight then has no answer",
 		recovered: make(chan struct{}),
 	}
+	for _, name := range slots {
+		w.slots = append(w.slots, &slot{name: name, done: make(chan struct{})})
+	}
+	return w
 }
 
 func (w *world) now() int64 { return int64(time.Since(w.began))<<simOrderBits + w.order.Add(1) }
@@ -251,7 +257,7 @@ func (w *world) start(s *slot) bool {
 	in.p = w.r.Process(s.name, in.kill)
 	s.current = in
 	s.mu.Unlock()
-	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, "t/probe/"), Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, PartBytes: 1, Address: s.name, Ask: w.ask(in), Log: testLog()})
+	led, err := ledger.Open(openCtx, ledger.Config{Journal: in.p.Gate(w.log, w.prefix+"probe/"), Prefix: w.prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Challenge: simChallenge, Deadline: simDeadline, PartBytes: 1, Address: s.name, Ask: w.ask(in), Log: testLog()})
 	if err != nil {
 		w.r.Logf("%s did not open: %v", in.p.Name(), err)
 		return true
@@ -307,9 +313,9 @@ func (w *world) watch(name string, led *ledger.Ledger, ended <-chan struct{}) {
 			return
 		}
 	}
-	lock := w.store.LockOf("t/").Term
+	lock := w.store.LockOf(w.prefix).Term
 	var segment uint64
-	for _, n := range w.store.Indexes("t/") {
+	for _, n := range w.store.Indexes(w.prefix) {
 		if seg := w.segment(n); seg != nil {
 			segment = max(segment, seg.Term)
 		}
@@ -320,7 +326,7 @@ func (w *world) watch(name string, led *ledger.Ledger, ended <-chan struct{}) {
 }
 
 func (w *world) segment(n uint64) *kitvapb.Segment {
-	data, err := w.store.Read(context.Background(), "t/", n)
+	data, err := w.store.Read(context.Background(), w.prefix, n)
 	if err != nil {
 		return nil
 	}
@@ -453,7 +459,7 @@ func (w *world) cas(id int, n *Node, old int, rev int64) int {
 
 func (w *world) heal() {
 	var end uint64
-	if held := w.store.Indexes("t/"); len(held) > 0 {
+	if held := w.store.Indexes(w.prefix); len(held) > 0 {
 		end = held[len(held)-1]
 	}
 	within := simHeal
@@ -555,7 +561,7 @@ func (w *world) end() {
 }
 
 func (w *world) checkStart() {
-	led, err := ledger.Open(context.Background(), ledger.Config{Journal: w.log, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
+	led, err := ledger.Open(context.Background(), ledger.Config{Journal: w.log, Prefix: w.prefix, TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Deadline: simDeadline, Log: testLog()})
 	if err != nil {
 		w.r.Errorf("a third process does not open: %v", err)
 		return
@@ -642,7 +648,7 @@ func (w *world) checkView(in *instance, n *Node) {
 		return
 	}
 	if in.want == nil {
-		in.want = emptyView()
+		in.want = w.base()
 	}
 	index, want := n.Ledger.Loaded(), in.want.s
 	n.mu.RLock()
@@ -747,7 +753,7 @@ func (w *world) checkWritten() {
 	created := slices.Clone(w.log.checkpoints)
 	w.log.mu.Unlock()
 	slices.SortStableFunc(created, func(a, b checkpoint) int { return cmp.Compare(a.index, b.index) })
-	want := emptyView()
+	want := w.base()
 	for _, c := range created {
 		got := c.view
 		if got == nil {
@@ -768,7 +774,7 @@ func (w *world) checkWritten() {
 }
 
 func (w *world) checkStored() {
-	keys := checkpoints(w.store)
+	keys := checkpoints(w.store, w.prefix)
 	views := make([]*view, len(keys))
 	for i, k := range keys {
 		v, err := checkpointView(w.store, k)
@@ -788,7 +794,7 @@ func (w *world) checkStored() {
 		var in sim.Stream
 		newer := j + 1
 		for n := got.index + 1; ; n++ {
-			data, err := w.store.Read(context.Background(), "t/", n)
+			data, err := w.store.Read(context.Background(), w.prefix, n)
 			if err != nil {
 				break
 			}
@@ -835,8 +841,9 @@ func (w *world) checkShape() {
 
 type record struct {
 	journal.Journal
-	store *sim.Shared
-	r     *sim.Run
+	prefix string
+	store  *sim.Shared
+	r      *sim.Run
 
 	mu          sync.Mutex
 	first       map[uint64]*kitvapb.Segment
@@ -857,8 +864,8 @@ type checkpoint struct {
 	view  *view
 }
 
-func checkpoints(j journal.Journal) []string {
-	keys, _ := j.List(context.Background(), "t/checkpoint/")
+func checkpoints(j journal.Journal, prefix string) []string {
+	keys, _ := j.List(context.Background(), prefix+"checkpoint/")
 	keys = slices.DeleteFunc(keys, func(k string) bool {
 		_, ok := sim.CheckpointIndex(k)
 		return !ok
@@ -881,7 +888,7 @@ func (j *record) landedLate(checkpoint string) bool {
 
 func (j *record) Append(ctx context.Context, log string, index uint64, data []byte) error {
 	err := j.Journal.Append(ctx, log, index, data)
-	if err == nil && log == "t/" {
+	if err == nil && log == j.prefix {
 		j.mu.Lock()
 		if _, ok := j.first[index]; !ok {
 			if seg, err := j.stream.Read(data); err != nil {
@@ -914,12 +921,12 @@ func (j *record) Replace(ctx context.Context, key string, data []byte, old strin
 func (j *record) landed(key string, data []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if index, ok := sim.CheckpointIndex(key); ok && strings.HasPrefix(key, "t/") {
+	if index, ok := sim.CheckpointIndex(key); ok && strings.HasPrefix(key, j.prefix) {
 		v, _ := checkpointView(j.store, key)
 		j.checkpoints = append(j.checkpoints, checkpoint{index: index, view: v})
-		j.late[key] = slices.Max(checkpoints(j.store)) != key
+		j.late[key] = slices.Max(checkpoints(j.store, j.prefix)) != key
 	}
-	if key != "t/lock" {
+	if key != j.prefix+"lock" {
 		return
 	}
 	lock := &kitvapb.Lock{}
@@ -943,8 +950,8 @@ func (j *record) landed(key string, data []byte) {
 
 func (j *record) Trim(ctx context.Context, log string, indexes ...uint64) error {
 	err := j.Journal.Trim(ctx, log, indexes...)
-	if err == nil && log == "t/" && len(indexes) > 0 {
-		term := j.store.LockOf("t/").Term
+	if err == nil && log == j.prefix && len(indexes) > 0 {
+		term := j.store.LockOf(j.prefix).Term
 		j.mu.Lock()
 		if j.trims == nil {
 			j.trims = map[uint64]int{}

@@ -94,11 +94,7 @@ message Lock {
   string address = 9;
   // awaited says that a node waits for this lock: the holder has answered a challenge in this term.
   bool awaited = 10;
-}
-
-// Root is the object a branch's prefix starts with.
-message Root {
-  string parent = 1;
-  uint64 checkpoint = 2;
-  uint64 through = 3;
+  // unfinished says that a fork is being written under this prefix, or that one failed there: only the fork that wrote
+  // this lock ever replaces it.
+  bool unfinished = 11;
 }

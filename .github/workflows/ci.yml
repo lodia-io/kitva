@@ -76,7 +76,8 @@ jobs:
       - run: |
           go test -c -o "$RUNNER_TEMP/file.test" ./internal/journals/file
           go test -c -o "$RUNNER_TEMP/journals.test" ./internal/journals
-          for test in file:TestOnTheRealDiskOnlyTheDirectorysOwnerOrRootBeginsAFile file:TestRootWithoutCAP_CHOWNBeginsNoFileOfAnotherUsersLog journals:TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten journals:TestTheOpenLooksAtThePrefixsLastDirectoryThroughTheJournalsRootAndRefusesWhatItCannotSee; do
+          go test -c -o "$RUNNER_TEMP/kitva.test" ./cmd/kitva
+          for test in file:TestOnTheRealDiskOnlyTheDirectorysOwnerOrRootBeginsAFile file:TestRootWithoutCAP_CHOWNBeginsNoFileOfAnotherUsersLog journals:TestADirectoryWhoseLogIsAnotherUsersIsRefusedBeforeAnythingIsWritten journals:TestTheOpenLooksAtThePrefixsLastDirectoryThroughTheJournalsRootAndRefusesWhatItCannotSee kitva:TestForkRefusesRootAsTheWriterIntoADirectoryThatIsAnotherUsers; do
             sudo KUBECONFIG=/nonexistent "$RUNNER_TEMP/${test%%:*}.test" -test.v -test.run "^${test#*:}\$" | tee "$RUNNER_TEMP/root.log"
             grep -q "^--- PASS: ${test#*:} " "$RUNNER_TEMP/root.log" || { echo "${test#*:} did not pass as root"; exit 1; }
           done

@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"maps"
 	"runtime"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"go.kitva.io/kitva/internal/journals/mem"
+	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/journal"
 )
 
@@ -1004,14 +1007,11 @@ func TestAScheduleReadsAsItIsWritten(t *testing.T) {
 
 func TestTheSharedJournalFindsWhatNoLedgerMaySend(t *testing.T) {
 	ctx := context.Background()
-	s := NewShared(func(parent, child string) string { return parent + "pins/" + strings.TrimSuffix(child, "/") })
+	s := NewShared()
 	if _, err := s.Create(ctx, "t/lock", []byte(`{"floor":"2"}`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Create(ctx, "b/lock", []byte(`{"floor":"1"}`)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Create(ctx, "b/root", []byte(`{"through":"3"}`)); err != nil {
 		t.Fatal(err)
 	}
 	for n := range uint64(4) {
@@ -1021,12 +1021,10 @@ func TestTheSharedJournalFindsWhatNoLedgerMaySend(t *testing.T) {
 	}
 	_ = s.Trim(ctx, "t/", 1, 2, 3)
 	_, _ = s.Replace(ctx, "t/lock", []byte(`{}`), "")
-	_ = s.Delete(ctx, "t/pins/b")
 	_ = s.Trim(ctx, "t/probe/x/", 7)
 	want := []string{
 		"t/log/00000000000000000003 trimmed while t/lock carries floor 2",
 		"t/lock replaced under an empty tag",
-		"t/pins/b deleted while b/lock carries floor 1, below through 3",
 	}
 	if got := s.Broken(); !slices.Equal(got, want) {
 		t.Errorf("found\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1053,6 +1051,7 @@ func TestTheSharedJournalFindsWhatNoWriteOfTheLockMayDo(t *testing.T) {
 		challenged = `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","challenger":"b"}`
 		released   = `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","released":true}`
 		taken      = `{"holder":"b","term":"3","ttlMs":"600","floor":"4","collected":"1"}`
+		unfinished = `{"holder":"f","term":"2","unfinished":true}`
 	)
 	for _, c := range []struct {
 		name, was, is string
@@ -1071,12 +1070,23 @@ func TestTheSharedJournalFindsWhatNoWriteOfTheLockMayDo(t *testing.T) {
 		{"a lower floor", released, `{"holder":"b","term":"3","ttlMs":"600","floor":"3"}`, 0, "t/lock went back from floor 4 to 3"},
 		{"a challenge on a challenge", challenged, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"4","collected":"1","challenger":"c"}`, time.Hour, "t/lock was challenged while it carried a challenge"},
 		{"a challenge that moves the floor", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"3","floor":"5","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
+		{"a fork's end at the floor of a whole checkpoint", unfinished, `{"holder":"f","term":"2","released":true,"floor":"4","collected":"4"}`, 0, ""},
+		{"a fork's end without a floor", unfinished, `{"holder":"f","term":"2","released":true}`, 0, "t/lock was finished at floor 0, where no checkpoint reads whole"},
+		{"a fork's end at a floor with no checkpoint", unfinished, `{"holder":"f","term":"2","released":true,"floor":"5","collected":"5"}`, 0, "t/lock was finished at floor 5, where no checkpoint reads whole"},
+		{"a fork's end that is not released", unfinished, `{"holder":"f","term":"2","floor":"4"}`, 0, "t/lock was changed from"},
+		{"a take of a lock whose fork has not finished", unfinished, taken, time.Hour, "t/lock was taken by b from a fork that had not finished"},
+		{"a challenge of a lock whose fork has not finished", unfinished, `{"holder":"f","term":"2","unfinished":true,"challenger":"b"}`, 0, "t/lock was changed from"},
 		{"a challenge that counts seq up", held, `{"holder":"a","term":"2","ttlMs":"600","seq":"4","floor":"4","collected":"1","challenger":"b"}`, 0, "t/lock was changed by its challenge"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.Background()
-				s := NewShared(nil)
+				s := NewShared()
+				header := append(make([]byte, 4), frame(t, &kitvapb.CheckpointHeader{Format: 1})...)
+				binary.BigEndian.PutUint32(header, crc32.Checksum(header[4:], crc32.MakeTable(crc32.Castagnoli)))
+				if _, err := s.Create(ctx, "t/checkpoint/00000000000000000004", header); err != nil {
+					t.Fatal(err)
+				}
 				tag, err := s.Create(ctx, "t/lock", []byte(c.was))
 				if err != nil {
 					t.Fatal(err)

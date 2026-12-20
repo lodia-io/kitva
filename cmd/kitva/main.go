@@ -1,7 +1,7 @@
 // kitva speaks etcd's v3 API and keeps its state in a journal.
 //
 //	kitva run           serves; with -memory it keeps nothing, which is what Leases and Events need
-//	kitva fork          makes one prefix of a journal a branch of another
+//	kitva fork          writes the state of one prefix anew under another, in the same journal or not
 //	kitva journal test  checks journals against the rules of their contract
 package main
 
@@ -33,6 +33,7 @@ import (
 	"go.etcd.io/etcd/client/pkg/v3/tlsutil"
 
 	"go.kitva.io/kitva/internal/journals"
+	"go.kitva.io/kitva/internal/journals/file"
 	"go.kitva.io/kitva/internal/ledger"
 	"go.kitva.io/kitva/internal/server"
 	"go.kitva.io/kitva/journal"
@@ -52,7 +53,7 @@ func main() {
 	case "run":
 		err = run(ctx, log, os.Args[2:])
 	case "fork":
-		err = fork(ctx, log, os.Args[2:])
+		err = fork(ctx, log, os.Stdout, os.Args[2:])
 	case "journal":
 		err = journalCommand(ctx, log, os.Stdout, os.Args[2:])
 	default:
@@ -71,7 +72,7 @@ func again(ctx context.Context, log *slog.Logger, tries int, try func() error) e
 	pause := 100 * time.Millisecond
 	for n := 1; ; n++ {
 		err := try()
-		if err == nil || ctx.Err() != nil || n == tries || errors.Is(err, ledger.ErrBrokenRule) || errors.Is(err, ledger.ErrRoot) || errors.Is(err, remote.ErrUnimplemented) || errors.Is(err, remote.ErrNoStore) {
+		if err == nil || ctx.Err() != nil || n == tries || errors.Is(err, ledger.ErrBrokenRule) || errors.Is(err, remote.ErrUnimplemented) || errors.Is(err, remote.ErrNoStore) {
 			return err
 		}
 		log.WarnContext(ctx, "the journal is not ready", "try", n, "again after", pause, "err", err)
@@ -92,33 +93,62 @@ func openTimes(ctx context.Context, log *slog.Logger, u *journals.URL, tries int
 	return opened, err
 }
 
-func fork(ctx context.Context, log *slog.Logger, args []string) error {
+func fork(ctx context.Context, log *slog.Logger, out io.Writer, args []string) error {
 	fs := flag.NewFlagSet("fork", flag.ExitOnError)
-	from := fs.String("from", "", "the journal and prefix to branch from, as -journal of run takes them")
-	to := fs.String("to", "", "the branch: the same journal, under a non-empty prefix where no node has taken the lock")
+	from := fs.String("from", "", "the journal and prefix whose state is taken, as -journal of run takes them; a node may be serving it")
+	to := fs.String("to", "", "the journal and prefix to write it to, the same journal or another, where no node has served and no fork has begun")
 	_ = fs.Parse(args)
-	source, err := journals.Parse(*from)
+	var urls [2]*journals.URL
+	for i, f := range []struct{ name, raw string }{{"-from", *from}, {"-to", *to}} {
+		u, err := journals.Parse(f.raw)
+		if err != nil {
+			return fmt.Errorf("%s: %w", f.name, err)
+		}
+		if u.Scheme == "mem" {
+			return fmt.Errorf("%s: %w", f.name, errNoOther)
+		}
+		urls[i] = u
+	}
+	if to := urls[1]; to.Scheme == "file" {
+		if err := file.CheckNotRoots(to.Name, to.Prefix); err != nil {
+			return fmt.Errorf("-to: %w", err)
+		}
+	}
+	limitMemory(ctx, log)
+	var cfgs [2]ledger.Config
+	var opened []*journals.Opened
+	defer func() {
+		for _, o := range opened {
+			o.Close()
+		}
+	}()
+	for i, u := range urls {
+		o, err := openTimes(ctx, log, u, 3)
+		if err != nil {
+			return fmt.Errorf("%w; nothing was written, so the fork can be run again into the same prefix", err)
+		}
+		opened = append(opened, o)
+		cfgs[i] = ledger.Config{Journal: o.Journal, Prefix: u.Prefix, Log: log}
+	}
+	forked, err := ledger.Fork(ctx, cfgs[0], cfgs[1], server.New(server.Config{Log: log}))
 	if err != nil {
 		return err
 	}
-	branch, err := journals.Parse(*to)
-	if err != nil {
-		return err
-	}
-	if source.Journal() != branch.Journal() {
-		return fmt.Errorf("-from names %s and -to names %s: a fork across journals belongs to pass 9", source.Journal(), branch.Journal())
-	}
-	opened, err := openTimes(ctx, log, source, 3)
-	if err != nil {
-		return err
-	}
-	defer opened.Close()
-	root, err := ledger.Fork(ctx, opened.Journal, source.Prefix, branch.Prefix)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("checkpoint %d through segment %d\n", root.Checkpoint, root.Through)
+	fmt.Fprintf(out, "revision %d with %d keys, at index %d\n", forked.Revision, forked.Keys, forked.Index)
 	return nil
+}
+
+var errNoOther = errors.New("mem:// is refused: no other process reaches a journal in memory")
+
+// limitMemory sets Go's memory limit from the container's, and has the collector run earlier than its default unless
+// the environment says how.
+func limitMemory(ctx context.Context, log *slog.Logger) {
+	if _, err := memlimit.Set(memlimit.WithProvider(memlimit.ApplyFallback(memlimit.FromCgroup, memlimit.FromSystem))); err != nil {
+		log.WarnContext(ctx, "Go's memory limit is not set", "err", err)
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(75)
+	}
 }
 
 type multiple []string
@@ -144,7 +174,7 @@ func journalCommand(ctx context.Context, log *slog.Logger, out io.Writer, args [
 			return err
 		}
 		if u.Scheme == "mem" {
-			return errors.New("mem:// is refused: no other process reaches a journal in memory")
+			return errNoOther
 		}
 		urls[i] = u
 	}
@@ -284,12 +314,7 @@ func run(ctx context.Context, log *slog.Logger, args []string) error {
 	defer adminServer.Close()
 
 	ask := asker()
-	if _, err := memlimit.Set(memlimit.WithProvider(memlimit.ApplyFallback(memlimit.FromCgroup, memlimit.FromSystem))); err != nil {
-		log.WarnContext(ctx, "Go's memory limit is not set", "err", err)
-	}
-	if os.Getenv("GOGC") == "" {
-		debug.SetGCPercent(75)
-	}
+	limitMemory(ctx, log)
 	limit := containerMemory(ctx, log, memlimit.FromCgroup)
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "quota-bytes" })

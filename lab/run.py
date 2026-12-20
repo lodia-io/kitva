@@ -13,7 +13,7 @@ usage: run.py lost <label>       the serving site dies, with everything it held;
        run.py cold <label>       the time a ledger needs to start from the journal, by how much it has to replay
        run.py budget <label>     what an idle tenant asks of the bucket in ten minutes, and where its writes go
        run.py latency <label>    a write's latency and a burst's rate, on etcd with a volume and on the ledger
-       run.py branch <label>     a branch of the tenant at a checkpoint, with an API server of its own
+       run.py fork <label>       a fork of the tenant while it serves, with an API server of its own
        run.py scratch <label>    the scratch alone is restarted, empty, under a site that runs
        run.py idle <label>       what a tenant at rest asks of its API server with no controller manager and scheduler
        run.py stream <label>     5,000 ConfigMaps of 10 KiB listed by an API server with and without EtcdRangeStream: the list's time and the ledger's peak memory
@@ -870,11 +870,11 @@ def latency(label):
     save("latency", label, Timeline(), {"scenario": "latency", "rows": rows})
 
 
-def branch(label):
-    """A branch of the tenant: its ledger forked in the bucket at a checkpoint, an API server on it."""
+def fork(label):
+    """A fork of the tenant while its ledger serves: its state written anew under another prefix, an API server on it."""
     prepare()
     tl = Timeline()
-    result = {"scenario": "branch"}
+    result = {"scenario": "fork"}
     late_writes()
     must(settled, 120, "the tenant settled")
     source_rev = rev("a")
@@ -883,32 +883,32 @@ def branch(label):
     source_pods = pods()
     t0 = time.time()
     tl.t0 = t0
-    key = ll("branch", "x1").strip().splitlines()[-1]
-    tl.mark(f"the branch is registered in the bucket: {key}")
+    wrote = ll("fork", "x1").strip().splitlines()[-1]
+    tl.mark(f"the fork is written: {wrote}")
     ll("ledger-up", "c", PREFIX="t1-x1")
-    must(lambda: leads("c"), 120, "the branch's ledger leads", step=0.02)
-    tl.mark("the branch's ledger leads")
-    result["the branch's revision"] = rev("c")
+    must(lambda: leads("c"), 120, "the fork's ledger leads", step=0.02)
+    tl.mark("the fork's ledger leads")
+    result["the fork's revision"] = rev("c")
     ll("site-up", "c", SPLIT=1, HELD=1)
-    must(lambda: ready(port("c", 5)), 120, "the branch's API server ready", step=0.05)
-    tl.mark("the branch's API server ready")
+    must(lambda: ready(port("c", 5)), 120, "the fork's API server ready", step=0.05)
+    tl.mark("the fork's API server ready")
     status, listing = api("GET", "/api/v1/namespaces/app/configmaps", at=port("c", 5))
-    branch_objects = {i["metadata"]["name"]: i["metadata"]["uid"] for i in listing["items"]}
-    branch_pods = pods(at=port("c", 5))
+    fork_objects = {i["metadata"]["name"]: i["metadata"]["uid"] for i in listing["items"]}
+    fork_pods = pods(at=port("c", 5))
     result["the source's revision"] = source_rev
-    result["ConfigMaps of the namespace: the same names and UIDs"] = source_objects == branch_objects
-    result["pods: the same names and UIDs"] = {n: p["uid"] for n, p in source_pods.items()} == {n: p["uid"] for n, p in branch_pods.items()}
-    result["a write on the branch"] = api("POST", "/api/v1/namespaces/app/configmaps", {"metadata": {"name": "only-on-branch"}, "data": {"v": "1"}}, at=port("c", 5))[0]
-    result["a delete on the branch"] = api("DELETE", "/apis/apps/v1/namespaces/app/deployments/web", at=port("c", 5))[0]
+    result["ConfigMaps of the namespace: the same names and UIDs"] = source_objects == fork_objects
+    result["pods: the same names and UIDs"] = {n: p["uid"] for n, p in source_pods.items()} == {n: p["uid"] for n, p in fork_pods.items()}
+    result["a write on the fork"] = api("POST", "/api/v1/namespaces/app/configmaps", {"metadata": {"name": "only-on-fork"}, "data": {"v": "1"}}, at=port("c", 5))[0]
+    result["a delete on the fork"] = api("DELETE", "/apis/apps/v1/namespaces/app/deployments/web", at=port("c", 5))[0]
     time.sleep(3)
-    result["the source has the branch's ConfigMap"] = api("GET", "/api/v1/namespaces/app/configmaps/only-on-branch")[0]
+    result["the source has the fork's ConfigMap"] = api("GET", "/api/v1/namespaces/app/configmaps/only-on-fork")[0]
     result["the source still has the Deployment"] = api("GET", "/apis/apps/v1/namespaces/app/deployments/web")[0]
     now = pods()
     result["the source's pods all still run"] = all(now.get(n, {}).get("uid") == p["uid"] and now[n]["phase"] == "Running" for n, p in source_pods.items())
     result["the bucket, source prefix"] = bucket_summary("t1")
-    result["the bucket, branch prefix"] = bucket_summary("t1-x1")
+    result["the bucket, fork prefix"] = bucket_summary("t1-x1")
     result["ledger C log"] = ledger_log("c")[:20]
-    save("branch", label, tl, result)
+    save("fork", label, tl, result)
 
 
 def state(container):
@@ -1114,7 +1114,7 @@ def run(scenario, label):
         "cold": lambda: cold(label),
         "budget": lambda: budget(label),
         "latency": lambda: latency(label),
-        "branch": lambda: branch(label),
+        "fork": lambda: fork(label),
         "scratch": lambda: scratch(label),
         "idle": lambda: idle(label),
         "stream": lambda: stream(label),

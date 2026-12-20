@@ -12,7 +12,7 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
   The log is the watch stream, stored.
 - **The log's entries hold its segments as one zstd stream.**
   An entry is the CRC-32C of what follows in four bytes, then an `Entry`: the format of the stream that begins there, 1 now, or 0 where it goes on; the segment's own CRC-32C and its size; and what the stream's encoder gave for the segment, flushed.
-  The encoder is the checkpoints' ([checkpoints and branches](checkpoints-and-branches.md)), the fastest level of klauspost/compress' zstd with a window of 1 MiB.
+  The encoder is the checkpoints' ([checkpoints](checkpoints.md)), the fastest level of klauspost/compress' zstd with a window of 1 MiB.
   A stream begins at each term's first segment and at the segment after each checkpoint's index, so a reader starts only where one begins, and reads on one entry after another, keeping its place between two passes.
 - **An entry is checked before anything of it is decoded.**
   Bytes that do not match the sum before them are an answer that is not known, as from a call that failed, and the index is read again: by a reader for five deadlines, ten seconds at the default, and by a writer that settles its append until it matches, stuck meanwhile ([the lock](the-lock.md)).
@@ -20,9 +20,10 @@ Built; `internal/ledger` holds the log on a journal's `Append`, `Read` and `Trim
   An entry that still does not match, one that goes on from an entry this node did not read, one whose segment does not come out as its size and its inner sum say, one that begins a stream of a format this node does not know and one that does not parse, itself or its segment, are refused: the pass ends with an error and applies nothing of the entry.
   The next pass restores before it reads again, once for each index, and an answer for that index that does not match is then refused at once, so damage that stays leaves a node that waits with an error at each poll, and not with a restore or ten seconds of reading at each; `Begin` may restore once more and then reads for ten seconds again, since a checkpoint written since may stand past the damage and the journal may answer right again ([the lock](the-lock.md)).
 - **Segment `n+1` is appended only after segment `n` exists, and an append succeeds only if its index is absent.**
+  A fork's log begins right above its first checkpoint, whose index stands for the segment before ([forks](forks.md)).
   Above the lock's floor the log has no holes and no forks, whoever writes it, and the revisions in it are one sequence.
   A writer whose next index is taken has been replaced.
-  No answer, acknowledgement or start rests on any value at an index but the first one written there: an index above the lock's floor keeps its first value, and an append that lands late can put a segment back only at an index a collection trimmed, at or below the floor, where no start reads; a reader that reads it starts over before it serves, and a standby before it takes the lock ([the lock](the-lock.md)); two branches whose names flatten alike are the exception ([checkpoints and branches](checkpoints-and-branches.md)).
+  No answer, acknowledgement or start rests on any value at an index but the first one written there: an index above the lock's floor keeps its first value, and an append that lands late can put a segment back only at an index a collection trimmed, at or below the floor, where no start reads; a reader that reads it starts over before it serves, and a standby before it takes the lock ([the lock](the-lock.md)).
 - **A new writer's first act is to append the next segment**, so a takeover is itself a write to the log.
 - **One committer goroutine assigns revisions.**
   A transaction that changes something takes the newest revision plus one, as etcd does; one that changes nothing takes none.

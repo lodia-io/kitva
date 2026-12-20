@@ -46,6 +46,16 @@ func (r *recorded) Replay(segment *kitvapb.Segment) {
 	}
 }
 
+func (r *recorded) Contents() (*kitvapb.CheckpointHeader, []*kitvapb.LeaseGrant, []*mvccpb.KeyValue) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rev := r.restored
+	if n := len(r.replayed); n > 0 {
+		rev = r.replayed[n-1]
+	}
+	return &kitvapb.CheckpointHeader{Revision: rev}, slices.Clone(r.leases), slices.Clone(r.kvs)
+}
+
 func (r *recorded) has(rev int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -423,7 +433,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &harness{t: t, mem: sim.NewShared(pinKey), ctx: ctx, cancel: cancel, log: testLog()}
+	return &harness{t: t, mem: sim.NewShared(), ctx: ctx, cancel: cancel, log: testLog()}
 }
 
 func testLog() *slog.Logger {
@@ -499,33 +509,40 @@ func (h *harness) sourceUpToA() *Ledger {
 	return a
 }
 
-func (h *harness) sourceWithAPin() (*Ledger, *wire) {
+func (h *harness) writerToCollect() (*Ledger, *wire) {
 	h.t.Helper()
-	w, ww := h.open()
-	h.must(w.Acquire(h.ctx, func() {}))
-	h.must(w.Begin(h.ctx, &recorded{}))
-	h.must(w.Append(h.ctx, txn(2)))
-	h.must(w.Checkpoint(h.ctx, w.Cut(), &kitvapb.CheckpointHeader{Revision: 2}, nil, nil))
-	_, err := Fork(h.ctx, h.mem, "t/", "x/")
-	h.must(err)
-	for rev := int64(3); rev <= 5; rev++ {
+	w, ww := writer(h)
+	for rev := int64(2); rev <= 5; rev++ {
 		h.must(w.Append(h.ctx, txn(rev)))
 		h.must(w.Checkpoint(h.ctx, w.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
 	}
 	return w, ww
 }
 
-func (h *harness) branchWithTwoCheckpoints() (*Ledger, *wire) {
+func (h *harness) serveAt(prefix string) (*Ledger, *recorded) {
 	h.t.Helper()
-	x, xw := h.openAt("x/")
-	h.must(x.Load(h.ctx, &recorded{}))
-	h.must(x.Acquire(h.ctx, func() {}))
-	h.must(x.Begin(h.ctx, &recorded{}))
-	for rev := int64(10); rev <= 11; rev++ {
-		h.must(x.Append(h.ctx, txn(rev)))
-		h.must(x.Checkpoint(h.ctx, x.Cut(), &kitvapb.CheckpointHeader{Revision: rev}, nil, nil))
-	}
-	return x, xw
+	l, _ := h.openAt(prefix)
+	state := &recorded{}
+	h.must(l.Load(h.ctx, state))
+	h.must(<-h.acquire(l, state))
+	h.must(l.Begin(h.ctx, state))
+	return l, state
+}
+
+func (h *harness) forkOn(source, child journal.Journal, from, to string) (*Forked, *recorded, error) {
+	state := &recorded{}
+	ctx, cancel := context.WithTimeout(h.ctx, time.Hour)
+	defer cancel()
+	f, err := Fork(ctx, Config{Journal: source, Prefix: from, Log: h.log}, Config{Journal: child, Prefix: to, Log: h.log}, state)
+	return f, state, err
+}
+
+func (h *harness) fork(from, to string) (*Forked, *recorded) {
+	h.t.Helper()
+	w := &wire{Journal: h.mem, t: h.t}
+	f, state, err := h.forkOn(w, w, from, to)
+	h.must(err)
+	return f, state
 }
 
 func (h *harness) beginBWithAHeldTermStart(a, b *Ledger, bw *wire) *plan {

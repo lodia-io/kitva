@@ -2,10 +2,10 @@ An absent segment skipped: `follow` goes on past an index that was absent when i
 Fails: ./internal/ledger TestALoadStopsAtASegmentAppendedAfterItsRead
 --- a/internal/ledger/log.go
 +++ b/internal/ledger/log.go
-@@ -84,7 +84,10 @@
- 				if log != l.Prefix {
- 					return fmt.Errorf("ledger: the branch's source lacks segments after %d", l.loaded.Load())
- 				}
+@@ -77,7 +77,10 @@
+ 		}
+ 		for i, data := range entries {
+ 			if absent[i] {
 -				return nil
 +				if i == 0 {
 +					return nil

@@ -10,11 +10,11 @@ It has no followers.
 
 - **A control plane that stops to nothing and starts from the journal in seconds.**
   Nothing but the journal holds state: a site lost with everything on it is replaced from the journal alone.
-- **A fork of a cluster's state, served within seconds of being asked for, with nothing copied.**
-  A branch is a prefix that names its source, a checkpoint and a segment of it, and reads them in place.
+- **A second cluster out of a running one, in the same journal or in another.**
+  A fork writes the state of one prefix anew under another and asks nothing of the writer of the first ([forks](docs/decisions/forks.md)).
 - **A second writer beside a living one never writes the log.**
   The log is a row of segments, each appended at the next index, which succeeds only if that index is absent, so a writer whose next index is taken has been replaced.
-  A takeover is itself a write to the log, and a lock replaced under its tag keeps a second writer from trying and carries the floor that every collection raises before it trims, so that no answer, acknowledgement or start rests on any value at an index but the first one written there, two branches whose names flatten alike excepted.
+  A takeover is itself a write to the log, and a lock replaced under its tag keeps a second writer from trying and carries the floor that every collection raises before it trims, so that no answer, acknowledgement or start rests on any value at an index but the first one written there.
 
 ## What it is not
 
@@ -47,10 +47,13 @@ Each server test works under a prefix of its own, `test/<time>/<test name>/`, be
 `KITVA_TEST_SCALE` multiplies the lock's times for a journal a network away, and `KITVA_TEST_LOG` shows the server's log.
 The DynamoDB journal's own test runs only when `KITVA_TEST_JOURNAL` is a `dynamodb://` URL.
 
-`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 154,840 of them, in 248 to 253 s at two cores of a Mac, which CI runs as two parts side by side: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, damages an object of a checkpoint as it is written or as it is read, fails every read of one until the heal, damages an entry of the log as it is read, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
+`make simulation` runs two Kitva processes on one journal in memory through every schedule within two departures from a default one, 137,934 of them, in about five minutes at two cores of a Mac, which CI runs as two parts side by side: a departure delays, fails, drops or reorders a journal call, loses its answer, answers an error while the call is still in flight, stalls the journal, damages an object of a checkpoint as it is written or as it is read, fails every read of one until the heal, damages an entry of the log as it is read, fails a question from one process to the other, or kills or pauses a process ([proving it](docs/decisions/proving-it.md)).
 A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDULE`, set to the schedule, replays it alone; a panic prints its schedule beside the goroutine in the traceback.
-`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: three give 40.5 million schedules, about 1.5 KB of memory each, which Go's runtime never frees, and 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)), so three run in parts with `KITVA_SIM_PART`, as the nightly does, a part by a command such as `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_PART=1/32 KITVA_SIM_TIMEOUT=150m`.
+`KITVA_SIM_DEPTH` sets the number of departures, one under `make test`: three give 34.2 million schedules, about 1.5 KB of memory each, which Go's runtime never frees, and 9.2 million of them took about an hour on all 16 cores and peaked at about 19 GB ([proving it](docs/decisions/proving-it.md)), so three run in parts with `KITVA_SIM_PART`, as the nightly does, a part by a command such as `make simulation KITVA_SIM_DEPTH=3 KITVA_SIM_PART=1/32 KITVA_SIM_TIMEOUT=150m`.
 `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
+
+`make fork-simulation` does the same with a process that writes, a fork of its prefix and a process that starts on the fork, 453,034 schedules within two departures.
+It takes the same variables but for its timeout, `KITVA_FORK_SIM_TIMEOUT`, and is three searches, one for each moment that process starts at; `KITVA_SIM_SCHEDULE` replays a schedule of one with `go test -v -run '^TestAForkBesideItsSource$/^a_node_starts_with_it$' ./internal/server`, under the name that the failure gives.
 
 `make log-simulation` runs the directory journal's log alone, three processes on a disk in memory that are stopped and killed and lose their power, in 2,000 histories drawn from a random start that it prints, in about two seconds ([proving it](docs/decisions/proving-it.md)).
 `KITVA_LOG_SIM_HISTORIES` sets their number and `KITVA_LOG_SIM_FOR`, such as `20m`, a time in its place; a failed seed is printed with its steps, and `make log-simulation KITVA_LOG_SIM_START=<seed> KITVA_LOG_SIM_HISTORIES=1` runs it again alone.
@@ -68,14 +71,14 @@ make conformance          # Kubernetes' conformance on kind; about 45 minutes, w
 `make robustness` ends `go test` at `KITVA_ROBUSTNESS_TIMEOUT`, 45m by default, and a run that hits it fails with no violation.
 The scenario drawn last starts before `KITVA_ROBUSTNESS_FOR` is up and is validated after it, so keep the timeout 15 minutes above `KITVA_ROBUSTNESS_FOR`: raise it when `KITVA_ROBUSTNESS_FOR` is above 30m, as in `make robustness KITVA_ROBUSTNESS_FOR=60m KITVA_ROBUSTNESS_TIMEOUT=75m`.
 `make mutants` applies each patch of `test/mutants/patches` to a copy of the tree, two at a time, and requires the tests the patch names to fail; `KITVA_MUTANTS=name,name` runs some, and a run takes about 100 seconds at 16 cores of a Mac.
-`make storage`, `make robustness`, `make simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make size`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
+`make storage`, `make robustness`, `make simulation`, `make fork-simulation`, `make log-simulation`, `make mutants`, `make bench`, `make pod`, `make size`, `make conformance`, `make conformance-check` and `make conformance-cleanup` keep their output in `work/<name>.log` and fail unless it holds the `--- PASS:` line of their test, since `go test -run` exits 0 when no test matches.
 `make conformance` keeps a run's artifacts in a directory under `work/conformance/_artifacts/TestConformance/`, which the log's `=== ARTIFACTS` line names, and `make conformance-check DIR=<that directory>` checks them again without a run.
 A run removes the cluster, the container, the volume and the image tag it made, also after a first ^C; one killed before that, by a second ^C during its cleanup, by `go test`'s timeout or by a signal it does not catch, leaves them, and `make conformance-cleanup` removes what bears the id of each run under `work/conformance` whose process has ended.
 A run records its process id in `run-pid` beside its `run-id`.
 The cleanup cleans a run whose recorded process has ended and a run with no `run-pid`, and leaves a run whose recorded process lives alone, a process id that another process reused included; it signals no process.
-CI runs the two simulations, the first in two parts side by side, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
+CI runs the search of two writers, in two parts side by side, the log's simulation, the storage tests, the robustness harness's own tests and the benchmark on every pull request.
 The robustness, conformance, mutants and bench workflows run on demand and on a pull request that changes them or the Makefile, the mutants also on one that changes the simulation, and every night.
-The workflow `nightly-simulation.yml` runs three departures in thirty-two parts and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
+The workflow `nightly-simulation.yml` runs three departures in thirty-two parts, two of the search with a fork in four, and the log's simulation for 20 minutes, on demand, on a pull request that changes it or the simulation and every night.
 A cancel, or the step's own 80-minute timeout, ends only the step's shell, so the conformance run lives on until the job ends, and the cleanup step, `make conformance-cleanup`, leaves it and saves no logs of kind or Kitva; the upload after it still saves the run's own output.
 `go test`'s 75-minute timeout ends a hung run, and the cleanup then removes what bears its id and saves its logs.
 
@@ -84,7 +87,7 @@ A cancel, or the step's own 80-minute timeout, ends only the step's shell, so th
 ```sh
 kitva run -journal 's3://tenants?endpoint=http://bucket:9000&prefix=t1/'   # serves what the journal holds under t1/
 kitva run -memory                                                          # keeps nothing
-kitva fork -from 's3://tenants?endpoint=http://bucket:9000&prefix=t1/' -to 's3://tenants?endpoint=http://bucket:9000&prefix=t1-x/'
+kitva fork -from 's3://tenants?endpoint=http://bucket:9000&prefix=t1/' -to 's3://copies?endpoint=http://bucket:9000&prefix=t1/'
 kitva journal test -journal 'file:///var/lib/kitva'                        # checks a journal against the rules of its contract
 ```
 
@@ -103,15 +106,16 @@ Credentials and the region are read as the AWS SDK reads them, and `region` over
 An `endpoint` names a store that is not AWS and is reached by path style.
 A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or `unix://`, a parameter the scheme does not take, a repeated parameter, a fragment, user information, or a prefix that does not end in a slash, is longer than 100 bytes or has a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-` is refused; the prefix is a parameter, not a path, so that two tenants never share one by a mistake of spelling.
 The directory of a `file://` journal must exist, its filesystem must be local and have hard links (ext4, XFS, btrfs, APFS, tmpfs; not NFS, SMB or FUSE), and several processes may share it.
-Run Kitva there as the user that owns the directory; root may run a `kitva fork` there too, which gives each file of a log it begins to that user, and a process of any other user cannot begin one, so its server does not start.
+Run Kitva there as the user that owns the directory, `kitva fork` too; root may fork out of it, since it gives each file of a log it begins to that user, and is refused as the one who forks into it, and a process of any other user cannot begin a file of a log, so its server does not start.
 A user namespace that does not map that user shows the overflow user, `nobody`, in its place: where it maps `nobody`, as Docker's `userns-remap` does, root there gives its files to `nobody` and a process of `nobody` passes for the owner, either of which shuts the owner's server out; where it maps neither, root there is refused too.
 After a change of user, give the directory to the new one with `chown -R <user> <directory>`.
-There the lock, each object of a checkpoint and each pin are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
+There the lock and each object of a checkpoint are a file, and the log is files of up to 16 MiB that hold its entries one behind another, so an entry is no file to look at ([journals](docs/decisions/journals.md#the-log-on-a-directory)).
 A provider is a process that serves `kitva.journal.v1` ([`proto/kitva/journal/v1`](proto/kitva/journal/v1/journal.proto)) on the socket, which Kitva dials and never starts.
 
 `kitva run` serves `/metrics`, `/livez` and `/readyz` first, then opens the journal and checks it against the contract, which takes 27 requests; it stays unready and tries again, pausing from 100 ms and doubling up to 2 s, while the answers are not known: a store that cannot be reached, a socket nobody serves, a directory that does not exist yet.
-It exits on a journal that breaks a rule of the contract, on a prefix whose `root` is not a root, on a provider that does not serve `kitva.journal.v1` and on one whose `Info` names no store, which no wait mends.
-`kitva fork` takes two URLs of one journal and refuses two journals; it opens the journal in three tries.
+It exits on a journal that breaks a rule of the contract, on a provider that does not serve `kitva.journal.v1` and on one whose `Info` names no store, which no wait mends.
+`kitva fork` takes the URL of the state, which a node may be serving, and the URL of a prefix where nothing is yet, of the same journal or of another; it holds the whole state in memory as a node does, opens each journal in three tries, ends where a node would try for ever, and prints the revision, the number of keys and the index it was taken at.
+When it fails its error says whether it can be run again into the same prefix or another one is needed.
 `kitva journal test` runs the kit on one or two `-journal`s of one prefix, two being two provider processes on one store, writes only under `<prefix>journaltest/`, prints what each check found, and exits non-zero when any failed; it refuses `mem://`, which no other process reaches.
 
 `:2379` serves etcd's API; `:9090` serves `/metrics`, `/livez` (200 once the process can read its state, a standby and a start still opening the journal included; 503 when the state stays locked until the request ends, as at a prober's timeout), `/readyz` (200 while this process is the writer, its lock is valid and it is not stuck), `/alive` (the writer's id, its term and the index of the log's end as JSON, 200 while `/readyz` is, 503 with `-memory`) and `POST /checkpoint`, in plain HTTP.
@@ -216,7 +220,7 @@ At 5,000 nodes and 150,000 pods, with the scripts this grew from on one machine 
 |---|---|
 | `cmd/kitva` | the binary |
 | `internal/mvcc` | the state in memory |
-| `internal/ledger` | the lock, the log, checkpoints and branches in the journal |
+| `internal/ledger` | the lock, the log, checkpoints and forks in the journal |
 | `internal/server` | etcd's services, the committer, the watch streams; the tests |
 | `internal/sim` | the harness of the simulation: it holds every journal call of a process and searches the schedules |
 | `internal/journals` | the URLs of journals and how they are opened; `s3`, `dynamodb`, `file` and `mem` are the journals built in |

@@ -13,7 +13,7 @@ func entriesApart(e *env) {
 	for i := uint64(1); i <= 5; i++ {
 		e.appendAs("rule 11", a, bare, i, e.data("entry"))
 	}
-	for _, dir := range []string{bare + "checkpoint/", bare + "pins/"} {
+	for _, dir := range []string{bare + "checkpoint/", bare + "beside/"} {
 		if keys := e.list(b, dir); len(keys) > 0 {
 			e.fail("a list of %s, which holds no object, holds %s: an entry is in it", e.rel(dir), some(e.rels(keys)))
 		}
@@ -21,7 +21,7 @@ func entriesApart(e *env) {
 
 	kept := e.dir + "kept/"
 	checkpoint := func(i uint64) string { return fmt.Sprintf("%scheckpoint/%020d", kept, i) }
-	pin := kept + "pins/p"
+	beside := kept + "beside/b"
 	entries, objects, parts, partKeys := map[uint64][]byte{}, map[uint64][]byte{}, map[uint64][]byte{}, map[uint64]string{}
 	var want []string
 	for i := uint64(1); i <= 5; i++ {
@@ -33,15 +33,14 @@ func entriesApart(e *env) {
 		e.createAs("rule 11", a, checkpoint(i), objects[i])
 		want = append(want, checkpoint(i), partKeys[i])
 	}
-	pinned := e.data("pin")
-	e.createAs("rule 11", a, pin, pinned)
+	e.createAs("rule 11", a, beside, e.data("object"))
 	for i := uint64(1); i <= 5; i++ {
 		e.holds(b, checkpoint(i), objects[i])
 		e.holds(b, partKeys[i], parts[i])
 		e.entryHolds(a, kept, i, entries[i])
 	}
 	e.sameKeys(b, kept+"checkpoint/", want, nil)
-	e.sameKeys(a, kept+"pins/", []string{pin}, nil)
+	e.sameKeys(a, kept+"beside/", []string{beside}, nil)
 	e.remove(a, checkpoint(3), partKeys[3])
 	e.entryHolds(b, kept, 3, entries[3])
 	e.trim(b, kept, 4)
