@@ -128,7 +128,7 @@ func (f *forking) before() {
 	n := NewNode(Config{Ledger: led, Log: testLog(), CheckpointSegments: 1 << 30})
 	ended := make(chan error, 1)
 	go func() { ended <- n.Serve(ctx, &quietListener{closed: make(chan struct{})}) }()
-	for !n.serving.Load() {
+	for serving := false; !serving; serving = n.serving.Load() {
 		time.Sleep(time.Millisecond)
 	}
 	for i := 1; i <= 3; i++ {
