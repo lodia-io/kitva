@@ -1,6 +1,6 @@
 # Each watch stream has one queue filled under the lock that makes a revision visible, and history lives in memory back to the oldest revision held
 
-Decided 2026-12-07, changed 2026-12-10, 2026-12-14, 2026-12-17 and 2026-12-18.
+Decided 2026-12-07, changed 2026-12-10, 2026-12-14, 2026-12-17, 2026-12-18 and 2026-12-20.
 Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` hold it.
 
 ## Decision
@@ -56,6 +56,13 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   Go collects harder as the heap nears the limit; nothing is refused and nothing waits.
 - **Go collects once the heap has grown by 75 %**, whatever the state's size, where its default waits for it to double.
   `kitva run` sets it unless `GOGC` is in the environment.
+- **Writes wait for room before they are read.**
+  The `Put`s and `Txn`s that are being read or wait for their answers take an eighth of the container's memory together, 256 MiB at most and where nothing limits it, and 4 MiB at least.
+  Before one is read it takes 4 MiB of that, what the largest request takes on the wire and decoded, and from then until its answer its own size; with no room it waits its turn, and nothing is refused.
+  A request that has not arrived a second after its turn came gives its room back and takes its size once it is here, so clients that went away in the middle of theirs hold up the others for a second and not until their connections are closed.
+  This rests on grpc-go reading a unary request when its handler decodes it.
+  The server's windows are set, at 64 KiB a stream and 16 MiB a connection, since windows that grpc-go grows by itself would let a request that waits send all of itself.
+  Reads, watches and leases take no room, so a list never waits for a write's.
 - **A quota bounds what lives.**
   `-quota-bytes` counts the versions that live as the history does, and 256 bytes for each lease that lives; it is a third of the container's limit, 2 GiB at most and where nothing limits it, and 0 is none.
   A transaction's growth is what its puts add over what they replace, in the branch that runs; its deletes are not counted.
@@ -93,6 +100,10 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A history without a bound outgrows its container.**
   `kube-apiserver` compacts every five minutes, so a client that rewrites a large object in a loop has every version held until then.
   In a container of 512 MiB, 100 MiB of objects of 5.9 KB took 1.2 million rewrites once the least size was an eighth of the limit, and with 256 MiB Kitva was killed at every start until Go's limit came from the container; since then the history reaches 256 MiB, and the process held 490 to 493 MiB of the 512 in three runs, and with Go collecting at its default 506 to 509 in eleven runs of twelve, killed in the twelfth.
+- **Requests that arrive together outgrow their container before anything counts them.**
+  grpc-go reads a request whole, as it came and then decoded, and one connection's windows bound what its streams send, but nothing bounds the connections.
+  In a container of 512 MiB with 100 MiB of objects of 5.9 KB, clients each writing 1.4 MiB on a connection of its own had Kitva killed 8 times in 75 s with 128 of them and 7 times in 62 s with 256; since writes wait for room it is not killed, and what the container cannot reclaim peaks at 472 and 473 MiB in two runs.
+  The set windows cost a write some 25 µs with 32 connections that each write 1 KiB in turn, 236 µs against 211 with no journal behind them, and nothing that can be measured with one client or a thousand; the slowest hundredth of writes of 1 MiB from 16 connections takes 3.5 ms in place of 5.2.
 - **Beside a large state the garbage weighs up to three quarters of what lives, and a container's memory up to its limit is Kitva's whether it uses it or not.**
   With 1 GiB of values and a million rewrites of 500 B over 5,000 keys, the history at its bound, and no limit on the container, Go held up to 3,364 MiB, 3,492 with 384 puts of 1.4 MiB after them and 2,662 in a start from that log.
   In a container of 3.5 GiB, the least whose quota holds that state, Go's limit held the process at 3,225 MiB, the limit, for 57 s of processor time to the end of those puts and 2.0 s in a start, and no container was killed.
@@ -122,6 +133,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **Ending a stream that falls behind, or the watches a compaction overtakes, at a bound**: `clientv3` opens another stream at once and resumes each watch after the last revision it received, so the backlog is at the bound again, and a watch that starts further behind than the bound, as the API server's cache after a long list, could never start.
   A watch reads on from the history, as etcd's reads on from its file.
 - **Every watch reading from the history alone, with no queue that the commits fill**: a client that compacts at the head would end the healthy watches whose last events are not yet sent.
+- **Refusing a write there is no room for**, as etcd refuses one past 5,000 that are not applied yet: the API server would hand its client an error for a wait of milliseconds.
+- **A bound on the streams of a connection**: it counts watches too, and bounds no number of connections.
 - **Go collecting sooner beside a large state**, after a growth of 20 %: it leaves free memory that the container holds anyway, for more processor time and a slower start.
 
 ## Consequences
@@ -133,6 +146,8 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - **A writer that begins above its quota and a sixteenth**, with the quota lowered or in a smaller container, refuses every update that grows, a heartbeat in five among them, and every grant, so each API server's `masterleases` key ends within 15 s, until something is deleted or the quota is raised.
 - **A standby holds what its writer allows**: a writer in a larger container lets a standby in a smaller one hold more history than its own limit would.
   One that has followed several writers that each took over before their first compaction may hold the bound once for each, since a writer counts only the history it holds itself.
+- Writes that wait for room hold up to 64 KiB each, and nothing bounds how many wait.
+- A write that takes longer than a second to arrive is in no count until it is here.
 - A watch from before the newest checkpoint's revision cannot be served after a start, which costs the API server a list.
 - Each accepted `Compact` is a record, and alone in its batch one more append: `kube-apiserver`'s compactor sends one every five minutes, and Kitva's own is always alone in its batch.
 - A watch from a revision above the head gets no progress until the head reaches it, as on etcd; Kubernetes' own storage test writes once more before it asks for one.
@@ -144,6 +159,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
 - `internal/server/quota_test.go` — `TestHeartbeatsDeletesAndTheCompactRevKeyGoOnAtTheQuota`, `TestACreateIsRefusedAtTheQuotaAndAcceptedAfterADelete`, `TestAnUpdateThatGrowsIsRefusedASixteenthPastTheQuota`, `TestAGrantIsRefusedASixteenthPastTheQuotaAndAKeepaliveAndARevokeAreTakenThere`, `TestACreateBesideAPutThatKeepsItsValueIsRefusedAtTheQuota`, `TestAPutOfAKeyADeleteToTheEndTookIsNoCreateAtTheQuota`, `TestValuesOf30BAreRefusedAtTheQuotasWeightNotAtTheirBytes`, `TestAWriterThatBeginsAboveItsQuotaWarns`, `TestAWriterWhoseOwnLoadAsItBeginsPassesItsQuotaWarns`, `TestAStandbyThatFollowsPastItsQuotaWarnsOnce`; `cmd/kitva/main_test.go` — `TestTheQuotaIsAThirdOfTheContainersMemoryAndAtMost2GiB`, `TestAQuotaGivenAboveAThirdOfTheMemoryOrNoneIsTakenWithAWarning`, `TestAQuotaGivenAs0IsNoneAndOneNotGivenIsTheDefault`, `TestALimitOfTheContainerThatCannotBeReadIsLoggedAsAnError`, `TestTheNodesGaugesHoldTheNodesOwnValues`.
 - `test/size/size_test.go` — `TestSize`: Go's limit, read from `/metrics`, at 90 % of a container of 3.5 GiB that 1 GiB rewritten, checkpointed and started again never has killed, and the history within 128 MiB of its bound; `cmd/kitva/main_test.go` — `TestRunSetsGosLimitTo90PercentOfTheContainersMemoryOrElseTheMachines`, `TestRunLeavesGosLimitAsItIsWithGOMEMLIMITInTheEnvironment`, `TestRunWarnsOnceWhenGosLimitCannotBeSetAndServes`, `TestRunHasGoCollectOnceTheHeapHasGrownBy75Percent`, `TestRunLeavesGosCollectionAsItIsWithGOGCInTheEnvironment`.
 - `internal/server/history_test.go` — `TestTheWriterCompactsTheOldestHalfOfAHistoryPastItsBoundAndAStandbyFollows`, `TestTheHistorysLeastSizeIsAnEighthOfTheMemoryAndAtMost256MiB`; `internal/mvcc/mvcc_test.go` — `TestEachVersionWeighsItsKeyItsValueAnd256Bytes`; `test/pod/pod_test.go` — `TestPod`: in a container of 512 MiB the history stays under 128 MiB, which only a least size of an eighth of the container explains.
+- `internal/server/inflight.go` — the room for writes; `internal/server/inflight_test.go` — `TestLargeWritesPastTheRoomStayWithTheirClients`, `TestAWriteThatDoesNotArriveHoldsTheOthersForASecondAtMost`; `test/pod/pod_test.go` — `TestPod`: 128 connections that each write 1.4 MiB in a container of 512 MiB.
 - `internal/mvcc/mvcc_test.go` — `TestACompactionReturnsTheBytesOfTheKeysAndValuesItDropsOfALiveKey`, `TestACompactionReturnsAllTheBytesOfADeletedKey`, `TestACompactionAtOrBelowTheLastReturnsNothing`; `internal/server/giveback_test.go` — `TestMemoryIsGivenBackOnceAMiBWasDroppedAndAgainOnlyAfterAnother`, `TestMemoryIsGivenBackAfterTheHistoryIsTrimmed`, `TestACompactionAndTheWritesAfterItAreAnsweredWhileMemoryIsBeingGivenBack`.
 - `internal/server/server_test.go` — `TestWhatTheAPIServerAsks`, a watch from before a compaction and a compaction ahead of the newest revision; `internal/server/differential_test.go` — the whole watch stream with `prev_kv`, equal to etcd's.
 - `internal/server/compaction_test.go` — `TestACompactionAheadOfWhatIsVisibleHidesNoKey`, `TestACompactionTakesEffectWhenItsBatchIsDurable`, `TestACompactionIsInEffectOnceItHasAnswered`, `TestASecondCompactInABatchIsCheckedAgainstTheFirst`, `TestACompactionOutlivesAKill`, `TestACompactionOutlivesACheckpoint`, `TestTheCompactedRevisionAndTheOldestHeldAnswerApartAcrossStarts`, `TestAReplayNeverLowersTheCompactedRevision`, `TestAReplayedCompactionBelowTheRestoredRevisionRaisesTheCompactedRevision`, `TestATxnsRangeBelowTheOldestHeldIsRefusedAsCompacted`, `TestATxnsRangeBelowTheCompactedRevisionIsRefused`, `TestTwoCompactionsAcceptedInOneBatchBothTakeEffect`, `TestACompactAnswersAtTheRevisionOfTheWritesBeforeIt`, `TestACompactionAtTheCheckpointsRevisionOutlivesIt`, `TestACompactOneAboveTheHeadIsAFutureRevision`, `TestAStandbyTrimsACompactionBatchedAfterItsWrites`, `TestAStandbyFollowsACompaction`, `TestABranchInheritsItsSourcesCompactions`.

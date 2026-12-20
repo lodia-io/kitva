@@ -134,6 +134,9 @@ func (n *Node) Serve(ctx context.Context, lis net.Listener) error {
 		grpc.MaxRecvMsgSize(maxRequestBytes + grpcOverheadBytes),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 5 * time.Second, PermitWithoutStream: true}),
 		grpc.KeepaliveParams(pings),
+		// Windows that are set do not grow, so a write that waits for room holds 64 KiB and not all of its request.
+		grpc.InitialWindowSize(64 << 10),
+		grpc.InitialConnWindowSize(16 << 20),
 	}
 	if n.TLS != nil {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(n.TLS)))
