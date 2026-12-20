@@ -37,7 +37,7 @@ make image       # the image kitva:dev, which needs Docker
 make binaries    # bin/kitva-linux-amd64 and bin/kitva-linux-arm64, which the workflow image.yml pushes to GHCR
 make bench       # Kitva beside etcd v3.7.4 on this machine, with bounds that fail; about a quarter of an hour on a Mac
 make pod         # Kitva in a container with a memory limit, filled and rewritten, never killed; about two minutes, with Docker
-make size        # Kitva at 1 GiB, rewritten, checkpointed and started again in a container of 3.5 GiB, never killed; about a minute, with Docker
+make size        # Kitva at 1 GiB, rewritten, checkpointed, started again and forked in a container of 3.5 GiB, never killed; about a minute and a half, with Docker
 ```
 
 The tests run on a journal in memory.

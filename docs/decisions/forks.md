@@ -84,4 +84,5 @@ Built; `internal/ledger/fork.go` (`Fork`) holds it, `kitva fork` calls it.
 - `internal/ledger/fork_test.go` — each step and each bound: a fork that fails, is interrupted or meets a node at each of its calls, a source that collects, is deleted or is damaged under the load, answers that are lost, a child in use.
 - `internal/server/forksearch_test.go` — `TestAForkBesideItsSource`, the search of the schedules of a source that writes, a fork, and a node on the child's prefix ([proving it](proving-it.md)).
 - `lab/run.py` — `copy`, the lab's fork of a tenant of 100 MiB into another bucket ([proving it](proving-it.md)).
+- `test/size/size_test.go` — `TestSize`'s fork of 1 GiB in 3.5 GiB of memory ([proving it](proving-it.md)).
 - `internal/server/fork_test.go` — `TestAForkIntoADirectoryHoldsItsSourcesRevisionsLeasesAndCompactions`, `TestAForkAndItsSourceShareNothingTheyWrite`; `cmd/kitva/main_test.go` — `TestForkTakesAServedPrefixOfOneJournalIntoAnotherWithAnEmptyPrefix`, `TestForkRefusesAJournalInMemoryOnEitherSide`, `TestForkRefusesRootAsTheWriterIntoADirectoryThatIsAnotherUsers`.
