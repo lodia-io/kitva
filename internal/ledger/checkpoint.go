@@ -53,7 +53,7 @@ const (
 	partBytes = 6 << 20
 	// encoderBlock is the most the encoder holds before it encodes a block.
 	encoderBlock = 128 << 10
-	// sends is how many times a create of a checkpoint's object is sent at most.
+	// sends is how many times a create of a checkpoint's object, or a fork's write of its lock, is sent at most.
 	sends = 4
 )
 
@@ -65,13 +65,14 @@ func newEncoder() (*zstd.Encoder, error) {
 	return zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(zstdWindow), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
 }
 
-// Checkpoint writes the state as of at, an index Cut returned: the leases in the order of their ids and then the keys,
-// as one sequence that is cut into parts of partBytes, two of them on their way while a third is filled, eight for a
-// fork, and last the header object, which names the parts and holds what follows the last of them. A key is let go once it
-// is encoded, so a version replaced since the cut does not stay for the whole checkpoint. A checkpoint that fails before its header
-// object was first sent deletes the parts it sent, since no header can name them. No index is tried twice, or a late
-// delete could take a part of the second try: at the index of the last checkpoint this node wrote Checkpoint answers at
-// once that it is there, and at that of one that failed with its failure.
+// Checkpoint writes the state as of at, an index Cut returned or the last a fork read of its source: the leases in the
+// order of their ids and then the keys, as one sequence that is cut into parts of partBytes, two of them on their way
+// while a third is filled, eight for a fork, and last the header object, which names the parts and holds what follows
+// the last of them. A key is let go once it is encoded, so a version replaced since the cut does not stay for the whole
+// checkpoint. A checkpoint that fails before its header object was first sent deletes the parts it sent, since no
+// header can name them. No index is tried twice, or a late delete could take a part of the second try: at the index of
+// the last checkpoint this node wrote Checkpoint answers at once that it is there, and at that of one that failed with
+// its failure.
 func (l *Ledger) Checkpoint(ctx context.Context, at uint64, header *kitvapb.CheckpointHeader, leases []*kitvapb.LeaseGrant, kvs []*mvccpb.KeyValue) (err error) {
 	l.mu.Lock()
 	tried, failed := l.tried, l.failed
