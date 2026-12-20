@@ -60,7 +60,7 @@ Built; `internal/server/watch.go`, `internal/server/kv.go` and `internal/mvcc` h
   The `Put`s and `Txn`s that are being read or wait for their answers take an eighth of the container's memory together, 256 MiB at most and where nothing limits it, and 12 MiB at least.
   Before one is read it takes 6 MiB of that, what the largest request takes while it is read, as it came, in one piece and decoded, and from then until its answer its own size.
   With no room it waits its turn, and nothing is refused; a stuck writer refuses it before it waits, as it does every write ([the lock](the-lock.md)).
-  It keeps its room until it is here or its connection is closed, however slowly it comes, so what Kitva reads is bounded whatever the link.
+  It keeps its room until it is here, or its client gives it up, its deadline passes or its connection is closed, however slowly it comes, so what Kitva reads is bounded whatever the link.
   This rests on grpc-go reading a unary request when its handler decodes it.
   The server's windows are set, at 64 KiB a stream and 16 MiB a connection, since windows that grpc-go grows by itself would let a request that waits send all of itself.
   Reads, watches and leases take no room, so a list never waits for a write's.
