@@ -877,13 +877,20 @@ def second_bucket():
         raise RuntimeError("copy does not run on DynamoDB, whose second table the lab does not make")
     if os.environ.get("S3_BUCKET") and not os.environ.get("S3_BUCKET2"):
         raise RuntimeError("copy needs S3_BUCKET2, a second bucket of the lab's own")
+    if os.environ.get("S3_BUCKET2") == os.environ.get("S3_BUCKET", "tenants"):
+        raise RuntimeError("copy needs S3_BUCKET2 to be another bucket than the first")
     return os.environ.get("S3_BUCKET2") or "tenants2"
+
+
+def apart(began, ended):
+    """Seconds between two times as Docker and the logs print them."""
+    return round((datetime.datetime.fromisoformat(ended) - datetime.datetime.fromisoformat(began)).total_seconds(), 3)
 
 
 def seconds(duration):
     """A duration as a log prints it, rounded to a millisecond: 1m2.09s or 34ms."""
     units = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
-    return sum(float(n) * units[unit] for n, unit in re.findall(r"([0-9.]+)(ms|h|m|s)", duration))
+    return round(sum(float(n) * units[unit] for n, unit in re.findall(r"([0-9.]+)(ms|h|m|s)", duration)), 3)
 
 
 def fork(label, copy=False):
@@ -910,27 +917,30 @@ def fork(label, copy=False):
         made = ll("fork", "x1", TO_BUCKET=other)
     finally:
         if writer:
+            result["the client wrote until the fork ended"] = writer.poll() is None
             writer.terminate()
             writer.wait()
     wrote = re.search(r"^revision ([0-9]+) .*$", made, re.M)
     tl.mark(f"the fork is written: {wrote.group()}")
     if copy:
         result["the source at the fork's revision"] = json.loads(tool("sum", ledger_a, wrote.group(1)))
-    ll("ledger-up", "c", PREFIX="t1-x1", BUCKET=other)
+    ll("ledger-up", "c", PREFIX="t1-x1", FROM_BUCKET=other)
     must(lambda: leads("c"), 120, "the fork's ledger leads", step=0.02)
     tl.mark("the fork's ledger leads")
     result["the fork's revision"] = rev("c")
     if copy:
         result["the copy at the fork's revision"] = json.loads(tool("sum", f"127.0.0.1:{port('c', 0)}", wrote.group(1)))
-        began, ended = (datetime.datetime.fromisoformat(t) for t in re.search(r"^ran (\S+) (\S+)$", made, re.M).groups())
+        began, ended = re.search(r"^ran (\S+) (\S+)$", made, re.M).groups()
         loaded, written = re.search(r'"loaded in"=(\S+) "written in"=(\S+)', made).groups()
         must(lambda: ledger_log("c", "msg=writer "), 30, "the fork's ledger logs that it leads")
-        command, led = round((ended - began).total_seconds(), 3), seconds(re.search(r"after=(\S+)", ledger_log("c", "msg=writer ")[0]).group(1))
+        command = apart(began, ended)
+        started = sh("docker", "inspect", "-f", "{{.State.StartedAt}}", "sl-c-ledger").strip()
+        led = apart(started, re.search(r"time=(\S+)", ledger_log("c", "msg=writer ")[0]).group(1))
         result.update({
             "the fork loaded its source in, s": seconds(loaded),
             "the fork wrote the copy in, s": seconds(written),
             "the fork's command, from its start to its end in its container, s": command,
-            "the copy's node led after, s": led,
+            "the copy's node led after its container's start, s": led,
             "the fork's command and the node's lead together, s": round(command + led, 3),
         })
     ll("site-up", "c", SPLIT=1, HELD=1)

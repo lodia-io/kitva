@@ -33,8 +33,8 @@
 #        lab.sh clean
 #        APISERVER_FLAGS adds flags to the API servers the lab starts, as --feature-gates=EtcdRangeStream=false;
 #        K3S_IMAGE names k3s's image.
-#        PREFIX names the tenant's prefix in the journal (default t1) and BUCKET its bucket, which ledger-up and fork read
-#        (default tenants, or S3_BUCKET); TO_BUCKET the bucket fork writes to (default BUCKET); init makes a second bucket
+#        PREFIX names the tenant's prefix in the journal (default t1) and FROM_BUCKET its bucket, which ledger-up and
+#        fork read (default tenants, or S3_BUCKET); TO_BUCKET the bucket fork writes to (default FROM_BUCKET); init makes a second bucket
 #        on RustFS beside the first, tenants2 or S3_BUCKET2, which on AWS is the lab's own beside S3_BUCKET and which
 #        clean empties as it does the first; SPLIT=0 puts Leases and Events into the
 #        ledger too; SCRATCH=etcd makes the scratch an etcd in memory; LWI is the seconds between two reads of the
@@ -65,8 +65,9 @@ S3_BUCKET=${S3_BUCKET:-}
 DYNAMODB_TABLE=${DYNAMODB_TABLE:-}
 JOURNAL=${JOURNAL:-}
 S3_REGION=${S3_REGION:-eu-central-1}
-BUCKET=${BUCKET:-${S3_BUCKET:-tenants}}
-TO_BUCKET=${TO_BUCKET:-$BUCKET}
+FIRST=${S3_BUCKET:-tenants}
+FROM_BUCKET=${FROM_BUCKET:-$FIRST}
+TO_BUCKET=${TO_BUCKET:-$FROM_BUCKET}
 SECOND=${S3_BUCKET2:-tenants2}
 S3_KEY=lladmin
 S3_SECRET=lladmin12345
@@ -83,10 +84,10 @@ else
   S3_ENV="-e AWS_ACCESS_KEY_ID=$S3_KEY -e AWS_SECRET_ACCESS_KEY=$S3_SECRET -e AWS_REGION=us-east-1"
 fi
 
-# The journal's URL for a prefix of it, in the bucket of the second argument or BUCKET; on a volume only the second
+# The journal's URL for a prefix of it, in the bucket of the second argument or FROM_BUCKET; on a volume only the second
 # bucket is a directory of it.
 journal_url() {
-  local bucket=${2:-$BUCKET}
+  local bucket=${2:-$FROM_BUCKET}
   if [ "$JOURNAL" = file ]; then
     echo "file:///journal$([ "$bucket" != "$SECOND" ] || echo "/$bucket")?prefix=$1/"
   elif [ -n "$S3_BUCKET" ] && [ -n "$DYNAMODB_TABLE" ]; then
@@ -230,13 +231,14 @@ EOF
   fi
   if [ "$JOURNAL" = file ]; then
     docker volume create sl-journal >/dev/null
+    docker run --rm $J_MOUNT --entrypoint mkdir "$NODE_IMAGE" -p "/journal/$SECOND"
   elif [ -z "$S3_BUCKET" ] && ! docker inspect sl-bucket >/dev/null 2>&1; then
     docker run -d --name sl-bucket --network $NET -p 127.0.0.1:27911:9000 -e RUSTFS_ACCESS_KEY=$S3_KEY -e RUSTFS_SECRET_KEY=$S3_SECRET \
       -v sl-bucket:/data $S3_IMAGE >/dev/null
     for n in a b c; do docker network connect $NET-$n sl-bucket; done
     until [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:27911/health)" = 200 ]; do sleep 0.2; done
     # RustFS answers /health before it can make a bucket.
-    for b in "$BUCKET" "$SECOND"; do
+    for b in "$FIRST" "$SECOND"; do
       until curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 --user $S3_KEY:$S3_SECRET -X PUT "http://127.0.0.1:27911/$b" | grep -qE '200|409'; do sleep 0.3; done
     done
   fi
@@ -498,7 +500,7 @@ case "${1:-}" in
     for n in $NET-a $NET-b $NET-c $NET; do docker network rm $n >/dev/null 2>&1 || true; done
     if [ -n "$S3_BUCKET" ]; then
       sudo iptables -S DOCKER-USER | sed -n 's/^-A \(.* -j DROP\)$/-D \1/p' | while read -r rule; do sudo iptables $rule; done
-      for b in "$BUCKET" ${S3_BUCKET2:+"$S3_BUCKET2"}; do
+      for b in "$FIRST" ${S3_BUCKET2:+"$S3_BUCKET2"}; do
         aws s3 rm "s3://$b/" --recursive --exclude 'test/*' --only-show-errors --region "$S3_REGION"
       done
     fi

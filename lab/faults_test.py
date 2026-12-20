@@ -61,6 +61,8 @@ COPY = {
     **FORK,
     "the source at the fork's revision": {"count": 102520, "sha256": "9f2c"},
     "the copy at the fork's revision": {"count": 102520, "sha256": "9f2c"},
+    "the client wrote until the fork ended": True,
+    "the bucket, fork prefix": {"checkpoint": {"objects": 18, "bytes": 106329542}, "lock": {"objects": 1, "bytes": 106}},
     "the fork's command and the node's lead together, s": 0.9,
 }
 LATENCY = {"rows": [{
@@ -106,6 +108,8 @@ class Faults(unittest.TestCase):
             *(("copy", COPY, *row) for row in FORK_WRONG),
             ("copy", COPY, "the copy at the fork's revision", "count", 102519),
             ("copy", COPY, "the copy at the fork's revision", "sha256", "9f2d"),
+            ("copy", COPY, "the client wrote until the fork ended", False),
+            ("copy", COPY, "the bucket, fork prefix", {}),
             ("copy", COPY, "the fork's command and the node's lead together, s", 5.001),
             ("latency", LATENCY, "rows", 0, "one write at a time through the API server, ms", "failed", 1),
             ("latency", LATENCY, "rows", 0, "1000 creates from 16 clients through the API server", "created", 999),

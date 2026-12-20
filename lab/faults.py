@@ -59,6 +59,8 @@ def copy(r):
     took = r["the fork's command and the node's lead together, s"]
     return fork(r) + [fault for found, fault in (
         (source != copied, f"the copy at the fork's revision holds {copied} and not {source}"),
+        ("checkpoint" not in r["the bucket, fork prefix"], "the second bucket holds no checkpoint of the copy"),
+        (not r["the client wrote until the fork ended"], "the client that writes to the source ended before the fork"),
         (took > COPY_SECONDS, f"the fork and its node took {took} s, more than {COPY_SECONDS}"),
     ) if found]
 
