@@ -856,7 +856,7 @@ func TestAForkWhoseSourceCollectsFasterThanItReadsEndsAfterFourStartsMore(t *tes
 	})
 }
 
-func TestAForkWhoseSourceIsDeletedOrClaimedDuringTheLoadFails(t *testing.T) {
+func TestAForkWhoseSourceIsDeletedDuringTheLoadFailsWhateverStandsThereNow(t *testing.T) {
 	marked, err := protojson.Marshal(&kitvapb.Lock{Holder: "another", Term: 1, Unfinished: true})
 	if err != nil {
 		t.Fatal(err)
@@ -870,29 +870,40 @@ func TestAForkWhoseSourceIsDeletedOrClaimedDuringTheLoadFails(t *testing.T) {
 			_, err := h.mem.Create(h.ctx, "t/lock", marked)
 			h.must(err)
 		}},
+		{"deleted and served anew", "another log's now", func(h *harness) { h.serveAt("t/") }},
+		{"deleted and another cluster forked there", "another log's now", func(h *harness) { h.fork("g/", "t/") }},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(t)
-				defer h.close()
-				h.source()
-				w := &wire{Journal: h.mem, t: t}
-				w.on("read", key("t/", "log", 5), hold, meanwhile(func() {
-					h.must(h.mem.Trim(h.ctx, "t/", 1, 2, 3, 4, 5))
-					h.mem.Excuse("t/log/")
-					keys, _ := h.mem.List(h.ctx, "t/")
-					h.must(h.mem.Delete(h.ctx, keys...))
-					c.then(h)
-				})).open()
-				f, _, err := h.forkOn(w, w, "t/", "x/")
-				if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), runAgain) {
-					t.Errorf("the fork answered %v, %v", f, err)
-				}
-				if left := besidesTheProbe(holds(h, "x/")); len(left) > 0 {
-					t.Errorf("the fork of a source that is gone left %v", left)
-				}
+		for terms := 1; terms <= 2; terms++ {
+			t.Run(fmt.Sprintf("%s, its log in term %d", c.name, terms), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					h := newHarness(t)
+					defer h.close()
+					h.source()
+					if terms == 2 {
+						l, _ := h.serveAt("t/")
+						l.Release(h.ctx)
+					}
+					other, _ := h.serveAt("g/")
+					h.must(other.Append(h.ctx, txn(2)))
+					other.Release(h.ctx)
+					w := &wire{Journal: h.mem, t: t}
+					w.on("read", key("t/", "log", 5), hold, meanwhile(func() {
+						h.must(h.mem.Trim(h.ctx, "t/", h.mem.Indexes("t/")...))
+						h.mem.Excuse("t/log/")
+						keys, _ := h.mem.List(h.ctx, "t/")
+						h.must(h.mem.Delete(h.ctx, keys...))
+						c.then(h)
+					})).open()
+					f, _, err := h.forkOn(w, w, "t/", "x/")
+					if err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), runAgain) {
+						t.Errorf("the fork answered %v, %v", f, err)
+					}
+					if left := besidesTheProbe(holds(h, "x/")); len(left) > 0 {
+						t.Errorf("the fork of a source that is gone left %v", left)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

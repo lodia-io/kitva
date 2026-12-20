@@ -1,5 +1,5 @@
 A fork of a source deleted under its load: an absent lock read after the load is taken for a floor of 0
-Fails: ./internal/ledger TestAForkWhoseSourceIsDeletedOrClaimedDuringTheLoadFails
+Fails: ./internal/ledger TestAForkWhoseSourceIsDeletedDuringTheLoadFailsWhateverStandsThereNow
 diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
 --- a/internal/ledger/fork.go
 +++ b/internal/ledger/fork.go

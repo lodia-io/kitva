@@ -108,6 +108,7 @@ func Fork(ctx context.Context, from, to Config, state ForkState) (*Forked, error
 // loadInto checks that this ledger's prefix is a source and child's is unused, and that child's journal keeps the rules,
 // and then loads the source into state. Only the probe writes.
 func (l *Ledger) loadInto(ctx context.Context, child *Ledger, state State) error {
+	var was *kitvapb.Lock
 	floor := func() (uint64, error) {
 		lock, tag, err := l.lockNow(ctx)
 		switch {
@@ -117,7 +118,11 @@ func (l *Ledger) loadInto(ctx context.Context, child *Ledger, state State) error
 			return 0, fmt.Errorf("ledger: the source %q has no lock: no node has served it, or it was deleted", l.Prefix)
 		case lock.Unfinished:
 			return 0, fmt.Errorf("ledger: the source %q is a fork that has not finished", l.Prefix)
+		case was != nil && (lock.Term < was.Term || lock.Term == was.Term && lock.Holder != was.Holder):
+			// No writer of one log makes such a lock, so the pass may have read an index that another log has not reached.
+			return 0, fmt.Errorf("ledger: the source %q was deleted while it was read, and its prefix is another log's now", l.Prefix)
 		}
+		was = lock
 		return lock.Floor, nil
 	}
 	if _, err := floor(); err != nil {
