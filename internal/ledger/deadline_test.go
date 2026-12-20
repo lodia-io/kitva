@@ -63,14 +63,6 @@ var calls = []struct {
 		b, bw := h.open()
 		return bw, func(ctx context.Context) error { return b.Acquire(ctx, func() {}) }
 	}},
-	{"the root", "get", "t/root", seconds(2, 4, 8, 16, 32, 60, 60), false, func(h *harness) (*wire, func(context.Context) error) {
-		w := &wire{Journal: h.mem, t: h.t}
-		h.wires = append(h.wires, w)
-		return w, func(ctx context.Context) error {
-			_, err := Open(ctx, Config{Journal: w, Prefix: "t/", TTL: 600 * time.Millisecond, Renew: 100 * time.Millisecond, Log: h.log})
-			return err
-		}
-	}},
 	{"a list as a node loads", "list", "t/checkpoint/", seconds(2, 4, 8, 16, 32, 60, 60), false, func(h *harness) (*wire, func(context.Context) error) {
 		b, bw := h.open()
 		return bw, func(ctx context.Context) error { return b.Load(ctx, &recorded{}) }
@@ -85,9 +77,7 @@ var calls = []struct {
 		return bw, func(ctx context.Context) error { return b.Load(ctx, &recorded{}) }
 	}},
 	{"a collection's list of the checkpoints", "list", "t/checkpoint/", seconds(2, 4, 8, 16, 32, 60, 60), true, collecting},
-	{"a collection's list of the pins", "list", "t/pins/", seconds(2, 4, 8, 16, 32, 60, 60), true, collecting},
-	{"a pin's read", "get", "t/pins/x", seconds(2, 4, 8, 16, 32, 60, 60), true, collecting},
-	{"a delete", "delete", key("t/", "checkpoint", 3), seconds(30, 60, 120, 240, 480), true, collecting},
+	{"a delete", "delete", key("t/", "checkpoint", 2) + "*", seconds(30, 60, 120, 240, 480), true, collecting},
 	{"a trim", "trim", "t/*", seconds(30, 60, 120, 240, 480), true, func(h *harness) (*wire, func(context.Context) error) {
 		a, aw := writer(h)
 		h.must(a.Append(h.ctx, txn(2)))
@@ -97,17 +87,10 @@ var calls = []struct {
 		}
 		return aw, a.Collect
 	}},
-	{"a branch's delete of its pin", "delete", "t/pins/x", seconds(30, 60, 120, 240, 480), true, func(h *harness) (*wire, func(context.Context) error) {
-		h.sourceUpToA()
-		_, err := Fork(h.ctx, h.mem, "t/", "x/")
-		h.must(err)
-		x, xw := h.branchWithTwoCheckpoints()
-		return xw, x.Collect
-	}},
 }
 
 func collecting(h *harness) (*wire, func(context.Context) error) {
-	a, aw := h.sourceWithAPin()
+	a, aw := h.writerToCollect()
 	return aw, a.Collect
 }
 
@@ -375,13 +358,13 @@ func TestAReadOfTheLogThatFailedWithoutBeingCutWaitsForNoOther(t *testing.T) {
 }
 
 func TestACollectionWhoseCallIsCutOnceItsWriterEndedSendsNoMore(t *testing.T) {
-	for op, key := range map[string]string{"list": "t/pins/", "delete": "t/checkpoint/*"} {
+	for op, key := range map[string]string{"trim": "t/log/*", "delete": "t/checkpoint/*"} {
 		for _, e := range ends {
 			t.Run(e.how+" during a "+op, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					h := newHarness(t)
 					defer h.close()
-					a, aw := h.sourceWithAPin()
+					a, aw := h.writerToCollect()
 					a.mu.Lock()
 					stopped := a.done
 					a.mu.Unlock()
@@ -482,38 +465,5 @@ func TestTheProbeSendsACallFourTimesAndWithTwiceAsLongAfterACut(t *testing.T) {
 				})
 			})
 		}
-	}
-}
-
-func TestEachCallOfAForkGetsHalfAMinuteAndIsSentOnce(t *testing.T) {
-	for _, c := range []struct{ op, key string }{
-		{"list", "t/checkpoint/"}, {"get", key("t/", "checkpoint", 2)}, {"read", key("t/", "log", 4)}, {"read", key("t/", "log", 8)}, {"get", "x/lock"}, {"create", "t/pins/x"}, {"get", "t/lock"}, {"create", "x/root"},
-	} {
-		t.Run(c.op+" "+c.key, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(t)
-				defer h.close()
-				a, _ := writer(h)
-				h.must(a.Append(h.ctx, txn(2)))
-				h.checkpoint(a, 2)
-				for rev := int64(3); rev <= 6; rev++ {
-					h.must(a.Append(h.ctx, txn(rev)))
-				}
-				w := &wire{Journal: h.mem, t: t}
-				defer w.openAll()
-				w.on(c.op, c.key, hold, every)
-				started := time.Now()
-				root, err := Fork(h.ctx, w, "t/", "x/")
-				if took := time.Since(started); err == nil || took != 30*time.Second {
-					t.Errorf("Fork answered %v, %v after %v, want an error after 30s", root, err, took)
-				}
-				if got := w.limits(c.op, c.key); !slices.Equal(got, seconds(30)) {
-					t.Errorf("sent with %v, want 30s once", got)
-				}
-				if got := w.limits("*", "*"); slices.ContainsFunc(got, func(limit time.Duration) bool { return limit != 30*time.Second }) {
-					t.Errorf("the fork's calls were sent with %v, want 30s each", got)
-				}
-			})
-		})
 	}
 }

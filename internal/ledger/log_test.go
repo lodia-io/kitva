@@ -1,7 +1,6 @@
 package ledger
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"sync/atomic"
@@ -384,62 +383,35 @@ func TestATakeRightAfterARefusedOneWithNoRefillBegins(t *testing.T) {
 	})
 }
 
-func TestATakeRightAfterARefusedOneOnABranchRestoresInBegin(t *testing.T) {
+func TestATakeRightAfterARefusedOneRestoresInBeginThoughItsLoadFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness(t)
 		defer h.close()
-		a, _ := h.open()
-		h.must(a.Acquire(h.ctx, func() {}))
-		h.must(a.Begin(h.ctx, &recorded{}))
-		h.must(a.Append(h.ctx, txn(2)))
-		h.checkpoint(a, 2)
-		h.must(a.Append(h.ctx, txn(3)))
-		root, err := Fork(h.ctx, h.mem, "t/", "x/")
-		h.must(err)
-
-		x1, _ := h.openAt("x/")
-		h.must(x1.Load(h.ctx, &recorded{}))
-		h.must(x1.Acquire(h.ctx, func() {}))
-		h.must(x1.Begin(h.ctx, &recorded{}))
-		h.must(x1.Append(h.ctx, txn(10)))
-		x1.Release(h.ctx)
-
-		s, sw := h.openAt("x/")
+		a := h.sourceUpToA()
+		b, bw := h.open()
+		s, sw := h.open()
 		state := &recorded{}
-		cut := sw.on("read", key("t/", "log", 3), hold)
-		sctx, cancel := context.WithCancel(h.ctx)
-		first := make(chan error, 1)
-		go func() { first <- s.Load(sctx, state) }()
-		<-cut.reached
-		cancel()
-		t.Logf("S's first Load, cut short: %v; S at %d", <-first, s.Loaded())
-		take := sw.on("replace", "x/lock", hold)
+		h.must(s.Load(h.ctx, state))
+		take := sw.on("replace", "t/lock", hold)
 		taken := h.acquire(s, state)
 		<-take.reached
 
-		x2, _ := h.openAt("x/")
-		h.must(x2.Load(h.ctx, &recorded{}))
-		h.must(x2.Acquire(h.ctx, func() {}))
-		h.must(x2.Begin(h.ctx, &recorded{}))
-		h.must(x2.Append(h.ctx, txn(11)))
-		h.checkpoint(x2, 11)
-		h.must(x2.Append(h.ctx, txn(12)))
-		h.checkpoint(x2, 12)
-		h.checkpoint(a, 3)
-		h.must(a.Append(h.ctx, txn(4)))
-		h.checkpoint(a, 4)
-		h.must(a.Append(h.ctx, txn(5)))
-		h.checkpoint(a, 5)
-		x2.Release(h.ctx)
-		t.Logf("root %v; the branch's lock %v; the source's log %v", root, h.mem.LockOf("x/"), h.mem.Indexes("t/"))
-
+		h.must(b.Acquire(h.ctx, func() {}))
+		held := h.beginBWithAHeldTermStart(a, b, bw)
+		h.checkpoint(b, 3)
+		h.must(b.Append(h.ctx, txn(4)))
+		h.checkpoint(b, 4)
+		floor := h.mem.LockOf("t/").Floor
+		b.Release(h.ctx)
 		take.open()
 		h.must(<-taken)
 		atTake := s.Loaded()
-		err = s.Begin(h.ctx, state)
-		t.Logf("S took the lock at %d; Begin: %v; its term start at %d: %s", atTake, err, s.Loaded(), state)
-		if err != nil || !state.has(12) {
-			t.Errorf("S cannot begin on the branch after a take right after a refused one, its load below through: %v, %s", err, state)
+		h.must(held.land())
+		sw.on("read", key("t/", "log", 3), wrong, every)
+		err := s.Begin(h.ctx, state)
+		t.Logf("floor %d; S took the lock at %d; Begin: %v; its term start at %d: %s", floor, atTake, err, s.Loaded(), state)
+		if err != nil || !state.has(4) {
+			t.Errorf("S cannot begin after a take right after a refused one, its load ended by an entry below the floor: %v, %s", err, state)
 		}
 	})
 }

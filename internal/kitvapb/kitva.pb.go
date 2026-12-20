@@ -642,7 +642,10 @@ type Lock struct {
 	// address is where the holder's admin port is reached, as its -advertise says, empty when it was not told.
 	Address string `protobuf:"bytes,9,opt,name=address,proto3" json:"address,omitempty"`
 	// awaited says that a node waits for this lock: the holder has answered a challenge in this term.
-	Awaited       bool `protobuf:"varint,10,opt,name=awaited,proto3" json:"awaited,omitempty"`
+	Awaited bool `protobuf:"varint,10,opt,name=awaited,proto3" json:"awaited,omitempty"`
+	// unfinished says that a fork is being written under this prefix, or that one failed there: only the fork that wrote
+	// this lock ever replaces it.
+	Unfinished    bool `protobuf:"varint,11,opt,name=unfinished,proto3" json:"unfinished,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -747,65 +750,11 @@ func (x *Lock) GetAwaited() bool {
 	return false
 }
 
-// Root is the object a branch's prefix starts with.
-type Root struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Parent        string                 `protobuf:"bytes,1,opt,name=parent,proto3" json:"parent,omitempty"`
-	Checkpoint    uint64                 `protobuf:"varint,2,opt,name=checkpoint,proto3" json:"checkpoint,omitempty"`
-	Through       uint64                 `protobuf:"varint,3,opt,name=through,proto3" json:"through,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *Root) Reset() {
-	*x = Root{}
-	mi := &file_kitva_v1_kitva_proto_msgTypes[10]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Root) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Root) ProtoMessage() {}
-
-func (x *Root) ProtoReflect() protoreflect.Message {
-	mi := &file_kitva_v1_kitva_proto_msgTypes[10]
+func (x *Lock) GetUnfinished() bool {
 	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
+		return x.Unfinished
 	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Root.ProtoReflect.Descriptor instead.
-func (*Root) Descriptor() ([]byte, []int) {
-	return file_kitva_v1_kitva_proto_rawDescGZIP(), []int{10}
-}
-
-func (x *Root) GetParent() string {
-	if x != nil {
-		return x.Parent
-	}
-	return ""
-}
-
-func (x *Root) GetCheckpoint() uint64 {
-	if x != nil {
-		return x.Checkpoint
-	}
-	return 0
-}
-
-func (x *Root) GetThrough() uint64 {
-	if x != nil {
-		return x.Through
-	}
-	return 0
+	return false
 }
 
 var File_kitva_v1_kitva_proto protoreflect.FileDescriptor
@@ -856,7 +805,7 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"\vlease_count\x18\x06 \x01(\x03R\n" +
 	"leaseCount\x12\x12\n" +
 	"\x04keys\x18\a \x01(\x03R\x04keys\x12\x14\n" +
-	"\x05parts\x18\b \x03(\fR\x05parts\"\xff\x01\n" +
+	"\x05parts\x18\b \x03(\fR\x05parts\"\x9f\x02\n" +
 	"\x04Lock\x12\x16\n" +
 	"\x06holder\x18\x01 \x01(\tR\x06holder\x12\x12\n" +
 	"\x04term\x18\x02 \x01(\x04R\x04term\x12\x15\n" +
@@ -870,13 +819,10 @@ const file_kitva_v1_kitva_proto_rawDesc = "" +
 	"challenger\x12\x18\n" +
 	"\aaddress\x18\t \x01(\tR\aaddress\x12\x18\n" +
 	"\aawaited\x18\n" +
-	" \x01(\bR\aawaited\"X\n" +
-	"\x04Root\x12\x16\n" +
-	"\x06parent\x18\x01 \x01(\tR\x06parent\x12\x1e\n" +
+	" \x01(\bR\aawaited\x12\x1e\n" +
 	"\n" +
-	"checkpoint\x18\x02 \x01(\x04R\n" +
-	"checkpoint\x12\x18\n" +
-	"\athrough\x18\x03 \x01(\x04R\athroughB$Z\"go.kitva.io/kitva/internal/kitvapbb\x06proto3"
+	"unfinished\x18\v \x01(\bR\n" +
+	"unfinishedB$Z\"go.kitva.io/kitva/internal/kitvapbb\x06proto3"
 
 var (
 	file_kitva_v1_kitva_proto_rawDescOnce sync.Once
@@ -890,7 +836,7 @@ func file_kitva_v1_kitva_proto_rawDescGZIP() []byte {
 	return file_kitva_v1_kitva_proto_rawDescData
 }
 
-var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_kitva_v1_kitva_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_kitva_v1_kitva_proto_goTypes = []any{
 	(*Entry)(nil),            // 0: kitva.v1.Entry
 	(*Segment)(nil),          // 1: kitva.v1.Segment
@@ -902,8 +848,7 @@ var file_kitva_v1_kitva_proto_goTypes = []any{
 	(*Compaction)(nil),       // 7: kitva.v1.Compaction
 	(*CheckpointHeader)(nil), // 8: kitva.v1.CheckpointHeader
 	(*Lock)(nil),             // 9: kitva.v1.Lock
-	(*Root)(nil),             // 10: kitva.v1.Root
-	(*mvccpb.Event)(nil),     // 11: mvccpb.Event
+	(*mvccpb.Event)(nil),     // 10: mvccpb.Event
 }
 var file_kitva_v1_kitva_proto_depIdxs = []int32{
 	2,  // 0: kitva.v1.Segment.records:type_name -> kitva.v1.Record
@@ -912,7 +857,7 @@ var file_kitva_v1_kitva_proto_depIdxs = []int32{
 	5,  // 3: kitva.v1.Record.lease_revoke:type_name -> kitva.v1.LeaseRevoke
 	6,  // 4: kitva.v1.Record.term_start:type_name -> kitva.v1.TermStart
 	7,  // 5: kitva.v1.Record.compaction:type_name -> kitva.v1.Compaction
-	11, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
+	10, // 6: kitva.v1.Txn.events:type_name -> mvccpb.Event
 	7,  // [7:7] is the sub-list for method output_type
 	7,  // [7:7] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
@@ -938,7 +883,7 @@ func file_kitva_v1_kitva_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kitva_v1_kitva_proto_rawDesc), len(file_kitva_v1_kitva_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

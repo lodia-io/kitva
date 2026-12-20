@@ -20,7 +20,6 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/protobuf/encoding/protodelim"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
@@ -67,9 +66,9 @@ func newEncoder() (*zstd.Encoder, error) {
 }
 
 // Checkpoint writes the state as of at, an index Cut returned: the leases in the order of their ids and then the keys,
-// as one sequence that is cut into parts of partBytes, two of them on their way while a third is filled, and last the
-// header object, which names the parts and holds what follows the last of them. A key is let go once it is encoded, so
-// a version replaced since the cut does not stay for the whole checkpoint. A checkpoint that fails before its header
+// as one sequence that is cut into parts of partBytes, two of them on their way while a third is filled, eight for a
+// fork, and last the header object, which names the parts and holds what follows the last of them. A key is let go once it
+// is encoded, so a version replaced since the cut does not stay for the whole checkpoint. A checkpoint that fails before its header
 // object was first sent deletes the parts it sent, since no header can name them. No index is tried twice, or a late
 // delete could take a part of the second try: at the index of the last checkpoint this node wrote Checkpoint answers at
 // once that it is there, and at that of one that failed with its failure.
@@ -156,7 +155,8 @@ func (l *Ledger) knowWhole(at uint64) {
 
 // parts writes a checkpoint's sequence as parts, each one zstd frame. A part's buffer is filled again only once the first
 // send of the part was answered with success: a call that was cut may still be reading it, and a part must hold what
-// its name says.
+// its name says. There is one buffer more than parts at once, and free has room for them all, since nothing takes from it
+// once the last part is cut.
 type parts struct {
 	l       *Ledger
 	header  string
@@ -174,8 +174,8 @@ type parts struct {
 
 func (l *Ledger) parts(ctx context.Context, header string, enc *zstd.Encoder) *parts {
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(2)
-	w := &parts{l: l, header: header, ctx: gctx, g: g, enc: enc, free: make(chan *bytes.Buffer, 3)}
+	g.SetLimit(l.atOnce)
+	w := &parts{l: l, header: header, ctx: gctx, g: g, enc: enc, free: make(chan *bytes.Buffer, l.atOnce+1)}
 	w.next()
 	return w
 }
@@ -457,12 +457,10 @@ var (
 // Collect asks for a collection and returns once it is over, with its error. A collection deletes what no start needs
 // any more. Its floor is the older of the two newest checkpoints that this node read whole or wrote, never one a
 // listing shows, which may be damaged or a header that landed late: every object under checkpoint/ whose index is below
-// the floor goes, header or part, unless a pin names that index, and the log is trimmed up to the floor, lowered to the
-// lowest pin, but for the terms' first segments. It deletes and trims only once the lock carries the floor, so it waits
-// for a write of the lock unless the lock carries it already; a branch deletes the pin at its key in the source, which
-// a branch whose name flattens alike shares, only after that. A collection ends once it is over or the ledger is fenced
-// or stopped, whatever becomes of the ctx of any call that asked for it: ctx bounds only this call's wait, so once ctx
-// ends Collect returns its error and the collection goes on.
+// the floor goes, header or part, and the log is trimmed up to the floor, but for the terms' first segments. It deletes
+// and trims only once the lock carries the floor, so it waits for a write of the lock unless the lock carries it already.
+// A collection ends once it is over or the ledger is fenced or stopped, whatever becomes of the ctx of any call that asked
+// for it: ctx bounds only this call's wait, so once ctx ends Collect returns its error and the collection goes on.
 func (l *Ledger) Collect(ctx context.Context) error {
 	c := l.ask(ctx)
 	select {
@@ -627,11 +625,9 @@ func (l *Ledger) await(ctx context.Context, stopped <-chan struct{}, asked func(
 }
 
 // collect deletes the objects of keys below the older of the two newest checkpoints this node read whole or wrote, and
-// trims the log from where collections finished up to it, lowered to the lowest pinned one, in ascending batches, and
-// moves collected past each batch that was wholly trimmed, so a collection cut short goes on from there. No log is
-// listed: the collector has restored or followed every index it trims, so it knows each term start among them. A
-// branch deletes its pin once the floor is raised to the older of two checkpoints of its own, so its source's checkpoint
-// stays until two of its own follow.
+// trims the log from where collections finished up to it, in ascending batches, and moves collected past each batch that
+// was wholly trimmed, so a collection cut short goes on from there. No log is listed: the collector has restored or
+// followed every index it trims, so it knows each term start among them.
 func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, keys []string) error {
 	l.mu.Lock()
 	whole := slices.Clone(l.whole)
@@ -639,43 +635,13 @@ func (l *Ledger) collect(ctx context.Context, stopped <-chan struct{}, keys []st
 	if len(whole) < 2 {
 		return nil
 	}
-	older := whole[0]
-	floor := older
+	floor := whole[0]
 	if err := l.raise(ctx, stopped, floor); err != nil {
 		return err
 	}
-	if l.root != nil {
-		if err := l.deleteUncut(ctx, stopped, pinKey(l.root.Parent, l.Prefix)); err != nil {
-			return err
-		}
-	}
-	pinned := map[uint64]bool{}
-	pins, err := l.listUncut(ctx, stopped, l.Prefix+"pins/")
-	if err != nil {
-		return err
-	}
-	for _, k := range pins {
-		var data []byte
-		err := l.uncut(ctx, stopped, "get "+k, l.Deadline, minute*l.Deadline, func(ctx context.Context) (err error) {
-			data, _, err = l.Journal.Get(ctx, k)
-			return err
-		})
-		if errors.Is(err, journal.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		pin := &kitvapb.Root{}
-		if err := protojson.Unmarshal(data, pin); err != nil {
-			return fmt.Errorf("ledger: %s: %w", k, err)
-		}
-		pinned[pin.Checkpoint] = true
-		floor = min(floor, pin.Checkpoint)
-	}
 	var drop []string
 	for _, k := range keys {
-		if n, err := index(k); err == nil && n < older && !pinned[n] {
+		if n, err := index(k); err == nil && n < floor {
 			drop = append(drop, k)
 		}
 	}

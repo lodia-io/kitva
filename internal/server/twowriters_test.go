@@ -51,7 +51,7 @@ const (
 )
 
 func TestTwoWriters(t *testing.T) {
-	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 140_000, 26_000_000}}, twoWriters)
+	sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 100, Schedules: []int{1, 400, 125_000, 22_000_000}}, twoWriters)
 }
 
 func twoWriters(r *sim.Run) {
@@ -122,7 +122,7 @@ type world struct {
 }
 
 func newWorld(r *sim.Run) *world {
-	store := sim.NewShared(nil)
+	store := sim.NewShared()
 	return &world{
 		r:        r,
 		store:    store,

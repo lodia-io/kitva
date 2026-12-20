@@ -8,9 +8,8 @@
 // collection trimmed, so a collection first raises the lock's floor to what it trims, a term's first segment is
 // never collected, a new writer confirms its first segment with a write of the lock before it serves, and a reader whose
 // pass started below the floor starts over. So no answer, acknowledgement or start rests on any value at an index
-// but the first one written there, except on two branches whose names flatten alike, which share one pin. The lock
-// also keeps a second writer from trying while the first is alive, and bounds how long the first may answer reads
-// once it no longer reads that the lock is its own.
+// but the first one written there. The lock also keeps a second writer from trying while the first is alive, and bounds
+// how long the first may answer reads once it no longer reads that the lock is its own.
 package ledger
 
 import (
@@ -32,16 +31,12 @@ import (
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 
 	"go.kitva.io/kitva/internal/kitvapb"
 	"go.kitva.io/kitva/journal"
 )
 
 var ErrFenced = errors.New("ledger: another writer has taken the log")
-
-// ErrRoot is Open's error for a prefix whose root is not a root, which no wait mends.
-var ErrRoot = errors.New("ledger: the root cannot be read as a root")
 
 // State is what a ledger loads a journal's content into.
 type State interface {
@@ -76,8 +71,11 @@ type Config struct {
 
 type Ledger struct {
 	Config
-	id   string
-	root *kitvapb.Root
+	id string
+	// atOnce is how many parts of a checkpoint are on their way at once, and ends has a read end that the journal does not
+	// answer, as a command's must, where a node's goes on for ever.
+	atOnce int
+	ends   bool
 
 	// loaded is the index of the last segment the state holds; restored says a checkpoint was looked for since the state
 	// was fresh, which a dropped state is again, and damaged holds the checkpoints this node found damaged or gone, which
@@ -120,8 +118,8 @@ type Ledger struct {
 	want    uint64
 	raised  chan struct{}
 	written chan struct{}
-	// collected is how far collections finished, from the lock this ledger took and its own collections since, and
-	// at least through on a branch; the next write of the lock, whatever it is for, carries it.
+	// collected is how far collections finished, from the lock this ledger took and its own collections since; the next
+	// write of the lock, whatever it is for, carries it.
 	collected uint64
 	// next is the collection that starts once the one running is over, which every call that asks for one joins
 	// meanwhile; running says a goroutine runs them.
@@ -161,29 +159,27 @@ func headers(keys []string) []string {
 	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return strings.Contains(k[strings.LastIndexByte(k, '/')+1:], ".") })
 }
 
-// Open checks that the journal keeps the rules of its contract and reads the prefix's root, if it is a branch.
+// Open returns the ledger of a prefix once it has checked that the journal keeps the rules of its contract.
 func Open(ctx context.Context, cfg Config) (*Ledger, error) {
+	l, err := unproved(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.probe(ctx); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// unproved returns a ledger whose journal nothing has checked yet.
+func unproved(cfg Config) (*Ledger, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
 	}
 	cfg.Deadline, cfg.Challenge = cmp.Or(cfg.Deadline, deadline), cmp.Or(cfg.Challenge, 5*cfg.TTL)
 	cfg.PartBytes = cmp.Or(cfg.PartBytes, partBytes)
-	l := &Ledger{Config: cfg, id: hex.EncodeToString(raw), from: math.MaxUint64, damaged: map[string]error{}, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}
-	if err := l.probe(ctx); err != nil {
-		return nil, err
-	}
-	data, err := l.get(ctx, cfg.Prefix+"root", l.Deadline, minute*l.Deadline)
-	switch {
-	case err == nil:
-		l.root = &kitvapb.Root{}
-		if err := protojson.Unmarshal(data, l.root); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrRoot, err)
-		}
-	case !errors.Is(err, journal.ErrNotFound):
-		return nil, err
-	}
-	return l, nil
+	return &Ledger{Config: cfg, id: hex.EncodeToString(raw), atOnce: 2, from: math.MaxUint64, damaged: map[string]error{}, starts: map[uint64]bool{}, raised: make(chan struct{}, 1), written: make(chan struct{}), lost: make(chan struct{})}, nil
 }
 
 func (l *Ledger) Term() uint64   { return l.term.Load() }
@@ -206,13 +202,14 @@ func Canceled(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled)
 }
 
-// deadline is Config.Deadline's default. Half a minute and a minute are counted in deadlines, and a call with no bound
-// on how long it may take once it was cut again and again has endless.
+// deadline is Config.Deadline's default. Half a minute, a minute and five are counted in deadlines, and a call with no
+// bound on how long it may take once it was cut again and again has endless.
 const (
-	deadline   = 2 * time.Second
-	halfMinute = 15
-	minute     = 30
-	endless    = time.Duration(math.MaxInt64)
+	deadline    = 2 * time.Second
+	halfMinute  = 15
+	minute      = 30
+	fiveMinutes = 5 * minute
+	endless     = time.Duration(math.MaxInt64)
 )
 
 // sending is how much longer a write of size bytes may go unanswered: a second for each MiB.
@@ -227,20 +224,38 @@ func within(ctx context.Context, limit time.Duration, call func(context.Context)
 	return err != nil && errors.Is(own.Err(), context.DeadlineExceeded) && ctx.Err() == nil, err
 }
 
-// retry reads until a read succeeds, finds nothing or gives up with errUnread, as Append writes: a read changes
-// nothing, and one refused, as a table refuses reads past its throughput, may pass a moment later. A read that was cut
-// is sent again with twice as long, most at most, and only once every channel of before is closed.
+// errUnanswered ends a read of a ledger whose reads end.
+var errUnanswered = errors.New("ledger: the journal gives no answer")
+
+// retry reads until a read succeeds, finds nothing or gives up with errUnread or errNoLock, as Append writes: a read
+// changes nothing, and one refused, as a table refuses reads past its throughput, may pass a moment later. A read that was
+// cut is sent again with twice as long, most at most, and only once every channel of before is closed. Where the ledger's
+// reads end, it gives up with errUnanswered once the journal has answered with errors for a minute, none of them a cut, or
+// has given no answer of use for five, which do not count the wait for before.
 func retry[T any](ctx context.Context, l *Ledger, key string, limit, most time.Duration, before []chan struct{}, read func(context.Context) (T, error)) (v T, err error) {
+	began, failing := time.Now(), time.Time{}
 	for wait := 20 * time.Millisecond; ; wait = min(2*wait, time.Second) {
+		if l.ends {
+			limit = min(limit, fiveMinutes*l.Deadline-time.Since(began))
+		}
 		cut, err := within(ctx, limit, func(ctx context.Context) (err error) {
 			v, err = read(ctx)
 			return err
 		})
-		if err == nil || errors.Is(err, journal.ErrNotFound) || errors.Is(err, errUnread) {
+		if err == nil || errors.Is(err, journal.ErrNotFound) || errors.Is(err, errUnread) || errors.Is(err, errNoLock) {
 			return v, err
 		}
 		if !Canceled(ctx, err) {
 			l.Log.WarnContext(ctx, "the journal cannot be read", "key", key, "err", err)
+		}
+		switch {
+		case cut:
+			failing = time.Time{}
+		case failing.IsZero():
+			failing = time.Now()
+		}
+		if l.ends && ctx.Err() == nil && (time.Since(began) >= fiveMinutes*l.Deadline || !failing.IsZero() && time.Since(failing) >= minute*l.Deadline) {
+			return v, fmt.Errorf("%w: %s: %w", errUnanswered, key, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -251,6 +266,7 @@ func retry[T any](ctx context.Context, l *Ledger, key string, limit, most time.D
 			continue
 		}
 		limit = min(2*limit, most)
+		waited := time.Now()
 		for _, done := range before {
 			select {
 			case <-ctx.Done():
@@ -258,22 +274,16 @@ func retry[T any](ctx context.Context, l *Ledger, key string, limit, most time.D
 			case <-done:
 			}
 		}
+		began = began.Add(time.Since(waited))
 	}
 }
 
-func (l *Ledger) get(ctx context.Context, key string, limit, most time.Duration) ([]byte, error) {
-	return retry(ctx, l, key, limit, most, nil, func(ctx context.Context) ([]byte, error) {
-		data, _, err := l.Journal.Get(ctx, key)
-		return data, err
-	})
-}
-
-// read reads an entry of a log. An answer that does not match its sum is read again for patience, but for an index that was
-// refused before, and then returned for the reader to refuse.
-func (l *Ledger) read(ctx context.Context, log string, index uint64, before []chan struct{}) ([]byte, error) {
+// read reads an entry of the log. An answer that does not match its sum is read again for patience, but for an index that
+// was refused before, and then returned for the reader to refuse.
+func (l *Ledger) read(ctx context.Context, index uint64, before []chan struct{}) ([]byte, error) {
 	var wrong time.Time
-	return retry(ctx, l, key(log, "log", index), l.Deadline, minute*l.Deadline, before, func(ctx context.Context) ([]byte, error) {
-		data, err := l.Journal.Read(ctx, log, index)
+	return retry(ctx, l, key(l.Prefix, "log", index), l.Deadline, minute*l.Deadline, before, func(ctx context.Context) ([]byte, error) {
+		data, err := l.Journal.Read(ctx, l.Prefix, index)
 		if err != nil || whole(data) {
 			return data, err
 		}

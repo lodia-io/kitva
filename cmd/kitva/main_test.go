@@ -34,7 +34,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"google.golang.org/grpc"
 
-	"go.kitva.io/kitva/internal/journals"
 	"go.kitva.io/kitva/internal/journals/mem"
 	"go.kitva.io/kitva/internal/ledger"
 	"go.kitva.io/kitva/journal"
@@ -645,19 +644,6 @@ func TestRunReturnsABrokenRuleOfAJournalBehindAProvider(t *testing.T) {
 	}
 }
 
-func TestRunReturnsOnAPrefixWhoseRootIsNotARoot(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "t"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "t", "root"), []byte("not a root"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := start(t, "-journal", "file://"+root+"?prefix=t/").wait(t); !errors.Is(err, ledger.ErrRoot) {
-		t.Errorf("run: %v, want ledger.ErrRoot", err)
-	}
-}
-
 type logged struct {
 	mu    sync.Mutex
 	lines []string
@@ -799,46 +785,88 @@ func TestPprofIsServedOnTheAdminPortOnlyWithTheFlag(t *testing.T) {
 	}
 }
 
-func TestForkRefusesAJournalOtherThanTheSourcesAndNamesPass9(t *testing.T) {
-	err := fork(t.Context(), quiet, []string{"-from", "s3://tenants?region=eu-north-1&prefix=t1/", "-to", "s3://other?region=eu-north-1&prefix=t2/"})
-	if err == nil || !strings.Contains(err.Error(), "pass 9") {
-		t.Fatalf("fork across journals: %v, want a refusal that names pass 9", err)
-	}
+func TestForkTakesAServedPrefixOfOneJournalIntoAnotherWithAnEmptyPrefix(t *testing.T) {
 	socket := socketPath(t)
-	err = fork(t.Context(), quiet, []string{"-from", "unix://" + socket + "?prefix=t1/", "-to", "unix://" + socket + "?prefix=t2/"})
-	if err == nil || strings.Contains(err.Error(), "pass 9") {
-		t.Fatalf("fork of one journal: %v, want it past the refusal", err)
+	provide(t, socket, mem.New())
+	from, to := "unix://"+socket+"?prefix=t1/", "file://"+t.TempDir()
+	r := start(t, "-journal", from)
+	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
+	writeThroughTheEtcdAPI(t, r)
+	var out bytes.Buffer
+	if err := fork(t.Context(), quiet, &out, []string{"-from", from, "-to", to}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "revision 2 with 1 keys, at index 2\n" {
+		t.Errorf("the fork printed %q", got)
+	}
+	x := start(t, "-journal", to)
+	eventually(t, "a ready /readyz of the fork", x, func() bool { return x.ready() == http.StatusOK })
+	c, err := clientv3.New(clientv3.Config{Endpoints: []string{x.listen}, DialTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if got, err := c.Get(ctx, "/registry/k"); err != nil || len(got.Kvs) != 1 || string(got.Kvs[0].Value) != "v" || got.Header.Revision != 2 {
+		t.Errorf("the fork serves %v, %v", got, err)
+	}
+	if err := fork(t.Context(), quiet, &out, []string{"-from", from, "-to", to}); err == nil || !strings.Contains(err.Error(), "fork into another prefix") {
+		t.Errorf("a second fork into the same prefix answered %v", err)
 	}
 }
 
-func TestForkBranchesAPrefixOfADirectory(t *testing.T) {
-	root := t.TempDir()
-	r := start(t, "-journal", "file://"+root+"?prefix=t1/")
-	eventually(t, "a ready /readyz", r, func() bool { return r.ready() == http.StatusOK })
-	writeThroughTheEtcdAPI(t, r)
-	if err := r.stop(t); err != nil {
+func TestForkRefusesAJournalInMemoryOnEitherSide(t *testing.T) {
+	dir := "file://" + t.TempDir() + "?prefix=t/"
+	for flag, args := range map[string][]string{"-from": {"-from", "mem://", "-to", dir}, "-to": {"-from", dir, "-to", "mem://"}} {
+		if err := fork(t.Context(), quiet, io.Discard, args); err == nil || !strings.Contains(err.Error(), flag+": mem:// is refused") {
+			t.Errorf("fork with a %s in memory answered %v", flag, err)
+		}
+	}
+}
+
+func TestForkTakesGosMemoryLimitAsRunDoes(t *testing.T) {
+	was := debug.SetMemoryLimit(math.MaxInt64)
+	percent := debug.SetGCPercent(100)
+	defer func() {
+		debug.SetMemoryLimit(was)
+		debug.SetGCPercent(percent)
+	}()
+	dir := t.TempDir()
+	if err := fork(t.Context(), quiet, io.Discard, []string{"-from", "file://" + dir + "?prefix=a/", "-to", "file://" + dir + "?prefix=b/"}); err == nil || !strings.Contains(err.Error(), "has no lock") {
+		t.Fatalf("a fork of a prefix no node served answered %v", err)
+	}
+	if limit, percent := debug.SetMemoryLimit(-1), debug.SetGCPercent(100); limit == math.MaxInt64 || percent != 75 {
+		t.Errorf("the fork ran with a memory limit of %d and the collector at %d", limit, percent)
+	}
+}
+
+func TestForkRefusesRootAsTheWriterIntoADirectoryThatIsAnotherUsers(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root may give a directory away")
+	}
+	const owner = 1000
+	source, anothers := t.TempDir(), t.TempDir()
+	served := filepath.Join(anothers, "served")
+	if err := errors.Join(os.Chown(anothers, owner, owner), os.Mkdir(served, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	if err := fork(t.Context(), quiet, []string{"-from", "file://" + root + "?prefix=t1/", "-to", "file://" + root + "?prefix=t2/"}); err != nil {
-		t.Fatal(err)
-	}
-	u, err := journals.Parse("file://" + root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened, err := journals.Open(t.Context(), u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer opened.Close()
-	if _, _, err := opened.Get(t.Context(), "t2/root"); err != nil {
-		t.Errorf("the branch has no root: %v", err)
-	}
-	if _, _, err := opened.Get(t.Context(), "t1/pins/t2"); err != nil {
-		t.Errorf("the source has no pin for the branch: %v", err)
-	}
-	if err := fork(t.Context(), quiet, []string{"-from", "file://" + root + "?prefix=t1/", "-to", "file://" + root + "?prefix=t2/"}); err == nil {
-		t.Error("a second fork into the same prefix answered nil")
+	for to, refused := range map[string]bool{
+		"file://" + anothers:                         true,
+		"file://" + anothers + "?prefix=x/y/":        true,
+		"file://" + anothers + "?prefix=served/":     false,
+		"file://" + anothers + "?prefix=served/x/y/": false,
+	} {
+		err := fork(t.Context(), quiet, io.Discard, []string{"-from", "file://" + source + "?prefix=t/", "-to", to})
+		if says := fmt.Sprintf("%s belongs to the user %d", anothers, owner); err == nil || strings.Contains(err.Error(), says) != refused {
+			t.Errorf("a fork of root into %s answered %v", to, err)
+		}
+		if _, err := os.Stat(filepath.Join(source, ".tmp")); refused == (err == nil) {
+			t.Errorf("a fork of root into %s left %v of its source's .tmp/", to, err)
+		}
+		if err := errors.Join(os.RemoveAll(filepath.Join(source, ".tmp")), os.RemoveAll(filepath.Join(anothers, ".tmp"))); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -998,7 +1026,7 @@ func TestAgainWithNoLimitGoesOnUntilItSucceedsOrIsCancelled(t *testing.T) {
 
 func TestAgainStopsAtOnceOnAnErrorNoWaitMends(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, permanent := range []error{ledger.ErrBrokenRule, ledger.ErrRoot, remote.ErrUnimplemented, remote.ErrNoStore} {
+		for _, permanent := range []error{ledger.ErrBrokenRule, remote.ErrUnimplemented, remote.ErrNoStore} {
 			tries := 0
 			err := again(t.Context(), quiet, 5, func() error {
 				tries++
@@ -1015,7 +1043,7 @@ func TestForkAndJournalTestOpenTheJournalThreeTimesAtMost(t *testing.T) {
 	socket := socketPath(t)
 	var lines logged
 	log := slog.New(slog.NewTextHandler(&lines, nil))
-	if err := fork(t.Context(), log, []string{"-from", "unix://" + socket + "?prefix=a/", "-to", "unix://" + socket + "?prefix=b/"}); err == nil {
+	if err := fork(t.Context(), log, io.Discard, []string{"-from", "unix://" + socket + "?prefix=a/", "-to", "unix://" + socket + "?prefix=b/"}); err == nil {
 		t.Fatal("fork of a journal nobody serves answered nil")
 	}
 	if got := strings.Count(lines.text(), "the journal is not ready"); got != 2 {

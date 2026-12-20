@@ -17,7 +17,6 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"go.kitva.io/kitva/internal/kitvapb"
-	"go.kitva.io/kitva/internal/ledger"
 )
 
 type held struct {
@@ -572,45 +571,6 @@ func TestAStandbyFollowsACompaction(t *testing.T) {
 	}
 	if got := watchedRevisions(t, b.client, 7, 11); fmt.Sprint(got) != "[7 8 9 10 11]" {
 		t.Fatalf("a watch from 7 on the standby that took over: %v", got)
-	}
-}
-
-func TestABranchInheritsItsSourcesCompactions(t *testing.T) {
-	mem := testBucket(t)
-	a := startNode(t, mem, "t/", nil)
-	a.waitServing(t)
-	putN(t, a.client, "k", 10)
-	if _, err := a.client.Compact(short(t), 4); err != nil {
-		t.Fatal(err)
-	}
-	checkpointNow(t, a)
-	putN(t, a.client, "k", 5)
-	if _, err := a.client.Compact(short(t), 14); err != nil {
-		t.Fatal(err)
-	}
-	putN(t, a.client, "k", 2)
-	root, err := ledger.Fork(t.Context(), mem, "t/", "x/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.client.Compact(short(t), 16); err != nil {
-		t.Fatal(err)
-	}
-
-	x := startNode(t, mem, "x/", nil)
-	x.waitServing(t)
-	if root.Checkpoint == 0 {
-		t.Fatalf("the branch's root: %v", root)
-	}
-	_, err = x.client.Compact(short(t), 14)
-	mustBeCompacted(t, "Compact(14) on the branch", err)
-	_, err = valueAt(t, x.client, "k", 13)
-	mustBeCompacted(t, "a read at 13 on the branch", err)
-	if v, err := valueAt(t, x.client, "k", 15); err != nil || v != "3" {
-		t.Fatalf("a read at 15 on the branch, which its source compacted after the fork: %q %v", v, err)
-	}
-	if _, err := x.client.Compact(short(t), 16); err != nil {
-		t.Fatalf("Compact(16) on the branch: %v", err)
 	}
 }
 

@@ -30,28 +30,33 @@ var (
 	errNoLock   = errors.New("ledger: the lock cannot be read as a lock")
 )
 
-// readLock reads the lock, an empty one with an empty tag if it is absent.
-func (l *Ledger) readLock(ctx context.Context, limit time.Duration) (lock *kitvapb.Lock, tag string, cut bool, err error) {
-	var data []byte
-	cut, err = within(ctx, limit, func(ctx context.Context) (err error) {
-		data, tag, err = l.Journal.Get(ctx, l.Prefix+"lock")
-		return err
-	})
-	lock = &kitvapb.Lock{}
+// getLock reads the lock, an empty one with an empty tag if it is absent.
+func (l *Ledger) getLock(ctx context.Context) (*kitvapb.Lock, string, error) {
+	lock := &kitvapb.Lock{}
+	data, tag, err := l.Journal.Get(ctx, l.Prefix+"lock")
 	switch {
 	case errors.Is(err, journal.ErrNotFound):
-		return lock, "", false, nil
+		return lock, "", nil
 	case err != nil:
+		return lock, tag, err
 	case tag == "":
-		err = errEmptyTag
-	default:
-		if broken := protojson.Unmarshal(data, lock); broken != nil {
-			return &kitvapb.Lock{}, tag, false, fmt.Errorf("%w: %w", errNoLock, broken)
-		}
-		l.mu.Lock()
-		l.floor = max(l.floor, lock.Floor)
-		l.mu.Unlock()
+		return lock, "", errEmptyTag
 	}
+	if err := protojson.Unmarshal(data, lock); err != nil {
+		return &kitvapb.Lock{}, tag, fmt.Errorf("%w: %w", errNoLock, err)
+	}
+	l.mu.Lock()
+	l.floor = max(l.floor, lock.Floor)
+	l.mu.Unlock()
+	return lock, tag, nil
+}
+
+// readLock reads the lock as getLock does, within limit.
+func (l *Ledger) readLock(ctx context.Context, limit time.Duration) (lock *kitvapb.Lock, tag string, cut bool, err error) {
+	cut, err = within(ctx, limit, func(ctx context.Context) (err error) {
+		lock, tag, err = l.getLock(ctx)
+		return err
+	})
 	return lock, tag, cut, err
 }
 
@@ -103,8 +108,11 @@ func rewritten(lock *kitvapb.Lock) *kitvapb.Lock {
 // that crashed and was started again challenges its own old lock before a node that waits has seen that challenge, and
 // would take the lock back every time.
 //
-// It takes a term above both the lock's and the highest its Load has seen, since a branch's lock starts below its source's
-// terms, and the floor and how far collections finished from the lock it replaces. A read that finds this ledger's own
+// A lock that says a fork is unfinished it neither takes nor challenges: it waits until the fork has finished, for ever if
+// the fork failed.
+//
+// It takes a term above both the lock's and the highest its Load has seen, and the floor and how far collections finished
+// from the lock it replaces. A read that finds this ledger's own
 // lock finds a take whose answer did not come, and settles it, once a challenge on it is answered. While it waits it calls
 // waiting, which may bring the state closer to the log's end. A read of the lock whose floor is past where a call of Load
 // started reading since the last read that succeeded makes the next Load restore, and takes nothing. A read and a write
@@ -171,6 +179,11 @@ func (l *Ledger) Acquire(ctx context.Context, waiting func()) error {
 				reading = min(2*reading, 4*l.Deadline)
 			}
 			poll = step
+		case held.Unfinished:
+			if held.Holder != waitingFor {
+				waitingFor = held.Holder
+				l.Log.WarnContext(ctx, "a fork is being written under this prefix, and this node waits until it has finished, for ever if the fork failed: "+abandoned, "prefix", l.Prefix, "fork", held.Holder)
+			}
 		case own && held.Challenger != "":
 			next = rewritten(held)
 		case behind:
@@ -247,9 +260,6 @@ func (l *Ledger) hold(lock *kitvapb.Lock, tag string, sent time.Time) {
 	l.mu.Lock()
 	l.lock, l.lockTag, l.validUntil = lock, tag, sent.Add(l.window())
 	l.collected = lock.Collected
-	if l.root != nil {
-		l.collected = max(l.collected, l.root.Through)
-	}
 	l.mu.Unlock()
 	l.term.Store(lock.Term)
 }

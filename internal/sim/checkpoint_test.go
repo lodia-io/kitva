@@ -37,7 +37,7 @@ func frame(t *testing.T, ms ...proto.Message) []byte {
 
 func TestTheSharedJournalFindsAHeaderCreatedAtOrAboveItsFloorThatDoesNotReadWhole(t *testing.T) {
 	ctx := context.Background()
-	s := NewShared(nil)
+	s := NewShared()
 	if _, err := s.Create(ctx, "t/lock", []byte(`{"floor":"3"}`)); err != nil {
 		t.Fatal(err)
 	}
