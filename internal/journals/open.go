@@ -21,8 +21,8 @@ import (
 
 // takes lists the parameters each scheme takes besides prefix, which every scheme takes.
 var takes = map[string][]string{
-	"s3":       {"endpoint", "region"},
-	"dynamodb": {"bucket", "endpoint", "bucket_endpoint", "region"},
+	"s3":       {"endpoint", "profile", "region"},
+	"dynamodb": {"bucket", "endpoint", "bucket_endpoint", "profile", "region"},
 	"file":     nil,
 	"mem":      nil,
 	"unix":     nil,
@@ -39,12 +39,15 @@ type URL struct {
 	Params map[string]string
 }
 
+// maxPrefix holds <namespace>/<name>/ of two DNS labels, and leaves journal.MaxName room for the names behind it.
+const maxPrefix = 128
+
 var validPrefix = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$`)
 
 // Parse checks raw, a URL as `kitva run --journal` takes it:
 //
-//	s3://<bucket>                endpoint, region
-//	dynamodb://<table>           bucket (required), endpoint, bucket_endpoint, region
+//	s3://<bucket>                endpoint, profile, region
+//	dynamodb://<table>           bucket (required), endpoint, bucket_endpoint, profile, region
 //	file:///<directory>
 //	mem://                       each open is a store of its own
 //	unix:///<socket>
@@ -54,11 +57,11 @@ var validPrefix = regexp.MustCompile(`^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$`)
 // can swallow the query, a repeated parameter, user information, an opaque URL, and a prefix with a name no journal
 // is asked to hold.
 func Parse(raw string) (*URL, error) {
-	refuse := func(format string, args ...any) (*URL, error) {
-		return nil, fmt.Errorf("journal %q: %s", raw, fmt.Sprintf(format, args...))
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("journal %q: %s", raw, fmt.Sprintf(format, args...))
 	}
 	if strings.Contains(raw, "#") {
-		return refuse("a fragment can swallow the query")
+		return nil, refuse("a fragment can swallow the query")
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -67,58 +70,63 @@ func Parse(raw string) (*URL, error) {
 	allowed, ok := takes[u.Scheme]
 	switch {
 	case !ok:
-		return refuse("unknown scheme %q, want s3, dynamodb, file, mem or unix", u.Scheme)
+		return nil, refuse("unknown scheme %q, want s3, dynamodb, file, mem or unix", u.Scheme)
 	case u.Opaque != "":
-		return refuse("an opaque URL, want %s://", u.Scheme)
+		return nil, refuse("an opaque URL, want %s://", u.Scheme)
 	case u.User != nil:
-		return refuse("user information")
+		return nil, refuse("user information")
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
-		return refuse("the query cannot be read: %v", err)
+		return nil, refuse("the query cannot be read: %v", err)
 	}
 	j := &URL{Scheme: u.Scheme, Prefix: query.Get("prefix"), Params: map[string]string{}}
 	for _, k := range slices.Sorted(maps.Keys(query)) {
 		switch {
 		case len(query[k]) > 1:
-			return refuse("the parameter %q is repeated", k)
+			return nil, refuse("the parameter %q is repeated", k)
 		case k != "prefix" && !slices.Contains(allowed, k):
-			return refuse("%s:// takes no parameter %q", u.Scheme, k)
+			return nil, refuse("%s:// takes no parameter %q", u.Scheme, k)
 		case k != "prefix" && query.Get(k) != "":
 			j.Params[k] = query.Get(k)
 		}
 	}
 	if j.Prefix != "" && !strings.HasSuffix(j.Prefix, "/") {
-		return refuse("the prefix %q does not end in a slash", j.Prefix)
+		return nil, refuse("the prefix %q does not end in a slash", j.Prefix)
 	}
 	if j.Prefix != "" && !validPrefix.MatchString(j.Prefix) {
-		return refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
+		return nil, refuse("the prefix %q, whose segments must each be letters, digits, '.', '_' and '-' and not start with a dot", j.Prefix)
 	}
-	if len(j.Prefix) > journal.MaxSegment {
-		return refuse("a prefix of %d bytes, more than %d", len(j.Prefix), journal.MaxSegment)
+	if len(j.Prefix) > maxPrefix {
+		return nil, refuse("a prefix of %d bytes, more than %d", len(j.Prefix), maxPrefix)
+	}
+	for segment := range strings.SplitSeq(j.Prefix, "/") {
+		if len(segment) > journal.MaxSegment {
+			return nil, refuse("a prefix with a segment of %d bytes, more than %d", len(segment), journal.MaxSegment)
+		}
 	}
 	switch u.Scheme {
 	case "s3", "dynamodb":
 		if u.Path != "" {
-			return refuse("a path, which would name a prefix and be dropped: give it as the parameter prefix")
+			return nil, refuse("a path, which would name a prefix and be dropped: give it as the parameter prefix")
 		}
 		if u.Host == "" {
-			return refuse("no bucket or table after %s://", u.Scheme)
+			return nil, refuse("no bucket or table after %s://", u.Scheme)
 		}
 		if u.Scheme == "dynamodb" && j.Params["bucket"] == "" {
-			return refuse("a table needs the parameter bucket, for what an item cannot hold")
+			return nil, refuse("a table needs the parameter bucket, for what an item cannot hold")
 		}
 		j.Name = u.Host
 	case "mem":
 		if u.Host != "" || u.Path != "" {
-			return refuse("mem:// takes no host and no path")
+			return nil, refuse("mem:// takes no host and no path")
 		}
 	case "file", "unix":
 		if u.Host != "" {
-			return refuse("a host, where %s:// takes a path: %s:///<path>", u.Scheme, u.Scheme)
+			return nil, refuse("a host, where %s:// takes a path: %s:///<path>", u.Scheme, u.Scheme)
 		}
 		if u.Path == "" {
-			return refuse("an empty path, where %s:// takes %s:///<path>", u.Scheme, u.Scheme)
+			return nil, refuse("an empty path, where %s:// takes %s:///<path>", u.Scheme, u.Scheme)
 		}
 		j.Name = u.Path
 	}
@@ -173,17 +181,17 @@ func Open(ctx context.Context, u *URL) (*Opened, error) {
 		}
 		return &Opened{Journal: j, closer: j}, nil
 	case "s3":
-		j, err := s3.New(ctx, u.Params["endpoint"], u.Params["region"], u.Name)
+		j, err := s3.New(ctx, u.Params["endpoint"], u.Params["region"], u.Params["profile"], u.Name)
 		if err != nil {
 			return nil, err
 		}
 		return &Opened{Journal: j}, nil
 	case "dynamodb":
-		bucket, err := s3.New(ctx, u.Params["bucket_endpoint"], u.Params["region"], u.Params["bucket"])
+		bucket, err := s3.New(ctx, u.Params["bucket_endpoint"], u.Params["region"], u.Params["profile"], u.Params["bucket"])
 		if err != nil {
 			return nil, err
 		}
-		j, err := dynamodb.New(ctx, u.Name, u.Params["endpoint"], u.Params["region"], bucket)
+		j, err := dynamodb.New(ctx, u.Name, u.Params["endpoint"], u.Params["region"], u.Params["profile"], bucket)
 		if err != nil {
 			return nil, err
 		}

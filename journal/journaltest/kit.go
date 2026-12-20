@@ -150,8 +150,8 @@ func Run(t *testing.T, open func() journal.Journal, opts ...Option) {
 	}
 }
 
-// Test runs every check against the journals open returns, writing under prefix, which is at most
-// journal.MaxSegment bytes, and returns what each found.
+// Test runs every check against the journals open returns, writing under prefix, which is at most 128 bytes in segments
+// of at most journal.MaxSegment, and returns what each found.
 func Test(ctx context.Context, prefix string, open func() journal.Journal, opts ...Option) []Result {
 	k := newKit(prefix, open, opts)
 	results := make([]Result, len(checks))

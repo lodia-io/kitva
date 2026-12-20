@@ -95,16 +95,17 @@ A journal is named by a URL, with Kitva's prefix in the journal as the parameter
 
 | journal | URL | parameters besides `prefix` |
 |---|---|---|
-| S3, or an S3-compatible store with conditional writes | `s3://<bucket>?prefix=t1/` | `endpoint`, `region` |
+| S3, or an S3-compatible store with conditional writes | `s3://<bucket>?prefix=t1/` | `endpoint`, `profile`, `region` |
 | S3 Express One Zone | `s3://<name>--<zone>--x-s3?prefix=t1/` | the same |
-| DynamoDB | `dynamodb://<table>?bucket=<bucket>&prefix=t1/` | `bucket`, required, for what an item cannot hold; `endpoint` for the table; `bucket_endpoint` for the bucket; `region` for both |
+| DynamoDB | `dynamodb://<table>?bucket=<bucket>&prefix=t1/` | `bucket`, required, for what an item cannot hold; `endpoint` for the table; `bucket_endpoint` for the bucket; `profile` and `region` for both |
 | a directory on this machine | `file:///var/lib/kitva?prefix=t1/` | |
 | memory, for tests | `mem://?prefix=t1/` | |
 | a provider of its own | `unix:///run/kitva/journal.sock?prefix=t1/` | |
 
 Credentials and the region are read as the AWS SDK reads them, and `region` overrides the region.
+`profile` names a profile of the SDK's shared files and goes before the credentials in the environment, so the two URLs of a fork may have two sets of credentials; a region in the environment goes before the profile's.
 An `endpoint` names a store that is not AWS and is reached by path style.
-A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or `unix://`, a parameter the scheme does not take, a repeated parameter, a fragment, user information, or a prefix that does not end in a slash, is longer than 100 bytes or has a segment that is empty, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-` is refused; the prefix is a parameter, not a path, so that two tenants never share one by a mistake of spelling.
+A URL with a path on `s3://`, `dynamodb://` or `mem://`, a host on `file://` or `unix://`, a parameter the scheme does not take, a repeated parameter, a fragment, user information, or a prefix that does not end in a slash, is longer than 128 bytes or has a segment that is empty, is longer than 100 bytes, starts with a dot or holds anything but ASCII letters, digits, `.`, `_` and `-` is refused; the prefix is a parameter, not a path, so that two tenants never share one by a mistake of spelling.
 The directory of a `file://` journal must exist, its filesystem must be local and have hard links (ext4, XFS, btrfs, APFS, tmpfs; not NFS, SMB or FUSE), and several processes may share it.
 Run Kitva there as the user that owns the directory, `kitva fork` too; root may fork out of it, since it gives each file of a log it begins to that user, and is refused as the one who forks into it, and a process of any other user cannot begin a file of a log, so its server does not start.
 A user namespace that does not map that user shows the overflow user, `nobody`, in its place: where it maps `nobody`, as Docker's `userns-remap` does, root there gives its files to `nobody` and a process of `nobody` passes for the owner, either of which shuts the owner's server out; where it maps neither, root there is refused too.

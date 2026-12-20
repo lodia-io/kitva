@@ -36,11 +36,11 @@ type Journal struct {
 
 // New reads credentials and the region as the AWS SDK does, unless region is set; endpoint, when set, names a
 // DynamoDB-compatible service. bucket holds what an item cannot, through its objects.
-func New(ctx context.Context, table, endpoint, region string, bucket journal.Journal) (*Journal, error) {
+func New(ctx context.Context, table, endpoint, region, profile string, bucket journal.Journal) (*Journal, error) {
 	if bucket == nil {
 		return nil, errors.New("dynamodb: a table needs a bucket for what an item cannot hold")
 	}
-	cfg, err := awsclient.Load(ctx, region)
+	cfg, err := awsclient.Load(ctx, region, profile)
 	if err != nil {
 		return nil, err
 	}

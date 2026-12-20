@@ -5,10 +5,15 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -37,6 +42,7 @@ func TestParseTakesEachURLOfTheTable(t *testing.T) {
 		{"s3://tenants?prefix=t1/", URL{"s3", "tenants", "t1/", params()}},
 		{"s3://tenants?prefix=", URL{"s3", "tenants", "", params()}},
 		{"s3://tenants?prefix=a/b/&endpoint=http://bucket:9000&region=us-east-1", URL{"s3", "tenants", "a/b/", params("endpoint", "http://bucket:9000", "region", "us-east-1")}},
+		{"s3://tenants?prefix=t1/&profile=other", URL{"s3", "tenants", "t1/", params("profile", "other")}},
 		{"s3://tenants?endpoint=", URL{"s3", "tenants", "", params()}},
 		{"s3://kitva--use1-az4--x-s3?prefix=t1/", URL{"s3", "kitva--use1-az4--x-s3", "t1/", params()}},
 		{"dynamodb://kitva?bucket=large", URL{"dynamodb", "kitva", "", params("bucket", "large")}},
@@ -76,14 +82,19 @@ func TestParseRefusesAPrefixWithANameNoJournalIsAskedToHold(t *testing.T) {
 	}
 }
 
-func TestParseRefusesAPrefixLongerThanASegmentMayBe(t *testing.T) {
+func TestParseRefusesAPrefixOrASegmentOfOneThatIsTooLong(t *testing.T) {
 	for _, journal := range []string{"s3://tenants?", "dynamodb://tenants?bucket=bodies&", "file:///var/lib/kitva?", "mem://?", "unix:///run/kitva/journal.sock?"} {
-		for _, prefix := range []string{strings.Repeat("t", 100) + "/", strings.Repeat("t", 50) + "/" + strings.Repeat("u", 49) + "/", strings.Repeat("t/", 200)} {
-			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a prefix of %d bytes, more than 100", len(prefix))) {
-				t.Errorf("%sprefix of %d bytes: %+v, %v, want a refusal that names its length and the most it may be", journal, len(prefix), u, err)
+		for prefix, says := range map[string]string{
+			strings.Repeat("t", 64) + "/" + strings.Repeat("u", 63) + "/": "a prefix of 129 bytes, more than 128",
+			strings.Repeat("t/", 200):                                     "a prefix of 400 bytes, more than 128",
+			strings.Repeat("t", 101) + "/":                                "a segment of 101 bytes, more than 100",
+			"t/" + strings.Repeat("u", 101) + "/v/":                       "a segment of 101 bytes, more than 100",
+		} {
+			if u, err := Parse(journal + "prefix=" + prefix); err == nil || !strings.Contains(err.Error(), says) {
+				t.Errorf("%sprefix of %d bytes: %+v, %v, want a refusal that says %q", journal, len(prefix), u, err, says)
 			}
 		}
-		for _, prefix := range []string{strings.Repeat("t", 99) + "/", strings.Repeat("T", 49) + "/" + strings.Repeat("u", 49) + "/"} {
+		for _, prefix := range []string{strings.Repeat("t", 100) + "/", strings.Repeat("T", 63) + "/" + strings.Repeat("u", 63) + "/"} {
 			if u, err := Parse(journal + "prefix=" + prefix); err != nil || u.Prefix != prefix {
 				t.Errorf("%sprefix of %d bytes: %+v, %v", journal, len(prefix), u, err)
 			}
@@ -114,6 +125,7 @@ func TestParseRefusesWhatWouldReachTheWrongJournal(t *testing.T) {
 		{"dynamodb://?bucket=large", "no bucket or table"},
 		{"file:///var/lib/kitva?endpoint=http://bucket:9000", "takes no parameter"},
 		{"file:///var/lib/kitva?region=eu-north-1", "takes no parameter"},
+		{"file:///var/lib/kitva?profile=other", "takes no parameter"},
 		{"mem://?bucket=large", "takes no parameter"},
 		{"unix:///run/kitva.sock?endpoint=x", "takes no parameter"},
 		{"s3://tenants?bucket=large", "takes no parameter"},
@@ -444,5 +456,61 @@ func TestABucketAndATableAreOpenedWithNoStoreReached(t *testing.T) {
 	}
 	if _, ok := table.Journal.(*dynamodb.Journal); !ok {
 		t.Errorf("dynamodb:// opened %T", table.Journal)
+	}
+}
+
+func TestAProfileGivesEveryClientOfAURLItsCredentialsAndTheRegionNobodyElseNames(t *testing.T) {
+	signed := func(t *testing.T) (*httptest.Server, func() []string) {
+		var mu sync.Mutex
+		var by []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			scope := regexp.MustCompile(`Credential=([^/]*)/[0-9]*/([^/]*)/`).FindStringSubmatch(r.Header.Get("Authorization"))
+			mu.Lock()
+			by = append(by, strings.Join(scope[1:], " "))
+			mu.Unlock()
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Compact(slices.Clone(by))
+		}
+	}
+	credentials := filepath.Join(t.TempDir(), "credentials")
+	if err := os.WriteFile(credentials, []byte("[other]\naws_access_key_id = others\naws_secret_access_key = s\nregion = eu-west-3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "none"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "environments")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "s")
+	t.Setenv("AWS_DEFAULT_REGION", "")
+	for _, c := range []struct{ environment, params, want string }{
+		{"", "&region=us-east-1", "environments us-east-1"},
+		{"", "&profile=other", "others eu-west-3"},
+		{"eu-north-1", "&profile=other", "others eu-north-1"},
+		{"eu-north-1", "&profile=other&region=us-east-1", "others us-east-1"},
+	} {
+		t.Setenv("AWS_REGION", c.environment)
+		bucket, bucketBy := signed(t)
+		table, tableBy := signed(t)
+		for _, raw := range []string{"s3://tenants?endpoint=" + bucket.URL, "dynamodb://kitva?bucket=large&endpoint=" + table.URL + "&bucket_endpoint=" + bucket.URL} {
+			j, err := Open(t.Context(), parsed(t, raw+c.params))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _ = j.Get(t.Context(), "t/lock")
+			_, _ = j.Create(t.Context(), "t/large", make([]byte, 1<<20))
+		}
+		if want := []string{c.want}; !slices.Equal(bucketBy(), want) || !slices.Equal(tableBy(), want) {
+			t.Errorf("AWS_REGION=%s and %s: the bucket was asked by %q and the table by %q, want %q", c.environment, c.params, bucketBy(), tableBy(), want)
+		}
+	}
+	for _, raw := range []string{"s3://tenants?profile=none", "dynamodb://kitva?bucket=large&profile=none"} {
+		if _, err := Open(t.Context(), parsed(t, raw)); err == nil || !strings.Contains(err.Error(), "none") {
+			t.Errorf("%s: %v, want an error that names the profile", raw, err)
+		}
 	}
 }

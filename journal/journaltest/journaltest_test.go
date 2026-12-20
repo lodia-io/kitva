@@ -2831,7 +2831,7 @@ func lengths(segments []string) []int {
 }
 
 func TestTheKitSendsOnlyNamesOfTheContractAndTheLongestItAllows(t *testing.T) {
-	for _, prefix := range []string{"", "p/", strings.Repeat("p", 99) + "/"} {
+	for _, prefix := range []string{"", "p/", strings.Repeat("p", 64) + "/" + strings.Repeat("q", 62) + "/"} {
 		t.Run(fmt.Sprintf("a prefix of %d bytes", len(prefix)), func(t *testing.T) {
 			m := mem.New()
 			var mu sync.Mutex
