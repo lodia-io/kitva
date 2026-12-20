@@ -6,7 +6,7 @@ B=${S3_BUCKET:?} X=${XBUCKET:?}
 until grep -q '^== done' .work/aws-run.log 2>/dev/null; do sleep 30; done
 turn() {
   local image=$1 label=$2 scenario
-  for scenario in lost alive frozen silent planned branch latency cold; do
+  for scenario in lost alive frozen silent planned fork latency cold; do
     echo "== $scenario $label ($image on Express) $(date +%H:%M:%S)"
     S3_BUCKET=$X KITVA_IMAGE=$image python3 run.py "$scenario" "$label" > ".work/$scenario-$label.log" 2>&1 || echo "   FAILED: see .work/$scenario-$label.log"
     pkill -f 'lab/prober.py' 2>/dev/null

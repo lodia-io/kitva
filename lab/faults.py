@@ -38,18 +38,18 @@ def alive(r):
     ) if found]
 
 
-def branch(r):
+def fork(r):
     wanted = {
         "ConfigMaps of the namespace: the same names and UIDs": True,
         "pods: the same names and UIDs": True,
-        "a write on the branch": 201,
-        "a delete on the branch": 200,
-        "the source has the branch's ConfigMap": 404,
+        "a write on the fork": 201,
+        "a delete on the fork": 200,
+        "the source has the fork's ConfigMap": 404,
         "the source still has the Deployment": 200,
         "the source's pods all still run": True,
     }
-    behind = r["the branch's revision"] < r["the source's revision"]
-    return behind * ["the branch's revision is below the source's"] + [f"{what}: {r[what]} and not {want}" for what, want in wanted.items() if r[what] != want]
+    behind = r["the fork's revision"] < r["the source's revision"]
+    return behind * ["the fork's revision is below the source's"] + [f"{what}: {r[what]} and not {want}" for what, want in wanted.items() if r[what] != want]
 
 
 def latency(r):
@@ -71,7 +71,7 @@ def same_writer(row):
 def faults(scenario, result):
     return {
         "lost": takeover, "silent": takeover, "frozen": takeover, "planned": takeover,
-        "alive": alive, "branch": branch, "latency": latency, "cold": cold,
+        "alive": alive, "fork": fork, "latency": latency, "cold": cold,
         "budget": lambda r: [fault for row in r["rows"] for fault in same_writer(row)],
         "soak": lambda r: lost(r) + same_writer(r),
     }.get(scenario, lambda _: [])(result)

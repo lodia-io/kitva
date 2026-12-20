@@ -6,7 +6,7 @@ mkdir -p .work results
 B=${S3_BUCKET:?}
 turn() {
   local image=$1 label=$2 bucket=$3 scenario
-  for scenario in lost alive frozen silent planned branch latency cold; do
+  for scenario in lost alive frozen silent planned fork latency cold; do
     echo "== $scenario $label ($image${bucket:+ on S3}) $(date +%H:%M:%S)"
     S3_BUCKET=$bucket KITVA_IMAGE=$image python3 run.py "$scenario" "$label" > ".work/$scenario-$label.log" 2>&1 || echo "   FAILED: see .work/$scenario-$label.log"
     pkill -f 'lab/prober.py' 2>/dev/null

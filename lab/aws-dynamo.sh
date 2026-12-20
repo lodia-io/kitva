@@ -14,7 +14,7 @@ echo "== build $(date +%H:%M:%S)"
   { echo "   FAILED: see .work/build-dynamo.log"; exit 1; }
 turn() {
   local label=$1 scenario
-  for scenario in lost alive frozen silent planned branch latency cold; do
+  for scenario in lost alive frozen silent planned fork latency cold; do
     echo "== $scenario $label (kitva:dynamo on DynamoDB) $(date +%H:%M:%S)"
     S3_BUCKET=$B DYNAMODB_TABLE=$D KITVA_IMAGE=kitva:dynamo python3 run.py "$scenario" "$label" > ".work/$scenario-$label.log" 2>&1 || echo "   FAILED: see .work/$scenario-$label.log"
     pkill -f 'lab/prober.py' 2>/dev/null
