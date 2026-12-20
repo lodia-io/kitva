@@ -17,7 +17,7 @@ Built; `internal/ledger/fork.go` (`Fork`) holds it, `kitva fork` calls it.
   3. The child's journal keeps the rules of its contract: the probe, as at a node's start ([journals](journals.md)).
      The source's journal is not probed, since the probe writes.
   4. The source is loaded up to its first absent index, and then its lock is read, also when the load failed.
-     A lock that is gone, or whose term is lower than at the read before, or the same with another holder, fails the fork: the source was deleted meanwhile, and its log may have ended early for that.
+     A lock that is gone, or whose term or floor is lower than at the read before, or whose term is the same with another holder, fails the fork: the source was deleted meanwhile, and its log may have ended early for that.
      A floor above where the pass began reading has the fork start over from the newest checkpoint at or above that floor, four times at most.
      An entry that is refused has it restore once more ([the log](the-log-and-the-revision.md)).
   5. The fork claims the child: it creates the child's lock with a holder of its own, the term `T` and `unfinished`.
@@ -51,7 +51,7 @@ Built; `internal/ledger/fork.go` (`Fork`) holds it, `kitva fork` calls it.
 - **What a fork holds is its source's state at `c`, with every write acknowledged before the fork began.**
   Above the lock's floor each index holds the first value written there and the log has no hole, and the floor is raised before anything is trimmed ([the lock](the-lock.md)).
   The lock is read after the load, so with its floor at or below where the pass began every entry the pass read was a first value, and `c + 1` was not written yet when it was read.
-  This holds for a source that nobody deletes under its fork: where the log's entries go before its lock, the fork cannot tell the log's end from what was deleted.
+  This holds for a source that nobody deletes under its fork: where the log's entries go before its lock, or the prefix is served anew up to a higher term and the floor had never been raised, the fork cannot tell the log's end from what was deleted.
 - **No node serves half a fork, or an empty cluster in its place.**
   The lock is the first object a fork creates under the child and is created only if absent, so from step 5 to step 7 every node there waits.
   After step 7 the floor is `c`: a start tries no empty state above floor 0, so a fork's checkpoint that is damaged ends the start with an error.
@@ -73,7 +73,7 @@ Built; `internal/ledger/fork.go` (`Fork`) holds it, `kitva fork` calls it.
 ## Consequences
 
 - **A fork costs a write of the whole state**, and its time is the state's size over the two links.
-- **The child stands on one checkpoint until it has written two of its own.**
+- **The child stands on one checkpoint until it has written one of its own.**
 - **The child answers nothing below its revision**: a read or a watch from before it is answered "compacted" ([watch and compaction](watch-and-compaction.md)), and each lease's time begins anew at the child's start, as at every start.
 - **The child's revisions count on from its source's**, and whoever needs the revision it was taken at keeps what the command prints.
 - **Nothing follows the source after the fork.**

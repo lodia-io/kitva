@@ -88,7 +88,7 @@ func Fork(ctx context.Context, from, to Config, state ForkState) (*Forked, error
 		return nil, fmt.Errorf("%w; %s", err, abandoned)
 	}
 
-	_, err = child.settle(ctx, &kitvapb.Lock{Holder: child.id, Term: term, Released: true, Floor: f.Index, Collected: f.Index}, tag, func(held *kitvapb.Lock, tag string) (bool, error) {
+	_, err = child.settle(ctx, &kitvapb.Lock{Holder: child.id, Term: term, Seq: 1, Released: true, Floor: f.Index, Collected: f.Index}, tag, func(held *kitvapb.Lock, tag string) (bool, error) {
 		if tag == "" || held.Unfinished && held.Holder != child.id {
 			return false, errUnclaimed
 		}
@@ -118,7 +118,7 @@ func (l *Ledger) loadInto(ctx context.Context, child *Ledger, state State) error
 			return 0, fmt.Errorf("ledger: the source %q has no lock: no node has served it, or it was deleted", l.Prefix)
 		case lock.Unfinished:
 			return 0, fmt.Errorf("ledger: the source %q is a fork that has not finished", l.Prefix)
-		case was != nil && (lock.Term < was.Term || lock.Term == was.Term && lock.Holder != was.Holder):
+		case was != nil && (lock.Term < was.Term || lock.Floor < was.Floor || lock.Term == was.Term && lock.Holder != was.Holder):
 			// No writer of one log makes such a lock, so the pass may have read an index that another log has not reached.
 			return 0, fmt.Errorf("ledger: the source %q was deleted while it was read, and its prefix is another log's now", l.Prefix)
 		}

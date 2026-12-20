@@ -3,8 +3,8 @@ Fails: ./internal/ledger TestASourceThatCollectsDuringTheLoadIsForkedAllTheSame
 diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
 --- a/internal/ledger/fork.go
 +++ b/internal/ledger/fork.go
-@@ -120,7 +120,8 @@
- 		}
+@@ -125,7 +125,8 @@
+ 		was = lock
  		return lock.Floor, nil
  	}
 -	if _, err := floor(); err != nil {
@@ -13,7 +13,7 @@ diff --git a/internal/ledger/fork.go b/internal/ledger/fork.go
  		return err
  	}
  	if err := child.unused(ctx); err != nil {
-@@ -130,7 +131,7 @@
+@@ -135,7 +136,7 @@
  		return err
  	}
  	more := true

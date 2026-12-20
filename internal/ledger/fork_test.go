@@ -871,6 +871,12 @@ func TestAForkWhoseSourceIsDeletedDuringTheLoadFailsWhateverStandsThereNow(t *te
 			h.must(err)
 		}},
 		{"deleted and served anew", "another log's now", func(h *harness) { h.serveAt("t/") }},
+		{"deleted and served anew by two nodes in a row", "another log's now", func(h *harness) {
+			for range 2 {
+				l, _ := h.serveAt("t/")
+				l.Release(h.ctx)
+			}
+		}},
 		{"deleted and another cluster forked there", "another log's now", func(h *harness) { h.fork("g/", "t/") }},
 	} {
 		for terms := 1; terms <= 2; terms++ {
