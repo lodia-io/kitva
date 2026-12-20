@@ -913,6 +913,40 @@ func TestAForkWhoseSourceIsDeletedDuringTheLoadFailsWhateverStandsThereNow(t *te
 	}
 }
 
+func TestAForkWhoseSourceIsDeletedDuringItsSecondPassFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		defer h.close()
+		a, _ := writer(h)
+		h.must(a.Append(h.ctx, txn(2)))
+		h.must(a.Append(h.ctx, txn(3)))
+		w := &wire{Journal: h.mem, t: t}
+		w.on("read", key("t/", "log", 3), hold, meanwhile(func() {
+			for rev := int64(4); rev <= 6; rev++ {
+				h.must(a.Append(h.ctx, txn(rev)))
+				h.checkpoint(a, rev)
+			}
+			h.must(a.Append(h.ctx, txn(7)))
+			h.must(a.Append(h.ctx, txn(8)))
+			a.Release(h.ctx)
+			w.on("read", key("t/", "log", 7), hold, meanwhile(func() {
+				h.must(h.mem.Trim(h.ctx, "t/", h.mem.Indexes("t/")...))
+				h.mem.Excuse("t/log/")
+				keys, _ := h.mem.List(h.ctx, "t/")
+				h.must(h.mem.Delete(h.ctx, keys...))
+				for range 2 {
+					l, _ := h.serveAt("t/")
+					l.Release(h.ctx)
+				}
+			})).open()
+		})).open()
+		f, state, err := h.forkOn(w, w, "t/", "x/")
+		if err == nil || !strings.Contains(err.Error(), "another log's now") {
+			t.Errorf("the fork answered %+v, %v and holds %s, where its source had acknowledged revision 8", f, err, state)
+		}
+	})
+}
+
 func TestAForkRestoresOnceMoreAtARefusedEntryAndThenFails(t *testing.T) {
 	for _, mended := range []bool{true, false} {
 		t.Run(fmt.Sprint("mended ", mended), func(t *testing.T) {
