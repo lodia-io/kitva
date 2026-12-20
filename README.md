@@ -53,7 +53,7 @@ A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDU
 `KITVA_SIM_PART=2/22` runs the second of twenty-two parts of the search: each runs the default schedule, and every other one is in exactly one of them.
 
 `make fork-simulation` does the same with a process that writes, a fork of its prefix and a process that starts on the fork, 453,034 schedules within two departures.
-It takes the same variables, and is three searches, one for each moment that process starts at; `KITVA_SIM_SCHEDULE` replays a schedule of one with `go test -v -run '^TestAForkBesideItsSource$/^a_node_starts_with_it$' ./internal/server`, under the name that the failure gives.
+It takes the same variables but for its timeout, `KITVA_FORK_SIM_TIMEOUT`, and is three searches, one for each moment that process starts at; `KITVA_SIM_SCHEDULE` replays a schedule of one with `go test -v -run '^TestAForkBesideItsSource$/^a_node_starts_with_it$' ./internal/server`, under the name that the failure gives.
 
 `make log-simulation` runs the directory journal's log alone, three processes on a disk in memory that are stopped and killed and lose their power, in 2,000 histories drawn from a random start that it prints, in about two seconds ([proving it](docs/decisions/proving-it.md)).
 `KITVA_LOG_SIM_HISTORIES` sets their number and `KITVA_LOG_SIM_FOR`, such as `20m`, a time in its place; a failed seed is printed with its steps, and `make log-simulation KITVA_LOG_SIM_START=<seed> KITVA_LOG_SIM_HISTORIES=1` runs it again alone.

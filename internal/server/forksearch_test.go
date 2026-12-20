@@ -26,11 +26,17 @@ const (
 
 func TestAForkBesideItsSource(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		after time.Duration
-	}{{"a node starts with it", 0}, {"a node starts 100ms after it", 100 * time.Millisecond}, {"a node starts 1s after it", time.Second}} {
+		name      string
+		after     time.Duration
+		steps     int
+		schedules []int
+	}{
+		{"a node starts with it", 0, 107, []int{1, 475, 140_000}},
+		{"a node starts 100ms after it", 100 * time.Millisecond, 107, []int{1, 460, 135_000}},
+		{"a node starts 1s after it", time.Second, 116, []int{1, 510, 150_000}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
-			sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: 85, Schedules: []int{1, 430, 120_000}}, func(r *sim.Run) { aForkBesideItsSource(r, c.after) })
+			sim.Explore(t, sim.Options{Depth: 1, Stall: simStall, Steps: c.steps, Schedules: c.schedules}, func(r *sim.Run) { aForkBesideItsSource(r, c.after) })
 		})
 	}
 }
@@ -339,10 +345,14 @@ func (f *forking) observe() {
 }
 
 func (f *forking) heal() {
-	var end uint64
-	if held := f.store.Indexes("t/"); len(held) > 0 {
-		end = held[len(held)-1]
+	last := func(log string) uint64 {
+		held := f.store.Indexes(log)
+		if len(held) == 0 {
+			return 0
+		}
+		return held[len(held)-1]
 	}
+	sourcesEnd, childsEnd := last("t/"), last("x/")
 	within := simHeal
 	if f.r.Dropped() {
 		within = simHealDropped
@@ -370,17 +380,21 @@ func (f *forking) heal() {
 		until("the heal the source has not served a write and a read", func() bool { return f.source.serve(f.source.slots) })
 		f.source.checkStart()
 		f.source.checkStored()
-		until("the heal no collection has trimmed the source's log above where it ended at the heal", func() bool {
-			f.source.serve(f.source.slots)
-			f.source.log.mu.Lock()
-			defer f.source.log.mu.Unlock()
-			return f.source.log.trimmed > end
-		})
+		collects := func(w *world, end uint64) func() bool {
+			return func() bool {
+				w.serve(w.slots)
+				w.log.mu.Lock()
+				defer w.log.mu.Unlock()
+				return w.log.trimmed > end
+			}
+		}
+		until("the heal no collection has trimmed the source's log above where it ended at the heal", collects(f.source, sourcesEnd))
 		if f.abandoned() {
 			time.Sleep(simRest)
 			return
 		}
 		until("the heal the child has not served a write and a read", func() bool { return f.child.serve(f.child.slots) })
+		until("the heal no collection has trimmed the child's log above where it ended at the heal", collects(f.child, childsEnd))
 	}()
 	select {
 	case <-done:
@@ -414,7 +428,7 @@ func (f *forking) check() {
 
 	base := f.base()
 	switch {
-	case killed:
+	case killed && err == nil:
 	case err == nil:
 		if !finished || forked.Index != at || forked.Revision != base.s.visible || forked.Keys != int64(base.s.kv.Keys()) || forked.Revision < acked {
 			f.r.Errorf("the fork answered %+v, finished %v, where its checkpoint stands at %d, the source had revision %d there, and %d was acknowledged before the fork began", *forked, finished, at, base.s.visible, acked)

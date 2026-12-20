@@ -2,6 +2,7 @@
 paths:
   - "internal/sim/**"
   - "internal/server/twowriters_test.go"
+  - "internal/server/forksearch_test.go"
   - ".github/workflows/nightly-simulation.yml"
   - "internal/journals/file/**"
 ---
