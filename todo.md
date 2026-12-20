@@ -135,6 +135,7 @@ The rule is in [CONTRIBUTING.md](CONTRIBUTING.md).
 ## The storage tests
 
 - Two more packages of k8s.io/apiserver reach a server only through `RunEtcd` and are not run: `pkg/reconcilers` and `pkg/util/peerproxy`.
+  A third, `pkg/storage/etcd3/testserver`, tests how upstream starts its etcd, which the swapped file replaces.
 
 ## The robustness harness
 

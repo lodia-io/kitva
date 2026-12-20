@@ -16,7 +16,8 @@ limitations under the License.
 
 // This file was changed by the Kitva authors from k8s.io/apiserver's pkg/storage/etcd3/testserver/test_server.go:
 // RunEtcd starts a kitva process, named by KITVA_BINARY, in place of an embedded etcd, and fails the test on what that process does wrong;
-// getAvailablePorts draws ports on 127.0.0.1 below the ephemeral ranges, never one twice, so RunEtcd holds no lock while kitva starts.
+// getAvailablePorts draws ports on 127.0.0.1 below the ephemeral ranges, never one twice, so RunEtcd holds no lock while kitva starts;
+// RunEtcd does not start again on a port that another process took meanwhile, which fails the test.
 package testserver
 
 import (
