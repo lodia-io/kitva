@@ -58,7 +58,7 @@ A failing schedule is printed with the trace of its calls, and `KITVA_SIM_SCHEDU
 Three of upstream's suites run against Kitva's binary ([proving it](docs/decisions/proving-it.md)):
 
 ```sh
-make storage              # Kubernetes' storage tests, the etcd3, cacher, factory and registry packages of k8s.io/apiserver; about 6 minutes
+make storage              # Kubernetes' storage tests, the etcd3, cacher, delegator, factory and registry packages of k8s.io/apiserver; about 5 minutes
 make robustness KITVA_ROBUSTNESS_FOR=10m  # etcd's robustness tests; 30 minutes by default
 make conformance          # Kubernetes' conformance on kind; about 45 minutes, with Docker
 ```
